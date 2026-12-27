@@ -1,0 +1,34 @@
+# ADR 0004: RSS の定期同期と処理の再開
+
+## Status
+
+Proposed — Cron による定期起動を基本とし、Alarm の併用を検証する。
+
+## Context
+
+新規公開、過去回の修正、フィードの掲載範囲の変化を取り込みたい。初回の大量処理や一時障害があっても、手作業なしで同期を再開できることが望ましい。
+
+## Decision
+
+Cron Trigger から番組の DO を呼び出す。検証時の間隔は 15 分を候補とする。条件付き HTTP リクエストを利用し、必要に応じて正規化した内容を比較する。GUID を優先して各回を識別し、タイトル変更で公開 URL が変わらないようにする。
+
+取得済みの状態、公開済みの状態、未完了の作業を SQLite で区別する。大量処理は進捗を保存し、Alarm で継続する。次の Cron でも未完了分を確認する。再実行時に同じ回や作業が重複しないようにする。
+
+## Alternatives Considered
+
+- Alarm のみ：次回時刻を柔軟に決められるが、初回予約と再試行終了後の復旧が必要になる。
+- GitHub Actions の定期実行：プライベートリポジトリの実行枠を継続的に消費する。
+- 毎回の全生成：実装は簡単だが、変更がない場合も書き込みが増える。
+
+## Consequences
+
+Alarm の重複実行や Cron との重なりを考慮する。RSS の取得失敗や解析失敗で既存データを削除しない。HTTP 304 でも未完了の公開作業は再開する。
+
+## Open Questions
+
+GUID の欠落・重複、毎回変化する配信日時、設定での RSS URL 変更をどう扱うか。再試行の上限と異常の通知方法も決める。
+
+## References
+
+- [Cron Triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/)
+- [Durable Objects Alarms](https://developers.cloudflare.com/durable-objects/api/alarms/)
