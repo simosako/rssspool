@@ -1,0 +1,17 @@
+{
+  "name": "rssspool-local-publication-only",
+  "main": "publication-worker.jsx",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "durable_objects": {
+    "bindings": [
+      { "name": "PUBLICATION", "class_name": "PublicationBenchmark" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["PublicationBenchmark"] }
+  ],
+  "r2_buckets": [
+    { "binding": "SITE", "bucket_name": "rssspool-local-publication-only" }
+  ]
+}

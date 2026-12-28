@@ -1,0 +1,24 @@
+{
+  "name": "rssspool-feasibility-20261227-4ab7",
+  "main": "remote-worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "durable_objects": {
+    "bindings": [
+      { "name": "RECOVERY", "class_name": "RecoveryBenchmark" },
+      { "name": "PUBLICATION", "class_name": "PublicationBenchmark" },
+      { "name": "UPDATE", "class_name": "UpdateBenchmark" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["RecoveryBenchmark"] },
+    { "tag": "v2", "new_sqlite_classes": ["PublicationBenchmark"] },
+    { "tag": "v3", "new_sqlite_classes": ["UpdateBenchmark"] }
+  ],
+  "r2_buckets": [
+    { "binding": "SITE", "bucket_name": "rssspool-feasibility-20261227-4ab7" }
+  ],
+  "triggers": { "crons": [] },
+  "observability": { "enabled": true }
+}

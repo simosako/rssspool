@@ -1,0 +1,10 @@
+{
+  "environment": "Cloudflare Workers",
+  "objectsPerVersion": 4,
+  "fetchFailureStatus": 503,
+  "interruptedAfterWrite": "style.css",
+  "retriedSamePath": "style.css",
+  "oldPagesAndCssConsistentBeforeCommit": true,
+  "newPagesAndCssConsistentAfterCommit": true,
+  "oldCachedPageCssStillAvailable": true
+}

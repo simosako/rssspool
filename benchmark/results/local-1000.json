@@ -1,0 +1,31 @@
+{
+  "environment": "local workerd",
+  "count": 1000,
+  "batchSize": 20,
+  "initialization": {
+    "inputBytes": 271482,
+    "episodes": 1000,
+    "parseMs": 85,
+    "saveMs": 4,
+    "rowsRead": 1,
+    "rowsWritten": 2003,
+    "cpuMs": null,
+    "memoryBytes": null
+  },
+  "totals": {
+    "renderMs": 63,
+    "writeMs": 4287,
+    "sqliteRowsRead": 26501,
+    "sqliteRowsWritten": 2003,
+    "r2Puts": 1503,
+    "verificationGets": 1503,
+    "verificationLists": 2
+  },
+  "verification": {
+    "expectedObjects": 1503,
+    "actualObjects": 1503,
+    "missing": 0,
+    "unexpected": 0,
+    "audioCopies": 0
+  }
+}

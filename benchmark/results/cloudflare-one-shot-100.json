@@ -1,0 +1,25 @@
+{
+  "environment": "Cloudflare Workers",
+  "count": 100,
+  "unit": "one Durable Object invocation",
+  "batchSize": 20,
+  "internalConcurrency": 4,
+  "clientElapsedMs": 7125.3692009999995,
+  "httpStatus": 200,
+  "outcome": "success",
+  "response": {
+    "initialization": {
+      "inputBytes": 27132,
+      "episodes": 100,
+      "parseMs": 0,
+      "saveMs": 0,
+      "rowsRead": 1,
+      "rowsWritten": 203,
+      "cpuMs": null,
+      "memoryBytes": null
+    },
+    "batches": 5,
+    "episodes": 100,
+    "puts": 153
+  }
+}

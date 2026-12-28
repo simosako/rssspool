@@ -1,0 +1,22 @@
+{
+  "environment": {
+    "runtime": "node",
+    "version": "v24.24.0",
+    "location": "local"
+  },
+  "input": {
+    "episodeCount": 100,
+    "bytes": 27132
+  },
+  "unit": "synthetic-feed-generation",
+  "cpuMs": 2.323,
+  "elapsedMs": 0.3276760000000003,
+  "memoryBytes": 47792128,
+  "sqliteRowsRead": 0,
+  "sqliteRowsWritten": 0,
+  "r2Operations": {
+    "get": 0,
+    "put": 0,
+    "delete": 0
+  }
+}

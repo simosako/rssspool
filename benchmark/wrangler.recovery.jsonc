@@ -1,0 +1,17 @@
+{
+  "name": "rssspool-local-recovery-only",
+  "main": "recovery-worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "durable_objects": {
+    "bindings": [
+      { "name": "RECOVERY", "class_name": "RecoveryBenchmark" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["RecoveryBenchmark"] }
+  ],
+  "r2_buckets": [
+    { "binding": "SITE", "bucket_name": "rssspool-local-recovery-only" }
+  ]
+}

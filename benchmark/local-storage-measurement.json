@@ -1,0 +1,25 @@
+{
+  "value": "synthetic",
+  "metrics": {
+    "environment": {
+      "runtime": "workerd",
+      "location": "local",
+      "storage": "local SQLite and R2"
+    },
+    "input": {
+      "rows": 1,
+      "bytes": 9
+    },
+    "unit": "sqlite-write-read-and-r2-put-get",
+    "cpuMs": null,
+    "elapsedMs": 20,
+    "memoryBytes": null,
+    "sqliteRowsRead": 3,
+    "sqliteRowsWritten": 3,
+    "r2Operations": {
+      "get": 1,
+      "put": 1,
+      "delete": 0
+    }
+  }
+}

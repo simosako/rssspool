@@ -4,6 +4,8 @@
 
 Proposed — 開発言語は JavaScript。Hono JSX は Step 0 で適合性を検証する。
 
+Step 0 の[結果](../step0-results.md)では合成入力から Hono JSX で 5,000 件のページ生成を確認したが、実 RSS の安全性や CPU・メモリの十分な評価は未完了のため Proposed を維持する。
+
 ## Context
 
 RSS 取得、同期、静的 HTML 生成を同じ実行環境で扱いたい。標準テーマを部品単位で保守し、ブラウザに送る JavaScript を小さくしたい。

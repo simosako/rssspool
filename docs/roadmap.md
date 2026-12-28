@@ -1,12 +1,14 @@
 # RssSpool ロードマップ
 
-現在地：設計中。Step 0 は未着手。各ステップの開始時に OpenSpec の変更名と進捗を追記し、判断が変わったら[関連 ADR](architecture.md#設計判断)を更新する。
+現在地：Step 0 の `validate-cloudflare-architecture` の検証タスクは 13/13 完了。ローカルと Cloudflare Free の実測・未検証事項は[結果表](step0-results.md)を参照。R2 直接配信と CDN キャッシュの小規模な比較を実施し、制約と残る未検証事項を記録した。Step 0 の製品判断上の完了条件は別途確認する。各ステップの開始時に OpenSpec の変更名と進捗を追記し、判断が変わったら[関連 ADR](architecture.md#設計判断)を更新する。
 
 ## Step 0 — Cloudflare 上での事前検証
 
-OpenSpec Change 名の候補：`validate-cloudflare-architecture`（未作成）。
+OpenSpec Change：`validate-cloudflare-architecture`。
 
 目的は、利用者が無料プランで初回生成、日常の同期、障害復旧まで運用できるか判断すること。検証用のデータと非公開の検証環境を使い、ローカル実行と Cloudflare Free 上の実測を区別する。
+
+現在の結果では、20 件単位の分割生成は 5,000 件まで照合できた。一括生成は 1,000 件で Worker の API 呼び出し制限に到達した。差分更新と版切り替えは別々の試作であり、統合した復旧は未検証。配信経路の小規模比較では、Worker の安定 URL を R2 直接配信でそのまま解決できないことを確認した。
 
 | 順序 | 検証内容 | 記録する結果 |
 |---|---|---|

@@ -1,0 +1,13 @@
+{
+  "name": "rssspool-feasibility",
+  "main": "benchmark/worker.jsx",
+  "compatibility_date": "2026-12-01",
+  "durable_objects": {
+    "bindings": [
+      { "name": "BENCHMARK", "class_name": "Benchmark" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Benchmark"] }
+  ]
+}

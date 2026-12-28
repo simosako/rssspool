@@ -1,0 +1,67 @@
+{
+  "environment": "local workerd",
+  "baseEpisodes": 100,
+  "stableEpisodeUrls": true,
+  "results": [
+    {
+      "scenario": "initial",
+      "inputCount": 100,
+      "retainedCount": 100,
+      "retainedFirst": true,
+      "writeCount": 103,
+      "writes": [
+        "100 episode pages",
+        "index.html",
+        "episodes/index.html",
+        "style.css"
+      ]
+    },
+    {
+      "scenario": "unchanged",
+      "inputCount": 100,
+      "retainedCount": 100,
+      "retainedFirst": true,
+      "writeCount": 0,
+      "writes": []
+    },
+    {
+      "scenario": "addition",
+      "inputCount": 101,
+      "retainedCount": 101,
+      "retainedFirst": true,
+      "writeCount": 2,
+      "writes": [
+        "episodes/episode-00100/index.html",
+        "episodes/index.html"
+      ]
+    },
+    {
+      "scenario": "description",
+      "inputCount": 101,
+      "retainedCount": 101,
+      "retainedFirst": true,
+      "writeCount": 1,
+      "writes": [
+        "episodes/episode-00007/index.html"
+      ]
+    },
+    {
+      "scenario": "shrink",
+      "inputCount": 100,
+      "retainedCount": 101,
+      "retainedFirst": true,
+      "writeCount": 0,
+      "writes": []
+    },
+    {
+      "scenario": "css",
+      "inputCount": 100,
+      "retainedCount": 101,
+      "retainedFirst": true,
+      "writeCount": 1,
+      "writes": [
+        "style.css"
+      ]
+    }
+  ]
+}

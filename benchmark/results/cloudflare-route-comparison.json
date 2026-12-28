@@ -1,0 +1,48 @@
+{
+  "environment": "Cloudflare Workers, Durable Objects, R2 custom domain and Access",
+  "observedAt": "2026-12-28",
+  "workerRequestsSent": 20,
+  "liveTail": {
+    "statelessRequestEvents": 20,
+    "durableObjectRpcEventsObserved": 11,
+    "samplingOrDeliveryCaveat": "Live event delivery is not a billing counter or a guarantee of complete logs."
+  },
+  "worker": {
+    "oldPage": 200,
+    "oldPageRepeated": 200,
+    "oldPageCacheControl": "no-store",
+    "oldVersionRetainedAfterInterruptedWrite": true,
+    "newPageAfterPublish": 200,
+    "newPageContainsNewVersion": true,
+    "oldAndNewCssMatchPageVersions": true,
+    "missingPathStatus": 404,
+    "missingPathCacheControl": "no-store"
+  },
+  "r2CustomDomain": {
+    "oldVersionObject": 200,
+    "oldCssFirst": "MISS",
+    "oldCssRepeated": "HIT",
+    "oldObjectStillOldAfterPublish": true,
+    "newVersionObject": 200,
+    "newCssFirst": "MISS",
+    "newCssRepeated": "HIT",
+    "oldCssAfterPublish": "HIT",
+    "currentPointerAfterPublish": "new",
+    "workerStablePagePathStatus": 404,
+    "missingCssFirstStatus": 404,
+    "missingCssFirstCache": "MISS",
+    "missingCssRepeatedStatus": 404,
+    "missingCssRepeatedCache": "HIT"
+  },
+  "cleanup": {
+    "objectDeletedAndUrlPurgedStatus": 404,
+    "objectDeletedAndUrlPurgedCache": "MISS",
+    "dedicatedResourcesDeleted": true
+  },
+  "limitations": [
+    "The R2 direct route cannot resolve this Worker's stable URL or publication pointer on its own.",
+    "This is one small fault-injection test, not an integrated production RSS synchronization implementation.",
+    "The live stream and adaptive analytics are not guaranteed billing counts.",
+    "Responses were observed from one client and location."
+  ]
+}

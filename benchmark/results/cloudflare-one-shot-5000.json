@@ -1,0 +1,14 @@
+{
+  "environment": "Cloudflare Workers",
+  "count": 5000,
+  "run": "pub-62917be1-f6f0-46d2-b0d4-e9893a6ad8f0",
+  "unit": "one Durable Object invocation",
+  "batchSize": 20,
+  "internalConcurrency": 4,
+  "clientElapsedMs": 38467.836950000004,
+  "httpStatus": 500,
+  "outcome": "failure",
+  "response": {
+    "cloudflareError1101": true
+  }
+}

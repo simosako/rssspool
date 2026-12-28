@@ -1,0 +1,17 @@
+{
+  "name": "rssspool-local-measurement-only",
+  "main": "measurement-worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "durable_objects": {
+    "bindings": [
+      { "name": "MEASUREMENT", "class_name": "Measurement" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Measurement"] }
+  ],
+  "r2_buckets": [
+    { "binding": "MEASUREMENT_BUCKET", "bucket_name": "rssspool-local-measurement-only" }
+  ]
+}

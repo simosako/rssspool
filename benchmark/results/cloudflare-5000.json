@@ -1,0 +1,32 @@
+{
+  "environment": "Cloudflare Workers",
+  "count": 5000,
+  "batchSize": 20,
+  "batchConcurrency": 4,
+  "initialization": {
+    "inputBytes": 1365482,
+    "episodes": 5000,
+    "parseMs": 0,
+    "saveMs": 0,
+    "rowsRead": 1,
+    "rowsWritten": 10003,
+    "cpuMs": null,
+    "memoryBytes": null
+  },
+  "totals": {
+    "renderMs": 0,
+    "writeMs": 1058633,
+    "sqliteRowsRead": 632501,
+    "sqliteRowsWritten": 10003,
+    "r2Puts": 7503,
+    "verificationGets": 7503,
+    "verificationLists": 8
+  },
+  "verification": {
+    "expectedObjects": 7503,
+    "actualObjects": 7503,
+    "missing": 0,
+    "unexpected": 0,
+    "audioCopies": 0
+  }
+}

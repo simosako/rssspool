@@ -1,0 +1,17 @@
+{
+  "name": "rssspool-local-update-only",
+  "main": "update-worker.jsx",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "durable_objects": {
+    "bindings": [
+      { "name": "UPDATE", "class_name": "UpdateBenchmark" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["UpdateBenchmark"] }
+  ],
+  "r2_buckets": [
+    { "binding": "SITE", "bucket_name": "rssspool-local-update-only" }
+  ]
+}
