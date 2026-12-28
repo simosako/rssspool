@@ -2,7 +2,17 @@
 
 [Step 2](roadmap.md) では認証付きの手動公開で DO が Step 1 の共通処理を呼び出す。全 HTML と CSS を非公開 R2 に保存してから公開版を切り替える。独自ドメインの Worker は閲覧時に公開版とファイルを R2 から読み、画像と音源はブラウザが配信元から取得する。
 
-以下は自動更新と永続化を含む将来の構成案。[Step 0 で部分的に検証した](step0-results.md)。
+Step 3 では次の経路で更新する。手動公開と定期実行は同じ DO を使い、閲覧時には DO を呼ばない。
+
+```text
+Cron（15分ごと）または認証済み POST /publish
+  → Worker → Publisher DO ↔ 配信元 RSS
+                  ↕ SQLite（番組・各回・条件付き取得用の情報・公開待ち状態）
+                  → R2（全 HTML と CSS の保存後に current を更新）
+ブラウザ → Worker → R2
+```
+
+以下は画像保存や分割処理を含む将来の構成案。[Step 0 で部分的に検証した](step0-results.md)。
 
 ```text
 GitHub private repository (config, CSS, assets)

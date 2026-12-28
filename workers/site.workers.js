@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers";
+import { createScheduledController, evictDurableObject } from "cloudflare:test";
 import { beforeEach, expect, it, vi } from "vitest";
 import worker from "../src/worker.js";
 
@@ -6,6 +7,8 @@ const bindings = { ...env, PUBLISH_TOKEN: "local-test" };
 const origin = "https://podcast.example.com";
 
 beforeEach(async () => {
+  const name = crypto.randomUUID();
+  bindings.PUBLISHER = { getByName: () => env.PUBLISHER.getByName(name) };
   const { objects } = await env.SITE.list();
   if (objects.length) await env.SITE.delete(objects.map(({ key }) => key));
 });
@@ -23,6 +26,94 @@ function feed(title) {
 function get(path) {
   return worker.fetch(new Request(origin + path), bindings);
 }
+
+function tick() {
+  return worker.scheduled(createScheduledController(), bindings);
+}
+
+it("定期実行で初回公開し、取得失敗から復旧後に新着と修正を反映する", async () => {
+  let xml = feed("初回");
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(xml, { status: xml ? 200 : 500 }));
+  await tick();
+  const path = "/" + (await (await get("/")).text()).match(/href="(episodes\/[^"]+)"/)[1];
+  for (xml of [null, "<rss>"]) {
+    await expect(tick()).rejects.toThrow("scheduled_publication_failed");
+    expect(await (await get(path)).text()).toContain("初回");
+  }
+  xml = feed("訂正").replace("<item>", "<description>紹介文</description><item><guid>two</guid><title>新着</title></item><item>");
+  await tick();
+  expect(await (await get("/")).text()).toMatch(/紹介文.*新着.*訂正/s);
+  expect(await (await get(path)).text()).toContain("訂正");
+});
+
+it("定期実行と手動公開が重なっても並行して生成しない", async () => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const request = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+    started.resolve();
+    await release.promise;
+    return new Response(feed("初回"));
+  });
+  const running = tick();
+  await started.promise;
+  try {
+    expect((await publish()).status).toBe(409);
+    await tick();
+    expect(request).toHaveBeenCalledTimes(1);
+  } finally {
+    release.resolve();
+    await running;
+  }
+});
+
+it("未変更の 200 と 304 では保存を省略し、検証情報だけを更新できる", async () => {
+  const stub = bindings.PUBLISHER.getByName("show");
+  const modified = "Mon, 28 Dec 2026 00:00:00 GMT";
+  const request = vi.spyOn(globalThis, "fetch")
+    .mockImplementationOnce(async () => new Response(feed("初回"), { headers: { "Last-Modified": modified } }))
+    .mockImplementationOnce(async () => new Response(feed("初回"), { headers: { ETag: '"v1"' } }))
+    .mockImplementationOnce(async () => new Response(null, { status: 304 }));
+  expect(await stub.publish(false)).toBe(200);
+  const put = vi.spyOn(Object.getPrototypeOf(env.SITE), "put");
+  expect(await stub.publish(false)).toBe(204);
+  expect(request.mock.calls[1][1].headers.get("If-Modified-Since")).toBe(modified);
+  expect(await stub.publish(false)).toBe(204);
+  expect(request.mock.calls[2][1].headers.get("If-None-Match")).toBe('"v1"');
+  expect(put).not.toHaveBeenCalled();
+});
+
+it("公開失敗後は 304 でも保存済みの変更を再公開する", async () => {
+  const stub = bindings.PUBLISHER.getByName("show");
+  vi.spyOn(globalThis, "fetch")
+    .mockImplementationOnce(async () => new Response(feed("初回")))
+    .mockImplementationOnce(async () => new Response(feed("訂正"), { headers: { ETag: '"v2"' } }))
+    .mockImplementationOnce(async () => new Response(null, { status: 304 }));
+  expect(await stub.publish(false)).toBe(200);
+  vi.spyOn(Object.getPrototypeOf(env.SITE), "put").mockRejectedValueOnce(new Error("failed"));
+  expect(await stub.publish(false)).toBe(502);
+  expect(await (await get("/")).text()).toContain("初回");
+  expect(await stub.publish(false)).toBe(200);
+  expect(await (await get("/")).text()).toContain("訂正");
+});
+
+it("再起動後も過去回を保持し、不正な更新を破棄して再掲載できる", async () => {
+  vi.spyOn(AbortSignal, "timeout").mockImplementation(() => new AbortController().signal);
+  let xml = feed("保存対象");
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(xml));
+  expect((await publish()).status).toBe(200);
+  const path = "/" + (await (await get("/")).text()).match(/href="(episodes\/[^"]+)"/)[1];
+  xml = feed("不正").replace("</channel>", "<item/></channel>");
+  expect((await publish()).status).toBe(502);
+  await evictDurableObject(bindings.PUBLISHER.getByName("show"));
+  xml = feed("新着").replaceAll("one", "two");
+  expect((await publish()).status).toBe(200);
+  expect(await (await get("/")).text()).toMatch(/新着.*保存対象/s);
+  expect(await (await get(path)).text()).toContain("保存対象");
+  xml = feed("再掲載").replace("one.mp3", "new.mp3");
+  expect((await publish()).status).toBe(200);
+  expect(await (await get(path)).text()).toContain("new.mp3");
+  expect(await (await get("/")).text()).not.toContain("保存対象");
+});
 
 it("完成したページと CSS のみを公開し、同じ回の URL を保つ", async () => {
   expect((await get("/")).status).toBe(404);

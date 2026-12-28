@@ -1,16 +1,58 @@
 import { DurableObject } from "cloudflare:workers";
-import { fetchFeed } from "./feed.js";
+import { requestFeed, mergeEpisodes } from "./feed.js";
 import { pages } from "./site.js";
 import css from "./style.css";
 
 export class Publisher extends DurableObject {
   publishing = false;
 
-  async publish() {
+  constructor(ctx, env) {
+    super(ctx, env);
+    const sql = ctx.storage.sql;
+    sql.exec("CREATE TABLE IF NOT EXISTS episodes (id TEXT PRIMARY KEY, data TEXT NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS feed (id INTEGER PRIMARY KEY, data TEXT NOT NULL, validators TEXT NOT NULL, pending INTEGER NOT NULL)");
+  }
+
+  async #sync(force) {
+    const storage = this.ctx.storage;
+    const sql = storage.sql;
+    const previous = sql.exec("SELECT * FROM feed WHERE id = 1").toArray()[0];
+    const validators = previous && JSON.parse(previous.validators);
+    const url = this.env.RSS_URL;
+    const result = await requestFeed(url, !force && validators?.url === url ? validators : undefined);
+    if (!result && !previous.pending) return null;
+
+    const saved = new Map(sql.exec("SELECT id, data FROM episodes").toArray().map(row => [row.id, row.data]));
+    const archive = previous ? JSON.parse(previous.data) : { order: [] };
+    const history = archive.order.map(id => JSON.parse(saved.get(id)));
+    if (!result) return { ...archive.info, episodes: history };
+
+    const { episodes, ...info } = result.show;
+    const merged = mergeEpisodes(episodes, history);
+    const data = JSON.stringify({ info, order: merged.map(({ id }) => id) });
+    const checks = JSON.stringify(result.validators);
+    let pending = force || previous?.pending || previous?.data !== data;
+    storage.transactionSync(() => {
+      for (const episode of episodes) {
+        const value = JSON.stringify(episode);
+        if (saved.get(episode.id) !== value) {
+          pending = true;
+          sql.exec("INSERT OR REPLACE INTO episodes VALUES (?, ?)", episode.id, value);
+        }
+      }
+      if (pending || checks !== previous.validators) {
+        sql.exec("INSERT OR REPLACE INTO feed VALUES (1, ?, ?, ?)", data, checks, Number(pending));
+      }
+    });
+    return pending ? { ...info, episodes: merged } : null;
+  }
+
+  async publish(force = true) {
     if (this.publishing) return 409;
     this.publishing = true;
     try {
-      const show = await fetchFeed(this.env.RSS_URL);
+      const show = await this.#sync(force);
+      if (!show) return 204;
       const version = crypto.randomUUID();
       const bucket = this.env.SITE;
       for (const { path, content } of pages(show)) {
@@ -18,6 +60,7 @@ export class Publisher extends DurableObject {
       }
       await bucket.put(`${version}/style.css`, css);
       await bucket.put("current", version);
+      this.ctx.storage.sql.exec("UPDATE feed SET pending = 0 WHERE id = 1");
       return 200;
     } catch {
       return 502;
@@ -69,6 +112,16 @@ async function publish(request, env) {
 }
 
 export default {
+  async scheduled(controller, env) {
+    try {
+      const status = await env.PUBLISHER.getByName("show").publish(false);
+      if (status < 500) return;
+    } catch {
+      console.error(JSON.stringify({ event: "publisher_rpc_failed" }));
+    }
+    throw new Error("scheduled_publication_failed");
+  },
+
   async fetch(request, env) {
     const { pathname } = new URL(request.url);
     if (pathname === "/publish" && request.method === "POST") return publish(request, env);

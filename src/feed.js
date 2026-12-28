@@ -66,9 +66,25 @@ export async function parseFeed(xml) {
   };
 }
 
-export async function fetchFeed(url) {
+export function mergeEpisodes(latest, saved) {
+  const ids = new Set(latest.map(({ id }) => id));
+  return latest.concat(saved.filter(({ id }) => !ids.has(id)));
+}
+
+export async function requestFeed(url, validators = {}) {
   if (!mediaUrl(url)) throw new Error("公開 RSS の HTTP(S) URL を指定してください。");
-  const response = await fetch(url, { signal: AbortSignal.timeout(30000) });
+  const headers = new Headers();
+  if (validators.etag) headers.set("If-None-Match", validators.etag);
+  else if (validators.modified) headers.set("If-Modified-Since", validators.modified);
+  const response = await fetch(url, { headers, signal: AbortSignal.timeout(30000) });
+  if (response.status === 304 && (validators.etag || validators.modified)) return null;
   if (!response.ok) throw new Error(`RSS の取得に失敗しました (HTTP ${response.status})`);
-  return parseFeed(await response.text());
+  return {
+    show: await parseFeed(await response.text()),
+    validators: { url, etag: response.headers.get("etag"), modified: response.headers.get("last-modified") },
+  };
+}
+
+export async function fetchFeed(url) {
+  return (await requestFeed(url)).show;
 }

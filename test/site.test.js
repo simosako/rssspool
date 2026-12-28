@@ -6,8 +6,23 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { parseFeed } from "../src/feed.js";
+import { mergeEpisodes, parseFeed } from "../src/feed.js";
 import { pages } from "../src/site.js";
+
+test("最新の掲載順に続けて過去回を残し、再掲載時は既存の回を更新する", async () => {
+  const saved = [{ id: "b" }, { id: "a" }];
+  const merged = mergeEpisodes([{ id: "c" }, { id: "b" }], saved);
+  assert.deepEqual(merged.map(({ id }) => id), ["c", "b", "a"]);
+  assert.deepEqual(mergeEpisodes([{ id: "a", title: "訂正" }], merged),
+    [{ id: "a", title: "訂正" }, { id: "c" }, { id: "b" }]);
+});
+
+test("GUID がない回は音源 URL が同じなら重複しない", async () => {
+  const { episodes } = await parseFeed(`<rss><channel><title>番組</title><item>
+    <title>A</title><enclosure url="https://example.org/a.mp3"/></item></channel></rss>`);
+  assert.equal(episodes[0].id, "https://example.org/a.mp3");
+  assert.deepEqual(mergeEpisodes(episodes, episodes), episodes);
+});
 
 const item = `<item>
   <guid isPermaLink="false">001</guid><title>日本語の回</title>

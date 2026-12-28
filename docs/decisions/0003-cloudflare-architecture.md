@@ -4,6 +4,8 @@
 
 Proposed — Cron と SQLite 付き DO を採用方針とし、構成全体の成立性を検証する。
 
+Step 3 では Step 2 の番組ごとの DO 内に SQLite のテーブルを設け、Cron と手動公開で記録を共有する。R2 は引き続き生成済みサイトの配信に使う。
+
 Step 0 の[結果](../step0-results.md)では Cron・DO・Alarm の実行と分割生成、配信経路の小規模比較を確認した。一括実行では Worker 側の API 呼び出し制限に到達し、利用枠の正確な残量と統合運用には未確認事項が残るため Proposed を維持する。
 
 ## Context
