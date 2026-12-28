@@ -1,6 +1,6 @@
 # RssSpool のアーキテクチャ
 
-1 番組を配信者自身の Cloudflare アカウントで運用する構成案。RSS は番組情報の取得元、SQLite はこれまでに観測した情報の記録、R2 は公開ファイルと画像の保存先として使う。以下は [Step 0](roadmap.md) で検証する設計であり、稼働中の構成ではない。
+[Step 1](roadmap.md) では RSS からローカルに静的 HTML と CSS を生成する。以下は Step 2 以降に配信者自身の Cloudflare アカウントで 1 番組を運用するための構成案。SQLite に取得済みの情報を記録し、R2 に公開ファイルと画像を保存する案を [Step 0 で部分的に検証した](step0-results.md)。
 
 ```text
 GitHub private repository (config, CSS, assets)
@@ -37,7 +37,7 @@ Cron Trigger --> Worker --> Durable Object <--> Podcast RSS
 
 ## 初回登録と更新
 
-1. デプロイ時に設定を検証する。初回同期の起動方法は Step 0 で確認する。
+1. デプロイ時に設定を検証する。初回同期の起動方法は自動更新の実装時に決める。
 2. Cron から Worker が番組の DO を呼ぶ。利用可能なら ETag や Last-Modified を使い、取得した RSS を解析して前回の記録と比較する。
 3. 既存の各回を識別し、変更と処理待ちの作業を SQLite に保存する。掲載範囲から外れた回は消さない。取得失敗や不正な XML を空の番組として扱わない。
 4. 必要な画像を取得し、DO 内で Hono JSX を使って静的 HTML を生成する。初回や全ページの再生成は分割し、未完了分を Alarm で続行する。
