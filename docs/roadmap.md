@@ -1,6 +1,14 @@
 # RssSpool ロードマップ
 
-現在地：Step 1 `generate-local-podcast-site` の実装とブラウザ確認が完了。[ローカルで試す手順](../README.md#手元で試す)。次は Step 2 の Cloudflare への公開。
+現在地：Step 2 の[手動公開](../README.md#cloudflare-で手動公開する)と実機確認が完了。次は Step 3 の自動更新と永続化。
+
+## Step 2 — Cloudflare への公開（完了）
+
+2026-12-29（日本時間）に Cloudflare Free の検証用独自ドメインで合成 RSS 1 件を公開。幅 360 px の Chromium で一覧、各回、CSS、配信元のテスト音声の再生と一覧への復帰を確認した。認証なしの公開は 401、内部キーへのアクセスは 404 だった。
+
+壊れた XML での更新は 502 となり、トップ・各回・CSS の内容は更新前と一致し、再生もできた。修正後は同じ回の URL で新タイトルに切り替わった。R2 書き込み途中の障害はローカルの Workers テストで検証した。
+
+デプロイ直後に DNS 解決失敗と Cloudflare 1104（Script not found）が一時的に発生した。設定変更なしで再試行に成功。検証用 Worker 2 個、DO 名前空間、DNS レコード 2 件、R2 バケットと中身は撤去を確認した。
 
 ## Step 0 — 実現可能性の検証（完了）
 

@@ -14,7 +14,7 @@
     "update:run": "node benchmark/run-update.js",
     "recovery:dev": "wrangler dev --local --config benchmark/wrangler.recovery.jsonc",
     "recovery:run": "node benchmark/run-recovery.js",
-    "test:workers": "vitest run --config benchmark/vitest.config.js"
+    "test:workers": "vitest run --config benchmark/vitest.config.js && vitest run --config vitest.config.js"
   },
   "dependencies": {
     "fast-xml-parser": "^5.12.2",

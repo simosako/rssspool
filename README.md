@@ -2,7 +2,7 @@
 
 RssSpool は、Podcast の RSS URL から番組の静的サイトを生成し、新しいエピソードや説明文の変更を自動で反映するセルフホスト型のソフトウェアです。配信者自身の Cloudflare アカウントで運用することを想定しています。
 
-**開発状況：ローカルで静的サイトを生成できます。** Cloudflare への公開と自動更新は今後実装します。
+**開発状況：ローカル生成と Cloudflare への手動公開に対応しています。** 自動更新と過去回の保存は今後実装します。
 
 ## 手元で試す
 
@@ -17,7 +17,32 @@ npm run generate -- 'https://feeds.rebuild.fm/rebuildfm'
 
 再生成すると `dist/` 全体が現在の RSS の内容に置き換わります。手作業で編集したファイルは置かないでください。取得・解析に失敗した場合は前回の出力が残ります。過去回の永続化はまだありません。
 
-このコマンドは開発用です。リリース時には Cloudflare 側から同じ生成処理を呼び出し、配信者の PC が停止中でも更新できるようにする予定です。
+このコマンドは開発用です。Cloudflare への公開には `dist/` は不要です。
+
+## Cloudflare で手動公開する
+
+公開権限のある番組と、Cloudflare で管理している未使用のサブドメインを用意します。R2 を有効にし、`cf` とプロジェクトの Wrangler で同じアカウントを使えるようにしてください。以下は `npm ci` 実行後の手順です。
+
+1. `cp wrangler.site.jsonc wrangler.site.local.jsonc` で設定を複製します。コピー側の `name` は新しい Worker 名、`routes[0].pattern` はホスト名、`vars.RSS_URL` は公開 RSS の URL、`r2_buckets[0].bucket_name` は新しい専用バケット名にします。バケットは非公開のまま使います。
+2. 以下の例のバケット名とホスト名を設定に合わせ、Bash で実行します。公開用トークンは Cloudflare API トークンと別に生成します。生成した JSON はパスワード管理ツールなどに安全に保管してください。
+
+```bash
+cf r2 buckets create --name rssspool-site
+secret_dir=$(mktemp -d)
+node -e 'console.log(JSON.stringify({PUBLISH_TOKEN:crypto.randomUUID()}))' > "$secret_dir/token.json"
+npx wrangler deploy -c wrangler.site.local.jsonc --secrets-file "$secret_dir/token.json"
+```
+
+3. 初回と更新時には、同じトークンを使って公開を開始します。別のシェルでは `secret_dir` に保管した `token.json` のディレクトリを指定します。
+
+```bash
+node -e 'console.log("Authorization: Bearer " + require(process.argv[1]).PUBLISH_TOKEN)' "$secret_dir/token.json" |
+  curl --fail-with-body -H @- -d '' https://podcast.example.com/publish
+```
+
+成功すると `/` から閲覧できます。初回公開前は 404、認証失敗は 401、処理中の再要求は 409、生成・保存失敗は 502 です。RSS の取得・解析や書き込みが途中で失敗した場合は前回のサイトが残ります。
+
+現在は毎回 RSS 掲載分を一括生成するため、大きな番組では処理上限に達する場合があります。古い版と中断した版は R2 に残ります。閲覧時は通常、ファイルごとに Worker 1 回と R2 読み取り 2 回が発生します。アカウント全体の利用量に注意してください。
 
 ## v1.0 で目指す使い方
 

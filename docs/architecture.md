@@ -1,6 +1,8 @@
 # RssSpool のアーキテクチャ
 
-[Step 1](roadmap.md) では RSS からローカルに静的 HTML と CSS を生成する。以下は Step 2 以降に配信者自身の Cloudflare アカウントで 1 番組を運用するための構成案。SQLite に取得済みの情報を記録し、R2 に公開ファイルと画像を保存する案を [Step 0 で部分的に検証した](step0-results.md)。
+[Step 2](roadmap.md) では認証付きの手動公開で DO が Step 1 の共通処理を呼び出す。全 HTML と CSS を非公開 R2 に保存してから公開版を切り替える。独自ドメインの Worker は閲覧時に公開版とファイルを R2 から読み、画像と音源はブラウザが配信元から取得する。
+
+以下は自動更新と永続化を含む将来の構成案。[Step 0 で部分的に検証した](step0-results.md)。
 
 ```text
 GitHub private repository (config, CSS, assets)

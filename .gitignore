@@ -2,3 +2,6 @@ node_modules/
 .wrangler/
 /dist/
 /.rssspool-*/
+/wrangler.site.local.jsonc
+/.dev.vars*
+/.env*

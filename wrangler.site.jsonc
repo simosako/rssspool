@@ -1,0 +1,16 @@
+{
+  "name": "rssspool-site",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-28",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "podcast.example.com", "custom_domain": true }],
+  "vars": { "RSS_URL": "https://example.com/feed.xml" },
+  "rules": [{ "type": "Text", "globs": ["**/*.css"], "fallthrough": true }],
+  "durable_objects": {
+    "bindings": [{ "name": "PUBLISHER", "class_name": "Publisher" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Publisher"] }],
+  "r2_buckets": [{ "binding": "SITE", "bucket_name": "rssspool-site" }],
+  "observability": { "enabled": true, "traces": { "enabled": true } }
+}
