@@ -50,9 +50,27 @@ test("番組名と配色を表示時だけ変更し、追加 CSS を最後に適
 
 test("表示設定の形式と項目名を検証する", () => {
   for (const value of [null, [], true, { title: " " }, { title: 5 }, { color: "red" },
-    { accentColor: ["#123abc"] }, { accentColor: "#123abc;}" }]) {
+    { accentColor: ["#123abc"] }, { accentColor: "#123abc;}" },
+    { hiddenEpisodes: "episodes/0123456789abcdef0123456789abcdef.html" },
+    { hiddenEpisodes: null },
+    { hiddenEpisodes: [123] },
+    { hiddenEpisodes: ["/episodes/0123456789abcdef0123456789abcdef.html"] },
+    { hiddenEpisodes: ["episodes/0123456789ABCDEF0123456789abcdef.html"] },
+    { hiddenEpisodes: ["episodes/0123456789abcdef0123456789abcde.html"] },
+    { hiddenEpisodes: ["episodes/0123456789abcdef0123456789abcdef0.html"] },
+    { hiddenEpisodes: ["../episodes/0123456789abcdef0123456789abcdef.html"] },
+    { hiddenEpisodes: ["index.html"] },
+    { hiddenEpisodes: ["episodes/0123456789abcdef0123456789abcdef.html "] }]) {
     assert.throws(() => appearance(value, "", ""), /rssspool.json/);
   }
+  const pathA = "episodes/0123456789abcdef0123456789abcdef.html";
+  const pathB = "episodes/fedcba9876543210fedcba9876543210.html";
+  assert.deepEqual(appearance({}, "", "").hiddenEpisodes, []);
+  assert.deepEqual(appearance({ hiddenEpisodes: [] }, "", "").hiddenEpisodes, []);
+  assert.deepEqual(
+    appearance({ hiddenEpisodes: [pathB, pathA, pathB] }, "", "").hiddenEpisodes,
+    [pathA, pathB]
+  );
 });
 
 test("画像なしの日本語番組とタイトル変更後の URL", async () => {
@@ -124,6 +142,19 @@ test("CLI は再生成でき、取得・解析失敗時は前回の出力を保�
   await writeFile(settings, '{"accentColor":"red"}');
   await assert.rejects(run(), /accentColor/);
   assert.deepEqual(await snapshot(), before);
+  await writeFile(settings, '{"hiddenEpisodes":"invalid"}');
+  await assert.rejects(run(), /hiddenEpisodes/);
+  assert.deepEqual(await snapshot(), before);
+  await writeFile(settings, '{"hiddenEpisodes":["episodes/0123456789ABCDEF0123456789abcdef.html"]}');
+  await assert.rejects(run(), /hiddenEpisodes/);
+  assert.deepEqual(await snapshot(), before);
+  await writeFile(settings, JSON.stringify({
+    title: "夜のラジオ",
+    accentColor: "#245abc",
+    hiddenEpisodes: ["episodes/00000000000000000000000000000000.html"],
+  }));
+  await run();
+  assert.deepEqual(await snapshot(), before);
   await writeFile(settings, "{}");
   body = "";
   await assert.rejects(run(), /HTTP 500/);
@@ -141,4 +172,62 @@ test("分割描画とローカル生成のパス、順序、HTML が一致する
     assert.deepEqual(split.map(p => p.path), ["index.html", ...episodes.map(e => e.path)]);
     assert.deepEqual(split, [...pages(show, theme)]);
   }
+});
+
+test("hiddenEpisodes で先頭回と全回を除外し、残存ファイルを解消して解除時に同じ URL へ戻す", async (t) => {
+  const twoFeed = feed.replace(
+    item,
+    `<item><guid isPermaLink="false">002</guid><title>先頭回</title><enclosure url="https://example.org/2.mp3"/></item>${item}`
+  );
+  const show = await parseFeed(twoFeed);
+  const [first, second] = show.episodes;
+  const cwd = await mkdtemp(`${tmpdir()}/rssspool-hidden-`);
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const server = createServer((_, response) => {
+    response.statusCode = 200;
+    response.end(twoFeed);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const cli = fileURLToPath(new URL("../src/generate.js", import.meta.url));
+  const url = `http://127.0.0.1:${server.address().port}/`;
+  const run = () => promisify(execFile)(process.execPath, [cli, url], { cwd });
+  const output = `${cwd}/dist`;
+  const settings = `${cwd}/rssspool.json`;
+  await writeFile(`${cwd}/custom.css`, "");
+
+  await writeFile(settings, "{}");
+  await run();
+  assert.deepEqual(
+    (await readdir(`${output}/episodes`)).sort(),
+    [first.path.slice(9), second.path.slice(9)].sort()
+  );
+
+  await writeFile(settings, JSON.stringify({ hiddenEpisodes: [first.path] }));
+  await run();
+  assert.deepEqual(await readdir(`${output}/episodes`), [second.path.slice(9)]);
+  const hideFirstHtml = await readFile(`${output}/index.html`, "utf8");
+  assert.ok(!hideFirstHtml.includes(first.path));
+  assert.match(hideFirstHtml, new RegExp(`class="listen" href="${second.path}"`));
+  assert.match(hideFirstHtml, /<h2>エピソード<span>1<\/span><\/h2>/);
+
+  await writeFile(settings, JSON.stringify({ hiddenEpisodes: [first.path, second.path] }));
+  await run();
+  assert.deepEqual(await readdir(`${output}/episodes`), []);
+  const hideAllHtml = await readFile(`${output}/index.html`, "utf8");
+  assert.match(hideAllHtml, /<h1>番組<\/h1>/);
+  assert.ok(!hideAllHtml.includes('class="listen"'));
+  assert.ok(!hideAllHtml.includes("episodes/"));
+  assert.match(hideAllHtml, /<h2>エピソード<span>0<\/span><\/h2>/);
+  assert.ok((await readFile(`${output}/style.css`, "utf8")).includes("box-sizing"));
+
+  await writeFile(settings, JSON.stringify({ hiddenEpisodes: [] }));
+  await run();
+  assert.deepEqual(
+    (await readdir(`${output}/episodes`)).sort(),
+    [first.path.slice(9), second.path.slice(9)].sort()
+  );
+  const restoredHtml = await readFile(`${output}/index.html`, "utf8");
+  assert.match(restoredHtml, new RegExp(`class="listen" href="${first.path}"`));
+  assert.match(await readFile(`${output}/${first.path}`, "utf8"), /先頭回/);
 });

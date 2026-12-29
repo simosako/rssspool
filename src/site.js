@@ -31,7 +31,7 @@ function home(show) {
         h("h1", null, show.title),
         show.author && h("strong", null, show.author),
         h("p", null, show.description),
-        h("a", { class: "listen", href: show.episodes[0].path }, "▶　エピソードを聴く"))),
+        show.episodes[0] && h("a", { class: "listen", href: show.episodes[0].path }, "▶　エピソードを聴く"))),
     h("h2", null, "エピソード", h("span", null, show.episodes.length)),
     h("ol", null, show.episodes.map((episode) =>
       h("li", null, h("a", { href: episode.path },
@@ -50,35 +50,60 @@ function detail(show, episode) {
       h("p", null, episode.description)));
 }
 
+export const episodePathPattern = /^episodes\/[a-f0-9]{32}\.html$/;
+
 export function appearance(config, base, custom) {
   if (!config || typeof config !== "object" || Array.isArray(config)) {
     throw new Error("rssspool.json: オブジェクトを指定してください。");
   }
   for (const key of Object.keys(config)) {
-    if (key !== "title" && key !== "accentColor") {
+    if (key !== "title" && key !== "accentColor" && key !== "hiddenEpisodes") {
       throw new Error(`rssspool.json: 未知の項目 ${key}`);
     }
   }
-  const { title, accentColor } = config;
+  const { title, accentColor, hiddenEpisodes } = config;
   if (title !== undefined && (typeof title !== "string" || !title.trim())) {
     throw new Error("rssspool.json: title は空でない文字列にしてください。");
   }
   if (accentColor !== undefined && (typeof accentColor !== "string" || !/^#[0-9a-f]{6}$/i.test(accentColor))) {
     throw new Error("rssspool.json: accentColor は #RRGGBB 形式で指定してください。");
   }
+  if (hiddenEpisodes !== undefined) {
+    if (!Array.isArray(hiddenEpisodes)) {
+      throw new Error("rssspool.json: hiddenEpisodes は配列で指定してください。");
+    }
+    for (const path of hiddenEpisodes) {
+      if (typeof path !== "string" || !episodePathPattern.test(path)) {
+        throw new Error("rssspool.json: hiddenEpisodes は episodes/ と小文字16進数32桁と .html のパスで指定してください。");
+      }
+    }
+  }
   const accent = accentColor && `:root { --accent: ${accentColor}; }`;
-  return { title, css: [base, accent, custom.trim()].filter(Boolean).join("\n") };
+  return {
+    title,
+    css: [base, accent, custom.trim()].filter(Boolean).join("\n"),
+    hiddenEpisodes: hiddenEpisodes ? [...new Set(hiddenEpisodes)].sort() : [],
+  };
 }
 
-export function indexPage(show, { title } = {}) {
-  return { path: "index.html", content: home(title ? { ...show, title } : show) };
+export function visibleEpisodes(episodes, hiddenEpisodes = []) {
+  if (!hiddenEpisodes?.length) return episodes;
+  const hidden = new Set(hiddenEpisodes);
+  return episodes.filter((episode) => !hidden.has(episode.path));
+}
+
+export function indexPage(show, { title, hiddenEpisodes } = {}) {
+  const episodes = visibleEpisodes(show.episodes, hiddenEpisodes);
+  return { path: "index.html", content: home({ ...show, title: title ?? show.title, episodes }) };
 }
 
 export function episodePage(show, episode, { title } = {}) {
   return { path: episode.path, content: detail(title ? { ...show, title } : show, episode) };
 }
 
-export function* pages(show, theme) {
-  yield indexPage(show, theme);
-  for (const episode of show.episodes) yield episodePage(show, episode, theme);
+export function* pages(show, theme = {}) {
+  const episodes = visibleEpisodes(show.episodes, theme.hiddenEpisodes);
+  const visible = { ...show, episodes };
+  yield indexPage(visible, theme);
+  for (const episode of episodes) yield episodePage(show, episode, theme);
 }

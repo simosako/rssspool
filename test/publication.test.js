@@ -1,0 +1,316 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  buildManifest,
+  formatCurrent,
+  isOwnedKey,
+  isPublicPath,
+  isVersionId,
+  manifestKeys,
+  parseCurrent,
+  parseManifest,
+  planGarbageCollection,
+  planPublication,
+  resolveManifestKey,
+} from "../src/publication.js";
+import { parseFeed } from "../src/feed.js";
+import { appearance } from "../src/site.js";
+
+const v1 = "11111111-1111-4111-8111-111111111111";
+const v2 = "22222222-2222-4222-8222-222222222222";
+const v3 = "33333333-3333-4333-8333-333333333333";
+const v4 = "44444444-4444-4444-8444-444444444444";
+const epA = "episodes/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.html";
+const epB = "episodes/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.html";
+const epC = "episodes/cccccccccccccccccccccccccccccccc.html";
+
+test("current の旧形式と新形式を検証して解釈する", () => {
+  assert.deepEqual(parseCurrent(v1), { format: 1, version: v1 });
+  assert.deepEqual(parseCurrent(formatCurrent(v2)), { format: 2, version: v2 });
+  for (const invalid of ["", null, undefined, "not-a-uuid", "{}", '{"format":1,"version":"' + v1 + '"}', '{"format":2,"version":"bad"}', "[]"]) {
+    assert.equal(parseCurrent(invalid), null);
+  }
+  assert.equal(isVersionId(v1), true);
+  assert.equal(isVersionId("bad"), false);
+});
+
+test("対応表の作成・検証・解決と所有キー判定を行う", () => {
+  const manifest = buildManifest(v2, [
+    ["index.html", v2],
+    ["style.css", v1],
+    [epA, v1],
+    [epB, v2],
+  ]);
+  const raw = JSON.stringify(manifest);
+  const parsed = parseManifest(raw, v2);
+  assert.deepEqual(parsed, manifest);
+  assert.equal(parseManifest(raw, v1), null);
+  assert.equal(parseManifest("not-json", v2), null);
+  assert.equal(parseManifest(JSON.stringify({ ...manifest, format: 1 }), v2), null);
+  assert.equal(parseManifest(JSON.stringify({ ...manifest, files: { "bad.html": 0 } }), v2), null);
+  assert.equal(parseManifest(JSON.stringify({ ...manifest, files: { [epA]: 99 } }), v2), null);
+
+  assert.equal(resolveManifestKey(parsed, "index.html"), `${v2}/index.html`);
+  assert.equal(resolveManifestKey(parsed, "style.css"), `${v1}/style.css`);
+  assert.equal(resolveManifestKey(parsed, epA), `${v1}/${epA}`);
+  assert.equal(resolveManifestKey(parsed, epC), null);
+  assert.equal(resolveManifestKey(parsed, "constructor"), null);
+  assert.equal(resolveManifestKey(parsed, "manifest.json"), null);
+
+  assert.deepEqual(manifestKeys(parsed).sort(), [
+    `${v1}/${epA}`,
+    `${v1}/style.css`,
+    `${v2}/${epB}`,
+    `${v2}/index.html`,
+    `${v2}/manifest.json`,
+  ]);
+
+  assert.equal(isPublicPath("index.html"), true);
+  assert.equal(isPublicPath("style.css"), true);
+  assert.equal(isPublicPath(epA), true);
+  assert.equal(isPublicPath("manifest.json"), false);
+  assert.equal(isPublicPath("current"), false);
+
+  assert.equal(isOwnedKey(`${v1}/index.html`, v1), true);
+  assert.equal(isOwnedKey(`${v1}/style.css`, v1), true);
+  assert.equal(isOwnedKey(`${v1}/manifest.json`, v1), true);
+  assert.equal(isOwnedKey(`${v1}/${epA}`, v1), true);
+  assert.equal(isOwnedKey(`${v2}/index.html`, v1), false);
+  assert.equal(isOwnedKey("current", v1), false);
+  assert.equal(isOwnedKey(`${v1}/other.txt`, v1), false);
+});
+
+test("描画入力の指紋比較で変更ファイルだけを再生成対象にする", async () => {
+  const xml1 = `<rss><channel><title>番組</title><description>紹介</description>
+    <item><guid>a</guid><title>A</title><description>本文A</description><enclosure url="https://example.org/a.mp3"/></item>
+    <item><guid>b</guid><title>B</title><description>本文B</description><enclosure url="https://example.org/b.mp3"/></item>
+  </channel></rss>`;
+  const show1 = await parseFeed(xml1);
+  const theme1 = appearance({}, "body{}", "");
+  const initial = await planPublication({
+    version: v1,
+    format: 1,
+    info: show1,
+    episodes: show1.episodes,
+    theme: theme1,
+    baseVersion: null,
+    publishedFiles: new Map(),
+  });
+  assert.equal(initial.changed, true);
+  assert.equal(initial.index.dirty, true);
+  assert.equal(initial.css.dirty, true);
+  assert.equal(initial.dirtyEpisodes.length, 2);
+
+  const publishedFiles = new Map([
+    ["index.html", { owner_version: v1, fingerprint: initial.index.fingerprint }],
+    ["style.css", { owner_version: v1, fingerprint: initial.css.fingerprint }],
+    ...initial.dirtyEpisodes.map((item) => [item.path, { owner_version: v1, fingerprint: item.fingerprint }]),
+  ]);
+
+  const unchanged = await planPublication({
+    version: v2,
+    format: 1,
+    info: show1,
+    episodes: show1.episodes,
+    theme: theme1,
+    baseVersion: v1,
+    publishedFiles,
+  });
+  assert.equal(unchanged.changed, false);
+  assert.equal(unchanged.index.dirty, false);
+  assert.equal(unchanged.css.dirty, false);
+  assert.equal(unchanged.dirtyEpisodes.length, 0);
+
+  const cssOnly = await planPublication({
+    version: v2,
+    format: 1,
+    info: show1,
+    episodes: show1.episodes,
+    theme: appearance({}, "body{}", "p{color:red}"),
+    baseVersion: v1,
+    publishedFiles,
+  });
+  assert.equal(cssOnly.changed, true);
+  assert.equal(cssOnly.index.dirty, false);
+  assert.equal(cssOnly.css.dirty, true);
+  assert.equal(cssOnly.dirtyEpisodes.length, 0);
+
+  const reordered = await planPublication({
+    version: v2,
+    format: 1,
+    info: show1,
+    episodes: [...show1.episodes].reverse(),
+    theme: theme1,
+    baseVersion: v1,
+    publishedFiles,
+  });
+  assert.equal(reordered.changed, true);
+  assert.equal(reordered.index.dirty, true);
+  assert.equal(reordered.css.dirty, false);
+  assert.equal(reordered.dirtyEpisodes.length, 0);
+
+  const formatChanged = await planPublication({
+    version: v2,
+    format: 2,
+    info: show1,
+    episodes: show1.episodes,
+    theme: theme1,
+    baseVersion: v1,
+    publishedFiles,
+  });
+  assert.equal(formatChanged.index.dirty, true);
+  assert.equal(formatChanged.css.dirty, true);
+  assert.equal(formatChanged.dirtyEpisodes.length, 2);
+});
+
+test("削除計画で共有・直前版・作業中・放棄版・所有不明キーを正しく分類する", () => {
+  const m1 = JSON.stringify(buildManifest(v1, [
+    ["index.html", v1],
+    ["style.css", v1],
+    [epA, v1],
+    [epB, v1],
+  ]));
+  const m2 = JSON.stringify(buildManifest(v2, [
+    ["index.html", v2],
+    ["style.css", v1],
+    [epA, v1],
+    [epB, v2],
+  ]));
+  const m3 = JSON.stringify(buildManifest(v3, [
+    ["index.html", v3],
+    ["style.css", v1],
+    [epA, v1],
+    [epB, v3],
+    [epC, v3],
+  ]));
+  const stagingVersion = "55555555-5555-4555-8555-555555555555";
+  const mStaging = JSON.stringify(buildManifest(stagingVersion, [
+    ["index.html", stagingVersion],
+    ["style.css", v1],
+    [epA, v1],
+    [epB, v3],
+    [epC, v3],
+  ]));
+
+  const ownedKeys = [
+    { key: `${v1}/index.html`, version: v1 },
+    { key: `${v1}/style.css`, version: v1 },
+    { key: `${v1}/${epA}`, version: v1 },
+    { key: `${v1}/${epB}`, version: v1 },
+    { key: `${v1}/manifest.json`, version: v1 },
+    { key: `${v2}/index.html`, version: v2 },
+    { key: `${v2}/${epB}`, version: v2 },
+    { key: `${v2}/manifest.json`, version: v2 },
+    { key: `${v3}/index.html`, version: v3 },
+    { key: `${v3}/${epB}`, version: v3 },
+    { key: `${v3}/${epC}`, version: v3 },
+    { key: `${v3}/manifest.json`, version: v3 },
+    { key: `${v4}/index.html`, version: v4 },
+    { key: `${v4}/${epC}`, version: v4 },
+    { key: `${stagingVersion}/index.html`, version: stagingVersion },
+  ];
+  const bucketKeys = [
+    "current",
+    ...ownedKeys.map((entry) => entry.key),
+    "66666666-6666-4666-8666-666666666666/index.html",
+    "unmanaged/notes.txt",
+  ];
+  const versions = [
+    { version: v3, format: 2, role: "current", manifest: m3 },
+    { version: v2, format: 2, role: "previous", manifest: m2 },
+    { version: stagingVersion, format: 2, role: "staging", manifest: mStaging },
+  ];
+
+  const result = planGarbageCollection({
+    currentR2: { format: 2, version: v3 },
+    versions,
+    ownedKeys,
+    bucketKeys,
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.candidates, [
+    `${v1}/${epB}`,
+    `${v1}/index.html`,
+    `${v1}/manifest.json`,
+    `${v4}/${epC}`,
+    `${v4}/index.html`,
+  ]);
+  assert.equal(result.protectedKeys.has(`${v1}/style.css`), true);
+  assert.equal(result.protectedKeys.has(`${v1}/${epA}`), true);
+  assert.equal(result.protectedKeys.has(`${v2}/index.html`), true);
+  assert.equal(result.protectedKeys.has(`${v2}/${epB}`), true);
+  assert.equal(result.protectedKeys.has(`${v2}/manifest.json`), true);
+  assert.equal(result.protectedKeys.has(`${stagingVersion}/index.html`), true);
+  assert.deepEqual(result.unmanaged, [
+    "66666666-6666-4666-8666-666666666666/index.html",
+    "unmanaged/notes.txt",
+  ]);
+
+  const mismatch = planGarbageCollection({
+    currentR2: { format: 2, version: v2 },
+    versions,
+    ownedKeys,
+    bucketKeys,
+  });
+  assert.equal(mismatch.ok, false);
+  assert.equal(mismatch.reason, "current_mismatch");
+  assert.deepEqual(mismatch.candidates, []);
+
+  const legacyProtected = planGarbageCollection({
+    currentR2: { format: 2, version: v2 },
+    versions: [
+      { version: v2, format: 2, role: "current", manifest: m2 },
+      { version: v1, format: 1, role: "previous", manifest: JSON.stringify(["index.html", "style.css", epA]) },
+    ],
+    ownedKeys: [
+      { key: `${v1}/index.html`, version: v1 },
+      { key: `${v1}/style.css`, version: v1 },
+      { key: `${v1}/${epA}`, version: v1 },
+      { key: `${v2}/index.html`, version: v2 },
+      { key: `${v2}/${epB}`, version: v2 },
+      { key: `${v2}/manifest.json`, version: v2 },
+      { key: `${v4}/index.html`, version: v4 },
+      { key: "current", version: v4 },
+    ],
+    bucketKeys: ["current", `${v1}/index.html`, `${v4}/index.html`, "legacy-unknown/index.html"],
+  });
+  assert.equal(legacyProtected.ok, true);
+  assert.deepEqual(legacyProtected.candidates, [`${v4}/index.html`]);
+  assert.equal(legacyProtected.protectedKeys.has(`${v1}/index.html`), true);
+  assert.deepEqual(legacyProtected.unmanaged, ["current", "legacy-unknown/index.html"]);
+
+  const switchingStaging = planGarbageCollection({
+    currentR2: { format: 2, version: v2 },
+    versions: [
+      { version: v2, format: 2, role: "current", manifest: m2 },
+      { version: v3, format: 2, role: "staging", manifest: m3 },
+    ],
+    ownedKeys: [
+      { key: `${v1}/style.css`, version: v1 },
+      { key: `${v1}/${epA}`, version: v1 },
+      { key: `${v1}/index.html`, version: v1 },
+      { key: `${v2}/index.html`, version: v2 },
+      { key: `${v2}/${epB}`, version: v2 },
+      { key: `${v2}/manifest.json`, version: v2 },
+      { key: `${v3}/index.html`, version: v3 },
+      { key: `${v3}/${epB}`, version: v3 },
+      { key: `${v3}/${epC}`, version: v3 },
+      { key: `${v3}/manifest.json`, version: v3 },
+    ],
+  });
+  assert.equal(switchingStaging.ok, true);
+  assert.deepEqual(switchingStaging.candidates, [`${v1}/index.html`]);
+  assert.equal(switchingStaging.protectedKeys.has(`${v3}/manifest.json`), true);
+  assert.equal(switchingStaging.protectedKeys.has(`${v3}/${epC}`), true);
+
+  const corruptManifest = planGarbageCollection({
+    currentR2: { format: 2, version: v2 },
+    versions: [{ version: v2, format: 2, role: "current", manifest: "{bad" }],
+    ownedKeys: [{ key: `${v4}/index.html`, version: v4 }],
+  });
+  assert.equal(corruptManifest.ok, false);
+  assert.equal(corruptManifest.reason, "invalid_manifest");
+  assert.deepEqual(corruptManifest.candidates, []);
+
+  assert.ok(m1.length > 0);
+});

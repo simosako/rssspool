@@ -1,6 +1,15 @@
 import { DurableObject } from "cloudflare:workers";
 import { requestFeed, mergeEpisodes } from "./feed.js";
-import { appearance, episodePage, indexPage } from "./site.js";
+import {
+  formatCurrent,
+  isOwnedKey,
+  isPublicPath,
+  parseCurrent,
+  planGarbageCollection,
+  planPublication,
+  resolveManifestPath,
+} from "./publication.js";
+import { appearance, episodePage, indexPage, visibleEpisodes } from "./site.js";
 import css from "./style.css";
 import config from "../rssspool.json";
 import custom from "../custom.css";
@@ -14,12 +23,20 @@ function logPublication(event, job, stage, extra = {}) {
   else console.log(message);
 }
 
+function logGc(event, version, stage, extra = {}) {
+  const message = JSON.stringify({ event, version, stage, ...extra });
+  if (event === "gc_failed") console.error(message);
+  else console.log(message);
+}
+
 export class Publisher extends DurableObject {
   publishing = false;
   config = config;
   custom = custom;
   format = 1;
   url = this.env.RSS_URL;
+  gcBatchSize = 500;
+  gcChunkSize = 100;
 
   constructor(ctx, env) {
     super(ctx, env);
@@ -27,20 +44,148 @@ export class Publisher extends DurableObject {
     sql.exec("CREATE TABLE IF NOT EXISTS episodes (id TEXT PRIMARY KEY, data TEXT NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS feed (id INTEGER PRIMARY KEY, data TEXT NOT NULL, validators TEXT NOT NULL, pending INTEGER NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS published_style (id INTEGER PRIMARY KEY, hash BLOB NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS versions (version TEXT PRIMARY KEY, format INTEGER NOT NULL, role TEXT NOT NULL, manifest TEXT)");
+    sql.exec("CREATE TABLE IF NOT EXISTS published_files (path TEXT PRIMARY KEY, owner_version TEXT NOT NULL, fingerprint TEXT NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS owned_keys (key TEXT PRIMARY KEY, version TEXT NOT NULL)");
+    const columns = sql.exec("PRAGMA table_info(publication)").toArray().map(column => column.name);
+    if (columns.length && !columns.includes("plan")) {
+      sql.exec("DROP TABLE IF EXISTS legacy_publication");
+      sql.exec("ALTER TABLE publication RENAME TO legacy_publication");
+    }
     sql.exec(`CREATE TABLE IF NOT EXISTS publication (
       id INTEGER PRIMARY KEY, version TEXT NOT NULL, phase TEXT NOT NULL,
       position INTEGER NOT NULL, total INTEGER NOT NULL, hash BLOB NOT NULL,
-      format INTEGER NOT NULL, url TEXT NOT NULL)`);
+      format INTEGER NOT NULL, url TEXT NOT NULL, base_version TEXT, plan TEXT NOT NULL)`);
   }
 
-  #start(total, hash) {
-    return this.ctx.storage.sql.exec(
-      "INSERT OR REPLACE INTO publication VALUES (1, ?, 'index', 0, ?, ?, ?, ?) RETURNING *",
-      crypto.randomUUID(), total, hash, this.format, this.url
+  async #adoptLegacyVersion(version, role) {
+    const keys = [];
+    const paths = [];
+    const prefix = `${version}/`;
+    let cursor;
+    do {
+      const page = await this.env.SITE.list({ prefix, cursor });
+      for (const object of page.objects) {
+        if (!isOwnedKey(object.key, version)) continue;
+        keys.push(object.key);
+        const path = object.key.slice(prefix.length);
+        if (isPublicPath(path)) paths.push(path);
+      }
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+    const storage = this.ctx.storage;
+    const sql = storage.sql;
+    storage.transactionSync(() => {
+      for (const key of keys) {
+        sql.exec("INSERT OR IGNORE INTO owned_keys VALUES (?, ?)", key, version);
+      }
+      if (role) {
+        sql.exec("INSERT OR REPLACE INTO versions VALUES (?, 1, ?, ?)", version, role, JSON.stringify(paths.sort()));
+      }
+    });
+  }
+
+  async #migrateLegacy() {
+    const storage = this.ctx.storage;
+    const sql = storage.sql;
+    const hasLegacyTable = sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'legacy_publication'").toArray().length > 0;
+    const legacyJob = hasLegacyTable ? sql.exec("SELECT * FROM legacy_publication").toArray()[0] : null;
+    const currentRow = sql.exec("SELECT * FROM versions WHERE role = 'current'").toArray()[0];
+    if (!hasLegacyTable && currentRow) return;
+
+    const currentR2 = parseCurrent(await (await this.env.SITE.get("current"))?.text());
+    if (legacyJob) {
+      if (legacyJob.phase === "switch" && currentR2?.format === 1 && currentR2.version === legacyJob.version) {
+        await this.#adoptLegacyVersion(legacyJob.version, "current");
+        storage.transactionSync(() => {
+          sql.exec("INSERT OR REPLACE INTO published_style VALUES (1, ?)", legacyJob.hash);
+          sql.exec("UPDATE feed SET pending = 0 WHERE id = 1");
+          sql.exec("DROP TABLE legacy_publication");
+        });
+        return;
+      }
+      await this.#adoptLegacyVersion(legacyJob.version, null);
+      if (currentR2?.format === 1 && !currentRow) {
+        await this.#adoptLegacyVersion(currentR2.version, "current");
+      }
+      storage.transactionSync(() => {
+        sql.exec("UPDATE feed SET pending = 1 WHERE id = 1");
+        sql.exec("DROP TABLE legacy_publication");
+      });
+      return;
+    }
+
+    if (!currentRow && currentR2?.format === 1) {
+      await this.#adoptLegacyVersion(currentR2.version, "current");
+    }
+    if (hasLegacyTable) sql.exec("DROP TABLE legacy_publication");
+  }
+
+  #loadArchive() {
+    const sql = this.ctx.storage.sql;
+    const feedRow = sql.exec("SELECT data FROM feed WHERE id = 1").one();
+    const { info, order } = JSON.parse(feedRow.data);
+    const saved = new Map(sql.exec("SELECT id, data FROM episodes").toArray().map(row => [row.id, row.data]));
+    return { ...info, episodes: order.map(id => JSON.parse(saved.get(id))) };
+  }
+
+  #loadPublishedBaseline() {
+    const sql = this.ctx.storage.sql;
+    const currentRow = sql.exec("SELECT version, format FROM versions WHERE role = 'current'").toArray()[0];
+    if (!currentRow || currentRow.format !== 2) {
+      return { baseVersion: null, publishedFiles: new Map() };
+    }
+    const publishedFiles = new Map(
+      sql.exec("SELECT path, owner_version, fingerprint FROM published_files")
+        .toArray()
+        .map(row => [row.path, row])
+    );
+    return { baseVersion: currentRow.version, publishedFiles };
+  }
+
+  async #planFromShow(show, theme, force) {
+    const version = crypto.randomUUID();
+    const { baseVersion, publishedFiles } = this.#loadPublishedBaseline();
+    const visible = visibleEpisodes(show.episodes, theme.hiddenEpisodes);
+    const { episodes: _, ...info } = show;
+    const plan = await planPublication({
+      version,
+      format: this.format,
+      info,
+      episodes: visible,
+      theme,
+      baseVersion,
+      publishedFiles,
+    });
+    const noop = !force && Boolean(baseVersion) && !plan.changed;
+    return { version, baseVersion, plan, noop };
+  }
+
+  #startFromPlan(plan, hash, baseVersion, version) {
+    const sql = this.ctx.storage.sql;
+    const phase = plan.index.dirty
+      ? "index"
+      : plan.css.dirty
+        ? "css"
+        : plan.dirtyEpisodes.length > 0
+          ? "episodes"
+          : "manifest";
+    sql.exec("DELETE FROM versions WHERE role = 'staging'");
+    sql.exec("INSERT INTO versions VALUES (?, 2, 'staging', ?)", version, plan.manifest);
+    return sql.exec(
+      "INSERT OR REPLACE INTO publication VALUES (1, ?, ?, 0, ?, ?, ?, ?, ?, ?) RETURNING *",
+      version,
+      phase,
+      plan.dirtyEpisodes.length,
+      hash,
+      this.format,
+      this.url,
+      baseVersion,
+      JSON.stringify(plan)
     ).one();
   }
 
-  async #sync(force, styleHash) {
+  async #sync(force, styleHash, theme) {
     const storage = this.ctx.storage;
     const sql = storage.sql;
     const previous = sql.exec("SELECT * FROM feed WHERE id = 1").toArray()[0];
@@ -54,69 +199,152 @@ export class Publisher extends DurableObject {
     const archive = previous ? JSON.parse(previous.data) : { order: [] };
     const history = archive.order.map(id => JSON.parse(saved.get(id)));
     if (!result) {
+      const show = { ...archive.info, episodes: history };
+      const planned = await this.#planFromShow(show, theme, force);
+      if (planned.noop) {
+        storage.transactionSync(() => {
+          sql.exec("INSERT OR REPLACE INTO published_style VALUES (1, ?)", styleHash);
+          sql.exec("UPDATE feed SET pending = 0 WHERE id = 1");
+        });
+        return null;
+      }
       const job = storage.transactionSync(() => {
         sql.exec("UPDATE feed SET pending = 1 WHERE id = 1");
-        return this.#start(history.length, styleHash);
+        return this.#startFromPlan(planned.plan, styleHash, planned.baseVersion, planned.version);
       });
-      return { job, show: { ...archive.info, episodes: history } };
+      return { job, show };
     }
 
     const { episodes, ...info } = result.show;
     const merged = mergeEpisodes(episodes, history);
     const data = JSON.stringify({ info, order: merged.map(({ id }) => id) });
     const checks = JSON.stringify(result.validators);
-    let pending = force || styleChanged || previous?.pending || previous?.data !== data;
+    const changedEpisodes = [];
+    for (const episode of episodes) {
+      const value = JSON.stringify(episode);
+      if (saved.get(episode.id) !== value) changedEpisodes.push([episode.id, value]);
+    }
+    const pending = force || styleChanged || Boolean(previous?.pending) || previous?.data !== data || changedEpisodes.length > 0;
+    if (!pending) {
+      if (checks !== previous.validators) {
+        sql.exec("INSERT OR REPLACE INTO feed VALUES (1, ?, ?, 0)", data, checks);
+      }
+      return null;
+    }
+
+    const show = { ...info, episodes: merged };
+    const planned = await this.#planFromShow(show, theme, force);
     return storage.transactionSync(() => {
-      for (const episode of episodes) {
-        const value = JSON.stringify(episode);
-        if (saved.get(episode.id) !== value) {
-          pending = true;
-          sql.exec("INSERT OR REPLACE INTO episodes VALUES (?, ?)", episode.id, value);
-        }
+      for (const [id, value] of changedEpisodes) {
+        sql.exec("INSERT OR REPLACE INTO episodes VALUES (?, ?)", id, value);
       }
-      if (pending || checks !== previous.validators) {
-        sql.exec("INSERT OR REPLACE INTO feed VALUES (1, ?, ?, ?)", data, checks, Number(pending));
+      if (planned.noop) {
+        sql.exec("INSERT OR REPLACE INTO feed VALUES (1, ?, ?, 0)", data, checks);
+        sql.exec("INSERT OR REPLACE INTO published_style VALUES (1, ?)", styleHash);
+        return null;
       }
-      if (!pending) return null;
-      return { job: this.#start(merged.length, styleHash), show: { ...info, episodes: merged } };
+      sql.exec("INSERT OR REPLACE INTO feed VALUES (1, ?, ?, 1)", data, checks);
+      return {
+        job: this.#startFromPlan(planned.plan, styleHash, planned.baseVersion, planned.version),
+        show,
+      };
     });
   }
 
   #finish(job) {
     const storage = this.ctx.storage;
+    const sql = storage.sql;
+    const plan = JSON.parse(job.plan);
     storage.transactionSync(() => {
-      storage.sql.exec("INSERT OR REPLACE INTO published_style VALUES (1, ?)", job.hash);
-      storage.sql.exec("UPDATE feed SET pending = 0 WHERE id = 1");
-      storage.sql.exec("DELETE FROM publication");
+      if (!job.base_version) {
+        sql.exec("DELETE FROM published_files");
+      }
+      if (plan.index.dirty || !job.base_version) {
+        sql.exec(
+          "INSERT OR REPLACE INTO published_files VALUES ('index.html', ?, ?)",
+          plan.index.ownerVersion,
+          plan.index.fingerprint
+        );
+      }
+      if (plan.css.dirty || !job.base_version) {
+        sql.exec(
+          "INSERT OR REPLACE INTO published_files VALUES ('style.css', ?, ?)",
+          plan.css.ownerVersion,
+          plan.css.fingerprint
+        );
+      }
+      for (const item of plan.dirtyEpisodes) {
+        sql.exec(
+          "INSERT OR REPLACE INTO published_files VALUES (?, ?, ?)",
+          item.path,
+          job.version,
+          item.fingerprint
+        );
+      }
+      for (const path of plan.removedPaths) {
+        sql.exec("DELETE FROM published_files WHERE path = ?", path);
+      }
+      sql.exec("DELETE FROM versions WHERE role = 'previous'");
+      sql.exec("UPDATE versions SET role = 'previous' WHERE role = 'current'");
+      sql.exec("UPDATE versions SET role = 'current' WHERE version = ? AND role = 'staging'", job.version);
+      sql.exec("INSERT OR REPLACE INTO published_style VALUES (1, ?)", job.hash);
+      sql.exec("UPDATE feed SET pending = 0 WHERE id = 1");
+      sql.exec("DELETE FROM publication");
     });
     logPublication("publication_completed", job, "complete");
     return 200;
   }
 
+  async #putOwned(key, value, version) {
+    this.ctx.storage.sql.exec("INSERT OR IGNORE INTO owned_keys VALUES (?, ?)", key, version);
+    await this.env.SITE.put(key, value);
+  }
+
   async #save(job, show, theme) {
     const sql = this.ctx.storage.sql;
     const { version } = job;
-    const bucket = this.env.SITE;
+    const plan = JSON.parse(job.plan);
     const { info, order } = JSON.parse(sql.exec("SELECT data FROM feed WHERE id = 1").one().data);
     const readEpisode = id => JSON.parse(sql.exec("SELECT data FROM episodes WHERE id = ?", id).one().data);
+    const showById = show ? new Map(show.episodes.map(episode => [episode.id, episode])) : null;
+
     if (job.phase === "index") {
-      show ??= { ...info, episodes: order.map(readEpisode) };
-      const index = indexPage(show, theme);
-      await bucket.put(`${version}/${index.path}`, index.content);
-      job.phase = "css";
-      await bucket.put(`${version}/style.css`, theme.css);
-      sql.exec("UPDATE publication SET phase = 'episodes'");
-      job.phase = "episodes";
+      if (plan.index.dirty) {
+        const episodes = show ? show.episodes : order.map(readEpisode);
+        const index = indexPage({ ...info, episodes }, theme);
+        await this.#putOwned(`${version}/${index.path}`, index.content, version);
+      }
+      job.phase = plan.css.dirty ? "css" : plan.dirtyEpisodes.length > 0 ? "episodes" : "manifest";
+      sql.exec("UPDATE publication SET phase = ?", job.phase);
     }
-    const end = Math.min(job.position + batchSize, job.total);
-    for (let i = job.position; i < end; i++) {
-      const episode = show ? show.episodes[i] : readEpisode(order[i]);
-      const page = episodePage(info, episode, theme);
-      await bucket.put(`${version}/${page.path}`, page.content);
+
+    if (job.phase === "css") {
+      if (plan.css.dirty) {
+        await this.#putOwned(`${version}/style.css`, theme.css, version);
+      }
+      job.phase = plan.dirtyEpisodes.length > 0 ? "episodes" : "manifest";
+      sql.exec("UPDATE publication SET phase = ?", job.phase);
     }
-    job.position = end;
-    job.phase = end === job.total ? "switch" : "episodes";
-    sql.exec("UPDATE publication SET position = ?, phase = ?", end, job.phase);
+
+    if (job.phase === "episodes") {
+      const end = Math.min(job.position + batchSize, job.total);
+      for (let i = job.position; i < end; i++) {
+        const item = plan.dirtyEpisodes[i];
+        const episode = showById ? showById.get(item.id) : readEpisode(item.id);
+        const page = episodePage(info, episode, theme);
+        await this.#putOwned(`${version}/${page.path}`, page.content, version);
+      }
+      job.position = end;
+      job.phase = end === job.total ? "manifest" : "episodes";
+      sql.exec("UPDATE publication SET position = ?, phase = ?", end, job.phase);
+      if (job.phase === "episodes") return;
+    }
+
+    if (job.phase === "manifest") {
+      await this.#putOwned(`${version}/manifest.json`, plan.manifest, version);
+      job.phase = "switch";
+      sql.exec("UPDATE publication SET phase = 'switch'");
+    }
   }
 
   publish(force = true) {
@@ -127,21 +355,71 @@ export class Publisher extends DurableObject {
     await this.#run("alarm");
   }
 
+  async #cleanup() {
+    const storage = this.ctx.storage;
+    const sql = storage.sql;
+    const currentRow = sql.exec("SELECT version, format FROM versions WHERE role = 'current'").toArray()[0];
+    let stage = "verify";
+    let deleted = 0;
+    let remaining = 0;
+    try {
+      const currentRaw = await (await this.env.SITE.get("current"))?.text();
+      const currentR2 = parseCurrent(currentRaw);
+      const versions = sql.exec("SELECT version, format, role, manifest FROM versions").toArray();
+      const ownedKeys = sql.exec("SELECT key, version FROM owned_keys").toArray();
+      const plan = planGarbageCollection({ currentR2, versions, ownedKeys });
+      if (!plan.ok) {
+        logGc("gc_failed", currentRow?.version, stage, { reason: plan.reason, deleted, remaining });
+        return;
+      }
+      if (!plan.candidates.length) return;
+      const batch = plan.candidates.slice(0, this.gcBatchSize);
+      remaining = plan.candidates.length;
+      stage = "delete";
+      for (let i = 0; i < batch.length; i += this.gcChunkSize) {
+        const chunk = batch.slice(i, i + this.gcChunkSize);
+        await this.env.SITE.delete(chunk);
+        storage.transactionSync(() => {
+          for (const key of chunk) sql.exec("DELETE FROM owned_keys WHERE key = ?", key);
+        });
+        deleted += chunk.length;
+        remaining -= chunk.length;
+      }
+      logGc("gc_completed", currentRow?.version, "complete", { deleted, remaining });
+    } catch {
+      logGc("gc_failed", currentRow?.version, stage, { deleted, remaining });
+    }
+  }
+
   async #run(trigger) {
     if (this.publishing) return 409;
     this.publishing = true;
+    try {
+      const result = await this.#publishStep(trigger);
+      if (trigger === "cron" && (result === 200 || result === 204)) {
+        await this.#cleanup();
+      }
+      return result;
+    } finally {
+      this.publishing = false;
+    }
+  }
+
+  async #publishStep(trigger) {
     let job;
     let stage = "load";
     try {
       const storage = this.ctx.storage;
       const sql = storage.sql;
+      stage = "migrate";
+      await this.#migrateLegacy();
       job = sql.exec("SELECT * FROM publication").toArray()[0];
       if (!job && trigger === "alarm") return 204;
       if (trigger !== "alarm" && await storage.getAlarm() !== null) await storage.deleteAlarm();
       stage = "current_read";
       if (job?.phase === "switch") {
-        const current = await this.env.SITE.get("current");
-        if (await current?.text() === job.version) return this.#finish(job);
+        const current = parseCurrent(await (await this.env.SITE.get("current"))?.text());
+        if (current?.format === 2 && current.version === job.version) return this.#finish(job);
       }
       let theme;
       try {
@@ -156,12 +434,28 @@ export class Publisher extends DurableObject {
       stage = "sync";
       const previous = job;
       if (!job || job.url !== this.url || job.phase === "obsolete") {
-        if (job) sql.exec("UPDATE publication SET phase = 'obsolete'");
-        const synced = await this.#sync(trigger === "manual" || !!job, hash);
+        if (job) {
+          storage.transactionSync(() => {
+            sql.exec("UPDATE publication SET phase = 'obsolete'");
+            sql.exec("DELETE FROM versions WHERE role = 'staging'");
+          });
+        }
+        const synced = await this.#sync(trigger === "manual" || !!job, hash, theme);
         if (!synced) return 204;
         ({ show, job } = synced);
       } else if (job.format !== this.format || !crypto.subtle.timingSafeEqual(job.hash, hash)) {
-        job = this.#start(job.total, hash);
+        show = this.#loadArchive();
+        const planned = await this.#planFromShow(show, theme, trigger === "manual");
+        if (planned.noop) {
+          storage.transactionSync(() => {
+            sql.exec("DELETE FROM versions WHERE role = 'staging'");
+            sql.exec("DELETE FROM publication");
+            sql.exec("INSERT OR REPLACE INTO published_style VALUES (1, ?)", hash);
+            sql.exec("UPDATE feed SET pending = 0 WHERE id = 1");
+          });
+          return 204;
+        }
+        job = storage.transactionSync(() => this.#startFromPlan(planned.plan, hash, planned.baseVersion, planned.version));
       }
       if (previous && previous.version !== job.version) {
         logPublication("publication_restarted", job, job.phase, {
@@ -182,13 +476,11 @@ export class Publisher extends DurableObject {
       }
       stage = "switch";
       await storage.sync();
-      await this.env.SITE.put("current", job.version);
+      await this.env.SITE.put("current", formatCurrent(job.version));
       return this.#finish(job);
     } catch {
       logPublication("publication_failed", job, stage === "save" ? job.phase : stage);
       return 502;
-    } finally {
-      this.publishing = false;
     }
   }
 }
@@ -201,14 +493,31 @@ function reply(status, body) {
   return new Response(body, { status, headers: { "cache-control": "no-store" } });
 }
 
+async function resolveFromCurrent(bucket, current, path) {
+  if (current.format === 1) {
+    const file = await bucket.get(`${current.version}/${path}`);
+    return { file, retryable: !file };
+  }
+  const manifestObject = await bucket.get(`${current.version}/manifest.json`);
+  if (!manifestObject) return { file: null, retryable: true };
+  const key = resolveManifestPath(await manifestObject.text(), current.version, path);
+  if (!key) return { file: null, retryable: false };
+  const file = await bucket.get(key);
+  return { file, retryable: !file };
+}
+
 async function serve(request, bucket, pathname) {
   const path = pathname === "/" ? "index.html" : pathname.slice(1);
-  if (path !== "index.html" && path !== "style.css" && !/^episodes\/[a-f0-9]{32}\.html$/.test(path)) {
-    return reply(404, "Not Found");
+  if (!isPublicPath(path)) return reply(404, "Not Found");
+  const firstRaw = await (await bucket.get("current"))?.text();
+  const first = parseCurrent(firstRaw);
+  if (!first) return reply(404, "Not Found");
+  let { file, retryable } = await resolveFromCurrent(bucket, first, path);
+  if (!file && retryable) {
+    const secondRaw = await (await bucket.get("current"))?.text();
+    const second = secondRaw !== firstRaw ? parseCurrent(secondRaw) : null;
+    if (second) ({ file } = await resolveFromCurrent(bucket, second, path));
   }
-  const current = await bucket.get("current");
-  if (!current) return reply(404, "Not Found");
-  const file = await bucket.get(`${await current.text()}/${path}`);
   if (!file) return reply(404, "Not Found");
   return new Response(request.method === "HEAD" ? null : file.body, {
     headers: {

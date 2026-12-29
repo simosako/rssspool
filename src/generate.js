@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { fetchFeed } from "./feed.js";
-import { appearance, pages } from "./site.js";
+import { appearance, pages, visibleEpisodes } from "./site.js";
 
 async function generate(url) {
   const [json, base, custom] = await Promise.all([
@@ -41,7 +41,8 @@ async function generate(url) {
       throw error;
     }
     await rm(previous, { recursive: true, force: true });
-    console.log(`${theme.title ?? show.title}（${show.episodes.length} 件）: dist/index.html`);
+    const visible = visibleEpisodes(show.episodes, theme.hiddenEpisodes);
+    console.log(`${theme.title ?? show.title}（${visible.length} 件）: dist/index.html`);
   } finally {
     await rm(next, { recursive: true, force: true });
     if (!(await readdir(work)).length) await rm(work, { recursive: true });
