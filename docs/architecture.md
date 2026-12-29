@@ -12,6 +12,8 @@ Cron（15分ごと）または認証済み POST /publish
 ブラウザ → Worker → R2
 ```
 
+Step 4 では `rssspool.json` と `custom.css` を Worker に同梱し、ローカル生成と表示設定を共有する。RSS の番組名はそのまま保存し、生成時にだけ表示名を適用する。公開済みの表示名設定と完成した CSS のハッシュを SQLite に保存し、RSS が未変更でも外観の変更を検出する。ハッシュは `current` 切り替え後に更新する。
+
 以下は画像保存や分割処理を含む将来の構成案。[Step 0 で部分的に検証した](step0-results.md)。
 
 ```text

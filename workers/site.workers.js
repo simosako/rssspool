@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { createScheduledController, evictDurableObject } from "cloudflare:test";
+import { createScheduledController, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { beforeEach, expect, it, vi } from "vitest";
 import worker from "../src/worker.js";
 
@@ -30,6 +30,80 @@ function get(path) {
 function tick() {
   return worker.scheduled(createScheduledController(), bindings);
 }
+
+function configure(stub, config, custom = "") {
+  return runInDurableObject(stub, (publisher) => {
+    publisher.config = config;
+    publisher.custom = custom;
+  });
+}
+
+it("表示設定が未記録なら 304 でも一度だけ再生成する", async () => {
+  const stub = bindings.PUBLISHER.getByName("show");
+  vi.spyOn(globalThis, "fetch")
+    .mockImplementationOnce(async () => new Response(feed("初回"), { headers: { ETag: '"v1"' } }))
+    .mockImplementation(async () => new Response(null, { status: 304 }));
+  expect(await stub.publish(false)).toBe(200);
+  await runInDurableObject(stub, (_, state) => {
+    state.storage.sql.exec("DELETE FROM published_style");
+  });
+  expect(await stub.publish(false)).toBe(200);
+  expect(await stub.publish(false)).toBe(204);
+});
+
+it("CSS だけの変更を過去回に反映し、設定解除で最新の番組名に戻る", async () => {
+  const stub = bindings.PUBLISHER.getByName("show");
+  const config = { title: "別名", accentColor: "#245abc" };
+  const updated = feed("新着").replace("番組", "新番組名").replaceAll("one", "two");
+  vi.spyOn(globalThis, "fetch")
+    .mockImplementationOnce(async () => new Response(feed("初回")))
+    .mockImplementationOnce(async () => new Response(updated, { headers: { ETag: '"v2"' } }))
+    .mockImplementation(async () => new Response(null, { status: 304 }));
+  await configure(stub, config);
+  await tick();
+  const path = "/" + (await (await get("/")).text()).match(/href="(episodes\/[^"]+)"/)[1];
+  await tick();
+  expect(await (await get("/")).text()).toContain("別名");
+  const custom = "small { color: purple; }";
+  await configure(stub, config, custom);
+  expect(await stub.publish(false)).toBe(200);
+  expect(await (await get(path)).text()).toContain("初回 | 別名");
+  expect(await (await get("/style.css")).text()).toMatch(/#245abc.*small \{ color: purple; \}/s);
+  expect(await stub.publish(false)).toBe(204);
+  await configure(stub, {});
+  await tick();
+  expect(await (await get(path)).text()).toContain("初回 | 新番組名");
+  expect(await (await get("/style.css")).text()).not.toMatch(/purple|#245abc/);
+});
+
+it("不正な色は公開前に拒否し、設定項目をログで特定できる", async () => {
+  const stub = bindings.PUBLISHER.getByName("show");
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(feed("初回")));
+  await tick();
+  const previous = await (await env.SITE.get("current")).text();
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  await configure(stub, { accentColor: "red" });
+  expect((await publish()).status).toBe(422);
+  await expect(tick()).rejects.toThrow("scheduled_publication_failed");
+  expect(log).toHaveBeenCalledWith(expect.stringContaining("accentColor"));
+  expect(await (await env.SITE.get("current")).text()).toBe(previous);
+});
+
+it("外観だけの更新に失敗しても旧版を保ち、304 で再試行する", async () => {
+  const stub = bindings.PUBLISHER.getByName("show");
+  vi.spyOn(globalThis, "fetch")
+    .mockImplementationOnce(async () => new Response(feed("初回"), { headers: { ETag: '"v1"' } }))
+    .mockImplementation(async () => new Response(null, { status: 304 }));
+  await configure(stub, {});
+  await tick();
+  await configure(stub, { title: "新しい表示名" });
+  vi.spyOn(Object.getPrototypeOf(env.SITE), "put").mockRejectedValueOnce(new Error("failed"));
+  await expect(tick()).rejects.toThrow("scheduled_publication_failed");
+  expect(await (await get("/")).text()).toContain("<title>番組</title>");
+  await tick();
+  expect(await (await get("/")).text()).toContain("<title>新しい表示名</title>");
+  expect(await stub.publish(false)).toBe(204);
+});
 
 it("定期実行で初回公開し、取得失敗から復旧後に新着と修正を反映する", async () => {
   let xml = feed("初回");

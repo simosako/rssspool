@@ -1,26 +1,32 @@
 import { DurableObject } from "cloudflare:workers";
 import { requestFeed, mergeEpisodes } from "./feed.js";
-import { pages } from "./site.js";
+import { appearance, pages } from "./site.js";
 import css from "./style.css";
+import config from "../rssspool.json";
+import custom from "../custom.css";
 
 export class Publisher extends DurableObject {
   publishing = false;
+  config = config;
+  custom = custom;
 
   constructor(ctx, env) {
     super(ctx, env);
     const sql = ctx.storage.sql;
     sql.exec("CREATE TABLE IF NOT EXISTS episodes (id TEXT PRIMARY KEY, data TEXT NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS feed (id INTEGER PRIMARY KEY, data TEXT NOT NULL, validators TEXT NOT NULL, pending INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS published_style (id INTEGER PRIMARY KEY, hash BLOB NOT NULL)");
   }
 
-  async #sync(force) {
+  async #sync(force, styleHash) {
     const storage = this.ctx.storage;
     const sql = storage.sql;
     const previous = sql.exec("SELECT * FROM feed WHERE id = 1").toArray()[0];
+    const styleChanged = !sql.exec("SELECT 1 FROM published_style WHERE id = 1 AND hash = ?", styleHash).toArray().length;
     const validators = previous && JSON.parse(previous.validators);
     const url = this.env.RSS_URL;
     const result = await requestFeed(url, !force && validators?.url === url ? validators : undefined);
-    if (!result && !previous.pending) return null;
+    if (!result && !previous.pending && !styleChanged) return null;
 
     const saved = new Map(sql.exec("SELECT id, data FROM episodes").toArray().map(row => [row.id, row.data]));
     const archive = previous ? JSON.parse(previous.data) : { order: [] };
@@ -31,7 +37,7 @@ export class Publisher extends DurableObject {
     const merged = mergeEpisodes(episodes, history);
     const data = JSON.stringify({ info, order: merged.map(({ id }) => id) });
     const checks = JSON.stringify(result.validators);
-    let pending = force || previous?.pending || previous?.data !== data;
+    let pending = force || styleChanged || previous?.pending || previous?.data !== data;
     storage.transactionSync(() => {
       for (const episode of episodes) {
         const value = JSON.stringify(episode);
@@ -51,16 +57,28 @@ export class Publisher extends DurableObject {
     if (this.publishing) return 409;
     this.publishing = true;
     try {
-      const show = await this.#sync(force);
+      let theme;
+      try {
+        theme = appearance(this.config, css, this.custom);
+      } catch (error) {
+        console.error(JSON.stringify({ event: "invalid_site_settings", message: error.message }));
+        return 422;
+      }
+      const hash = await digest(JSON.stringify(theme));
+      const show = await this.#sync(force, hash);
       if (!show) return 204;
       const version = crypto.randomUUID();
       const bucket = this.env.SITE;
-      for (const { path, content } of pages(show)) {
+      for (const { path, content } of pages(show, theme)) {
         await bucket.put(`${version}/${path}`, content);
       }
-      await bucket.put(`${version}/style.css`, css);
+      await bucket.put(`${version}/style.css`, theme.css);
       await bucket.put("current", version);
-      this.ctx.storage.sql.exec("UPDATE feed SET pending = 0 WHERE id = 1");
+      const storage = this.ctx.storage;
+      storage.transactionSync(() => {
+        storage.sql.exec("INSERT OR REPLACE INTO published_style VALUES (1, ?)", hash);
+        storage.sql.exec("UPDATE feed SET pending = 0 WHERE id = 1");
+      });
       return 200;
     } catch {
       return 502;
@@ -104,6 +122,7 @@ async function publish(request, env) {
   try {
     const status = await env.PUBLISHER.getByName("show").publish();
     if (status === 409) return reply(409, "公開処理中です。");
+    if (status === 422) return reply(422, "rssspool.json の設定が不正です。Worker のログを確認してください。");
     if (status === 200) return reply(200, "公開しました。");
   } catch {
     console.error(JSON.stringify({ event: "publisher_rpc_failed" }));
@@ -115,7 +134,7 @@ export default {
   async scheduled(controller, env) {
     try {
       const status = await env.PUBLISHER.getByName("show").publish(false);
-      if (status < 500) return;
+      if (status === 200 || status === 204 || status === 409) return;
     } catch {
       console.error(JSON.stringify({ event: "publisher_rpc_failed" }));
     }

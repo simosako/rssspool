@@ -50,7 +50,28 @@ function detail(show, episode) {
       h("p", null, episode.description)));
 }
 
-export function* pages(show) {
+export function appearance(config, base, custom) {
+  if (!config || typeof config !== "object" || Array.isArray(config)) {
+    throw new Error("rssspool.json: オブジェクトを指定してください。");
+  }
+  for (const key of Object.keys(config)) {
+    if (key !== "title" && key !== "accentColor") {
+      throw new Error(`rssspool.json: 未知の項目 ${key}`);
+    }
+  }
+  const { title, accentColor } = config;
+  if (title !== undefined && (typeof title !== "string" || !title.trim())) {
+    throw new Error("rssspool.json: title は空でない文字列にしてください。");
+  }
+  if (accentColor !== undefined && (typeof accentColor !== "string" || !/^#[0-9a-f]{6}$/i.test(accentColor))) {
+    throw new Error("rssspool.json: accentColor は #RRGGBB 形式で指定してください。");
+  }
+  const accent = accentColor && `:root { --accent: ${accentColor}; }`;
+  return { title, css: [base, accent, custom.trim()].filter(Boolean).join("\n") };
+}
+
+export function* pages(show, { title } = {}) {
+  if (title) show = { ...show, title };
   yield { path: "index.html", content: home(show) };
   for (const episode of show.episodes) {
     yield { path: episode.path, content: detail(show, episode) };

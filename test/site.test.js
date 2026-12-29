@@ -1,13 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { mergeEpisodes, parseFeed } from "../src/feed.js";
-import { pages } from "../src/site.js";
+import { appearance, pages } from "../src/site.js";
 
 test("最新の掲載順に続けて過去回を残し、再掲載時は既存の回を更新する", async () => {
   const saved = [{ id: "b" }, { id: "a" }];
@@ -30,6 +30,30 @@ const item = `<item>
   <enclosure url="https://example.org/1.mp3?a=1&amp;b=2"/>
 </item>`;
 const feed = `<rss version="2.0"><channel><title>番組</title>${item}</channel></rss>`;
+
+test("番組名と配色を表示時だけ変更し、追加 CSS を最後に適用する", async () => {
+  const show = await parseFeed(feed);
+  const base = "small { color: red; }";
+  const custom = "small { color: blue; }";
+  const defaults = appearance({}, base, "");
+  assert.equal(defaults.css, base);
+  assert.deepEqual([...pages(show, defaults)], [...pages(show)]);
+  const theme = appearance({ title: "A & <B>", accentColor: "#245abc" }, base, custom);
+  assert.equal(theme.css, `${base}\n:root { --accent: #245abc; }\n${custom}`);
+  const [home, episode] = pages(show, theme);
+  assert.match(home.content, /<h1>A &amp; &lt;B&gt;<\/h1>/);
+  assert.match(episode.content, /<title>日本語の回 \| A &amp; &lt;B&gt;<\/title>/);
+  assert.equal(episode.path, show.episodes[0].path);
+  assert.ok(episode.content.includes("https://example.org/1.mp3?a=1&amp;b=2"));
+  assert.equal(show.title, "番組");
+});
+
+test("表示設定の形式と項目名を検証する", () => {
+  for (const value of [null, [], true, { title: " " }, { title: 5 }, { color: "red" },
+    { accentColor: ["#123abc"] }, { accentColor: "#123abc;}" }]) {
+    assert.throws(() => appearance(value, "", ""), /rssspool.json/);
+  }
+});
 
 test("画像なしの日本語番組とタイトル変更後の URL", async () => {
   const show = await parseFeed(feed);
@@ -81,14 +105,26 @@ test("CLI は再生成でき、取得・解析失敗時は前回の出力を保�
   const run = () => promisify(execFile)(process.execPath, [cli, url], { cwd });
   const output = `${cwd}/dist`;
   const read = (path) => readFile(`${output}/${path}`, "utf8");
+  const settings = `${cwd}/rssspool.json`;
+  await writeFile(settings, "{}");
+  await writeFile(`${cwd}/custom.css`, "");
   await run();
   const [episode] = await readdir(`${output}/episodes`);
+  await writeFile(settings, JSON.stringify({ title: "夜のラジオ", accentColor: "#245abc" }));
+  await writeFile(`${cwd}/custom.css`, "small { color: purple; }");
   body = feed.replace("日本語の回", "修正後");
   await run();
   assert.match(await read(`episodes/${episode}`), /修正後/);
   assert.deepEqual((await readdir(output)).sort(), [".rssspool", "episodes", "index.html", "style.css"]);
   const snapshot = () => Promise.all(["index.html", "style.css", `episodes/${episode}`].map(read));
   const before = await snapshot();
+  assert.match(before[0], /夜のラジオ/);
+  assert.match(before[1], /#245abc.*small \{ color: purple; \}/s);
+  assert.match(before[2], /夜のラジオ/);
+  await writeFile(settings, '{"accentColor":"red"}');
+  await assert.rejects(run(), /accentColor/);
+  assert.deepEqual(await snapshot(), before);
+  await writeFile(settings, "{}");
   body = "";
   await assert.rejects(run(), /HTTP 500/);
   assert.deepEqual(await snapshot(), before);
