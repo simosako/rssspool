@@ -44,10 +44,29 @@ small { color: #82349b; }
 
 初回の同期から番組と各回の情報を Durable Object の SQLite に保存します。以前のバージョンの HTML だけに残る回は取り込めません。**RSS から意図的に削除した回も一覧と既存 URL で公開し続けます。** 個別の非公開設定はありません。GUID がない回は音源 URL が変わると別の回になります。別番組には新しい Worker とバケットを用意してください。
 
-公開権限のある番組と、Cloudflare で管理している未使用のサブドメインを用意します。R2 を有効にし、`cf` とプロジェクトの Wrangler で同じアカウントを使えるようにしてください。以下は `npm ci` 実行後の手順です。
+### 導入の準備
+
+Linux の Bash、Git、Node.js 24、npm、curl、[Cloudflare CLI（cf）](https://developers.cloudflare.com/cf/get-started/) を使います。公開権限のある番組の公開 RSS 2.0 と、Cloudflare で管理している未使用のサブドメインを用意します。R2 を有効にし、アカウント全体の使用量と料金を確認してください。
+
+対象アカウントで Worker の作成・更新・削除、Secrets・Cron・Durable Objects の管理、R2 バケットとオブジェクトの読み書き・削除、ログ閲覧ができることを確認します。対象ゾーンの読み取り、Workers Routes の書き込み、撤去時に残った DNS レコードの編集も必要です。これは作業内容の一覧で、最小権限の組み合わせは未検証です。
+
+```bash
+git clone https://github.com/simosako/rssspool.git
+cd rssspool
+npm ci
+cf auth whoami
+npx wrangler whoami
+```
+
+未認証なら `cf auth login` と `npx wrangler login` でそれぞれ認証し、両方の `whoami` で対象アカウントを照合します。API トークンを使う場合は秘密情報管理ツールから `CLOUDFLARE_API_TOKEN` と対象の `CLOUDFLARE_ACCOUNT_ID` を環境に渡します。秘密情報を設定ファイル、コマンド履歴、Git に残さないでください。
+
+### 初回公開
+
+ルートの `wrangler.jsonc` は技術検証用です。番組用のコマンドでは必ず `-c wrangler.site.local.jsonc` を指定してください。
 
 1. `cp wrangler.site.jsonc wrangler.site.local.jsonc` で設定を複製します。コピー側の `name` は新しい Worker 名、`routes[0].pattern` はホスト名、`vars.RSS_URL` は公開 RSS の URL、`r2_buckets[0].bucket_name` は新しい専用バケット名にします。バケットは非公開のまま使います。
-2. 以下の例のバケット名とホスト名を設定に合わせ、Bash で実行します。公開用トークンは Cloudflare API トークンと別に生成します。生成した JSON はパスワード管理ツールなどに安全に保管してください。
+2. `npx wrangler deploy -c wrangler.site.local.jsonc --dry-run` で `PUBLISHER`、`SITE` のバケット名、`RSS_URL` を確認します。長い URL は表示が省略されるため、設定ファイルで全文を照合します。実際の権限や接続はデプロイ時に確認します。アカウント、Worker 名、ホスト名、バケット名を撤去用に控えます。
+3. 以下の例のバケット名とホスト名を設定に合わせ、Bash で一行ずつ実行します。エラーが出たら中断し、同名の既存リソースは流用しないでください。公開用トークンは Cloudflare API トークンと別に生成します。生成した JSON はパスワード管理ツールなどに安全に保管してください。
 
 ```bash
 cf r2 buckets create --name rssspool-site
@@ -56,7 +75,7 @@ node -e 'console.log(JSON.stringify({PUBLISH_TOKEN:crypto.randomUUID()}))' > "$s
 npx wrangler deploy -c wrangler.site.local.jsonc --secrets-file "$secret_dir/token.json"
 ```
 
-3. デプロイ後は初回から15分ごとに RSS を確認します。既存環境では `wrangler.site.local.jsonc` にもテンプレートの `triggers` を追加してください。停止するには `"triggers": { "crons": [] }` にして再デプロイします。設定変更の反映には時間がかかる場合があります。
+デプロイ後は初回から15分ごとに RSS を確認します。既存環境では `wrangler.site.local.jsonc` にもテンプレートの `triggers` を追加してください。設定変更の反映には時間がかかる場合があります。
 
 すぐに公開するには次のコマンドを使います。手動公開では RSS が未変更でも再生成します。別のシェルでは `secret_dir` に保管した `token.json` のディレクトリを指定します。
 
@@ -65,17 +84,45 @@ node -e 'console.log("Authorization: Bearer " + require(process.argv[1]).PUBLISH
   curl --fail-with-body -H @- -d '' https://podcast.example.com/publish
 ```
 
-成功すると `/` から閲覧できます。初回公開前は 404、認証失敗は 401、処理中の再要求は 409、生成・保存失敗は 502 です。RSS の取得・解析や書き込みが途中で失敗した場合は前回のサイトが残ります。
+「公開しました。」と表示されたら、独自ドメインの `/` で一覧を開き、各回の説明と音声の再生を確認します。トークンの保管を確認したら `rm "$secret_dir/token.json"` と `rmdir "$secret_dir"` で一時コピーを削除します。
+
+### RSS を更新する
+
+配信サービスで新しい回を公開し、RSS に載ったことを確認します。次の正常な定期実行後、一覧に新着があり、以前控えた各回の URL も開ければ成功です。配信元が移転した場合は同じ番組の `vars.RSS_URL` を変更し、下記と同じコマンドで再デプロイします。
 
 ### 外観を更新する
 
-`rssspool.json` と `custom.css` を編集したら、`npx wrangler deploy -c wrangler.site.local.jsonc` で再デプロイします。RSS が未変更でも次の正常な定期実行で過去回を含めて反映されます。すぐ反映する場合は上記の手動公開を使います。標準に戻すには `rssspool.json` を `{}` にし、`custom.css` の内容を空にして再デプロイします。両ファイルは残してください。
+`rssspool.json` と `custom.css` を編集したら、`npx wrangler deploy -c wrangler.site.local.jsonc` で再デプロイします。RSS が未変更でも次の正常な定期実行で過去回を含めて反映されます。一覧と掲載外の回を開き直し、表示名と配色を確認してください。すぐ反映する場合は上記の手動公開を使います。標準に戻すには `rssspool.json` を `{}` にし、`custom.css` の内容を空にして再デプロイします。両ファイルは残してください。
 
-設定値が不正な場合は前回の公開版が残ります。手動公開は 422 を返します。Worker のログで `invalid_site_settings` を検索し、問題の項目を修正して再デプロイしてください。
+### 障害を調べる
+
+Cloudflare ダッシュボードで対象 Worker の独自ドメイン、Cron の登録、実行時刻とログを確認します。定期実行の失敗は `scheduled_publication_failed`、DO 呼び出しの失敗は `publisher_rpc_failed` で検索します。RSS の取得・解析や保存に失敗しても前回の公開版は残ります。
+
+| 症状 | 確認すること |
+|---|---|
+| DNS エラー・1104 | デプロイ直後は少し待って再試行し、ホスト名と Worker の対応を確認 |
+| `/` が 404 | 初回公開前は正常。手動公開の結果と R2 の `current` を確認 |
+| 手動公開が 401・503 | 公開用トークンの一致・Worker Secret `PUBLISH_TOKEN` の登録を確認 |
+| 409 | 処理中の公開が終わるまで待つ |
+| 422 | ログの `invalid_site_settings` で項目を特定し、設定を修正して再デプロイ |
+| 502 | `npm run generate` で公開 RSS の取得・解析を試し、Worker の実行上限、DO と R2 の紐付け、利用量を確認 |
 
 ### 運用上の注意
 
 初めて表示設定に対応した版に更新したときは一度再生成します。その後の定期実行では RSS と外観が未変更なら生成を省略し、公開失敗時は次回に再試行します。変更時は過去回を含めて一括生成するため、大きな番組では処理上限に達する場合があります。古い版と中断した版は R2 に残り、保存容量が増えます。閲覧時は通常、ファイルごとに Worker 1 回と R2 読み取り 2 回が発生します。アカウント全体の利用量に注意してください。
+
+### 自動更新を停止する
+
+`wrangler.site.local.jsonc` の `triggers` を `"triggers": { "crons": [] }` に変更し、`npx wrangler deploy -c wrangler.site.local.jsonc` を実行します。ダッシュボードで Cron が空になり、実行中の処理も終了したことを確認します。閲覧と手動公開は引き続き可能です。再開時は `["*/15 * * * *"]` に戻して再デプロイします。
+
+### サイトを撤去する
+
+**DO を削除すると RSS から外れた過去回を含む番組情報と同期状態を失います。R2 を空にすると公開中・旧版・生成途中の HTML と CSS をすべて失います。** 現在の RSS だけでは掲載外の回を復元できません。必要な記録を退避し、初回に控えた専用リソースと照合してから進めてください。配信元の RSS と音源は削除されません。
+
+1. 自動更新を停止し、ダッシュボードの対象 Worker の設定から独自ドメインを解除します。DNS に今回の専用レコードが残っていればそのレコードだけを削除します。
+2. 対象 Worker を削除し、Durable Objects の一覧でその Worker の `Publisher` 名前空間も消えたことを確認します。
+3. R2 の専用バケットで `current` と全バージョンのオブジェクトを削除し、空になったバケットを削除します。
+4. Worker、DO、独自ドメイン、DNS、R2 の一覧を再確認します。保管した公開用トークンと一時ファイルを破棄し、この作業専用に発行した API トークンがあれば失効させます。
 
 ## v1.0 で目指す使い方
 
