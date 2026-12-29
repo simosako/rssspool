@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { mergeEpisodes, parseFeed } from "../src/feed.js";
-import { appearance, pages } from "../src/site.js";
+import { appearance, episodePage, indexPage, pages } from "../src/site.js";
 
 test("最新の掲載順に続けて過去回を残し、再掲載時は既存の回を更新する", async () => {
   const saved = [{ id: "b" }, { id: "a" }];
@@ -131,4 +131,14 @@ test("CLI は再生成でき、取得・解析失敗時は前回の出力を保�
   body = "<rss>";
   await assert.rejects(run(), /XML/);
   assert.deepEqual(await snapshot(), before);
+});
+
+test("分割描画とローカル生成のパス、順序、HTML が一致する", async () => {
+  const show = await parseFeed(feed.replace(item, item + item.replace("001", "002")));
+  const { episodes, ...info } = show;
+  for (const theme of [{}, { title: "別名" }]) {
+    const split = [indexPage(show, theme), ...episodes.map(e => episodePage(info, e, theme))];
+    assert.deepEqual(split.map(p => p.path), ["index.html", ...episodes.map(e => e.path)]);
+    assert.deepEqual(split, [...pages(show, theme)]);
+  }
 });

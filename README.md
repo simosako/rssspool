@@ -77,22 +77,24 @@ npx wrangler deploy -c wrangler.site.local.jsonc --secrets-file "$secret_dir/tok
 
 デプロイ後は初回から15分ごとに RSS を確認します。既存環境では `wrangler.site.local.jsonc` にもテンプレートの `triggers` を追加してください。設定変更の反映には時間がかかる場合があります。
 
-すぐに公開するには次のコマンドを使います。手動公開では RSS が未変更でも再生成します。別のシェルでは `secret_dir` に保管した `token.json` のディレクトリを指定します。
+すぐに公開するには次のコマンドを使います。保留中の作業があれば1回分進めます。なければ RSS が未変更でも再生成します。別のシェルでは `secret_dir` に保管した `token.json` のディレクトリを指定します。
 
 ```bash
 node -e 'console.log("Authorization: Bearer " + require(process.argv[1]).PUBLISH_TOKEN)' "$secret_dir/token.json" |
   curl --fail-with-body -H @- -d '' https://podcast.example.com/publish
 ```
 
-「公開しました。」と表示されたら、独自ドメインの `/` で一覧を開き、各回の説明と音声の再生を確認します。トークンの保管を確認したら `rm "$secret_dir/token.json"` と `rmdir "$secret_dir"` で一時コピーを削除します。
+HTTP 200 の「公開しました。」は完了、HTTP 202 の「公開処理中です。」は継続の受付です。202 なら照合用 ID を控え、Worker のログで同じ `version` の `publication_accepted`（確定件数 `position` / 総数 `total`）と `publication_completed` を確認します。`publication_restarted` が出たら `previous` から新しい `version` を追ってください。初回の途中は 404、更新中は前回のサイトが表示されます。
+
+完了後は独自ドメインの `/` で一覧を開き、各回の説明と音声の再生を確認します。トークンの保管を確認したら `rm "$secret_dir/token.json"` と `rmdir "$secret_dir"` で一時コピーを削除します。
 
 ### RSS を更新する
 
-配信サービスで新しい回を公開し、RSS に載ったことを確認します。次の正常な定期実行後、一覧に新着があり、以前控えた各回の URL も開ければ成功です。配信元が移転した場合は同じ番組の `vars.RSS_URL` を変更し、下記と同じコマンドで再デプロイします。
+配信サービスで新しい回を公開し、RSS に載ったことを確認します。次の同期から始まった公開の完了後、一覧に新着があり、以前控えた各回の URL も開ければ成功です。配信元が移転した場合は同じ番組の `vars.RSS_URL` を変更し、下記と同じコマンドで再デプロイします。
 
 ### 外観を更新する
 
-`rssspool.json` と `custom.css` を編集したら、`npx wrangler deploy -c wrangler.site.local.jsonc` で再デプロイします。RSS が未変更でも次の正常な定期実行で過去回を含めて反映されます。一覧と掲載外の回を開き直し、表示名と配色を確認してください。すぐ反映する場合は上記の手動公開を使います。標準に戻すには `rssspool.json` を `{}` にし、`custom.css` の内容を空にして再デプロイします。両ファイルは残してください。
+`rssspool.json` と `custom.css` を編集したら、`npx wrangler deploy -c wrangler.site.local.jsonc` で再デプロイします。RSS が未変更でも次の公開完了時に過去回を含めて反映されます。一覧と掲載外の回を開き直し、表示名と配色を確認してください。すぐ反映する場合は上記の手動公開を使います。標準に戻すには `rssspool.json` を `{}` にし、`custom.css` の内容を空にして再デプロイします。両ファイルは残してください。
 
 ### 障害を調べる
 
@@ -107,13 +109,33 @@ Cloudflare ダッシュボードで対象 Worker の独自ドメイン、Cron �
 | 422 | ログの `invalid_site_settings` で項目を特定し、設定を修正して再デプロイ |
 | 502 | `npm run generate` で公開 RSS の取得・解析を試し、Worker の実行上限、DO と R2 の紐付け、利用量を確認 |
 
+受付後に止まったら `publication_failed` の `stage`（取得・統合は sync、一覧は index、CSS は css、各回は episodes、予約は alarm、切り替えは switch）と確定件数を確認します。原因を解消し、次の Cron を待つか、上記の手動公開を1回実行してください。失敗した範囲は同じキーに再保存されます。完了後に繰り返すと別の版の生成が始まります。
+
 ### 運用上の注意
 
-初めて表示設定に対応した版に更新したときは一度再生成します。その後の定期実行では RSS と外観が未変更なら生成を省略し、公開失敗時は次回に再試行します。変更時は過去回を含めて一括生成するため、大きな番組では処理上限に達する場合があります。古い版と中断した版は R2 に残り、保存容量が増えます。閲覧時は通常、ファイルごとに Worker 1 回と R2 読み取り 2 回が発生します。アカウント全体の利用量に注意してください。
+[製品版の検証](docs/step6-results.md)では、ローカルと Cloudflare Free の専用環境で合成 RSS 100・1,000・5,000 件の初回公開と更新を確認しました。1回最大20件の設定で、実機の5,000件は初回約15分9秒、更新約16分35秒でした。標準の Cron 間隔を超える場合があります。実際の番組での処理時間や対応件数、無料枠での継続運用は保証できません。
+
+初めて表示設定に対応した版に更新したときは一度再生成します。その後の定期実行では RSS と外観が未変更なら生成を省略し、公開失敗時は次回に再試行します。変更時は掲載外の過去回を含めて1回最大20件ずつ保存し、Alarm で続行します。全 N 件の通常の公開で R2 への書き込みは N + 3 回です。RSS 解析、統合、一覧生成は初回にまとめて行うため、大きな番組では処理上限に達する場合があります。生成中の新着は完了後の次の同期で取り込みます。古い版と中断した版は R2 に残り、保存容量が増えます。閲覧時は通常、ファイルごとに Worker 1 回と R2 読み取り 2 回が発生します。アカウント全体の利用量に注意してください。
 
 ### 自動更新を停止する
 
-`wrangler.site.local.jsonc` の `triggers` を `"triggers": { "crons": [] }` に変更し、`npx wrangler deploy -c wrangler.site.local.jsonc` を実行します。ダッシュボードで Cron が空になり、実行中の処理も終了したことを確認します。閲覧と手動公開は引き続き可能です。再開時は `["*/15 * * * *"]` に戻して再デプロイします。
+`wrangler.site.local.jsonc` の `triggers` を `"triggers": { "crons": [] }` に変更し、`npx wrangler deploy -c wrangler.site.local.jsonc` を実行します。ダッシュボードで Cron が空になり、実行中の処理も終了したことを確認します。Cron を空にしても予約済みの Alarm は残り、進行中の版は続行します。最後の照合用 ID の完了ログと公開サイトを確認してください。閲覧と手動公開は引き続き可能です。再開時は `["*/15 * * * *"]` に戻して再デプロイします。
+
+### 分割対応前の版に切り戻す
+
+1. Cron と手動での新規起動を止め、進行中の版を完了させます。完了時には作業行と次回の Alarm は残りません。
+2. 完了不能の場合に限り、同じ Worker の一時的な保守用デプロイで `Publisher` の `alarm()` を空にし、`publish()` の処理を以下に置き換えます。Cron は空のまま、同じ認証付き POST を一度実行します。200 はここでは保留処理の解除を意味します。公開済みサイトが変わっていないことを確認してください。
+
+```js
+async publish() {
+  const storage = this.ctx.storage;
+  await storage.deleteAlarm();
+  storage.sql.exec("DELETE FROM publication");
+  return await storage.getAlarm() === null && !storage.sql.exec("SELECT 1 FROM publication").toArray().length ? 200 : 502;
+}
+```
+
+3. `feed.pending`、番組と各回、R2 は保持します。同じ DO 名前空間、バケット、Secret を維持し、Cron を空にしたまま旧 Worker を再デプロイします。一括生成の上限が戻るため、手動公開の結果を確認してから Cron を戻します。
 
 ### サイトを撤去する
 

@@ -70,10 +70,15 @@ export function appearance(config, base, custom) {
   return { title, css: [base, accent, custom.trim()].filter(Boolean).join("\n") };
 }
 
-export function* pages(show, { title } = {}) {
-  if (title) show = { ...show, title };
-  yield { path: "index.html", content: home(show) };
-  for (const episode of show.episodes) {
-    yield { path: episode.path, content: detail(show, episode) };
-  }
+export function indexPage(show, { title } = {}) {
+  return { path: "index.html", content: home(title ? { ...show, title } : show) };
+}
+
+export function episodePage(show, episode, { title } = {}) {
+  return { path: episode.path, content: detail(title ? { ...show, title } : show, episode) };
+}
+
+export function* pages(show, theme) {
+  yield indexPage(show, theme);
+  for (const episode of show.episodes) yield episodePage(show, episode, theme);
 }

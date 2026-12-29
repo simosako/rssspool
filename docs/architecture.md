@@ -2,19 +2,22 @@
 
 [Step 2](roadmap.md) では認証付きの手動公開で DO が Step 1 の共通処理を呼び出す。全 HTML と CSS を非公開 R2 に保存してから公開版を切り替える。独自ドメインの Worker は閲覧時に公開版とファイルを R2 から読み、画像と音源はブラウザが配信元から取得する。
 
-Step 3 では次の経路で更新する。手動公開と定期実行は同じ DO を使い、閲覧時には DO を呼ばない。
+Step 6 では次の経路で更新する。手動公開と定期実行は同じ DO を使い、閲覧時には DO を呼ばない。
 
 ```text
 Cron（15分ごと）または認証済み POST /publish
   → Worker → Publisher DO ↔ 配信元 RSS
-                  ↕ SQLite（番組・各回・条件付き取得用の情報・公開待ち状態）
+                  ↔ Alarm（残件があれば予約、1回最大20件）
+                  ↕ SQLite（番組・各回・取得情報・版 ID・工程・確定件数）
                   → R2（全 HTML と CSS の保存後に current を更新）
 ブラウザ → Worker → R2
 ```
 
 Step 4 では `rssspool.json` と `custom.css` を Worker に同梱し、ローカル生成と表示設定を共有する。RSS の番組名はそのまま保存し、生成時にだけ表示名を適用する。公開済みの表示名設定と完成した CSS のハッシュを SQLite に保存し、RSS が未変更でも外観の変更を検出する。ハッシュは `current` 切り替え後に更新する。
 
-以下は画像保存や分割処理を含む将来の構成案。[Step 0 で部分的に検証した](step0-results.md)。
+未完了の版は手動・Cron でも再開する。全件保存後に切り替え待ちを記録し、再開時は先に `current` と照合する。
+
+以下は画像保存を含む将来の構成案。[Step 0 で部分的に検証した](step0-results.md)。
 
 ```text
 GitHub private repository (config, CSS, assets)
