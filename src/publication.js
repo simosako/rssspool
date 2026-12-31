@@ -1,4 +1,4 @@
-import { defaultPodcastLabel, episodePathPattern, episodeSocialImage } from "./site.js";
+import { defaultPodcastLabel, episodePathPattern, episodeSocialImage, listPath, listPathPattern, paginate, visibleEpisodes } from "./site.js";
 
 export const htmlFormat = 2;
 
@@ -9,7 +9,8 @@ export function isVersionId(value) {
 }
 
 export function isPublicPath(path) {
-  return path === "index.html" || path === "style.css" || (typeof path === "string" && episodePathPattern.test(path));
+  return path === "index.html" || path === "style.css" ||
+    (typeof path === "string" && (episodePathPattern.test(path) || listPathPattern.test(path)));
 }
 
 export function isOwnedKey(key, version) {
@@ -142,6 +143,30 @@ export function cssFingerprint(format, theme) {
   return sha256Hex(JSON.stringify(["css", format, theme.css]));
 }
 
+export function listFingerprint(format, info, episodes, theme, list, html = htmlFormat) {
+  const { page, pages, start, end } = list;
+  if (pages === 1) return indexFingerprint(format, info, episodes, theme, html);
+  const input = [
+    "list",
+    format,
+    html,
+    theme.title ?? info.title,
+    theme.siteUrl ?? null,
+    info.cover ?? null,
+    info.description ?? "",
+    page,
+    pages,
+    episodes.slice(start, end).map((episode) => [episode.path, episode.title, episode.date]),
+  ];
+  if (page === 1) {
+    input.push(info.author ?? "", episodes.length);
+    if (theme.podcastLabel !== undefined && theme.podcastLabel !== defaultPodcastLabel) {
+      input.push(theme.podcastLabel);
+    }
+  }
+  return sha256Hex(JSON.stringify(input));
+}
+
 export function episodeFingerprint(format, info, episode, theme, html = htmlFormat) {
   return sha256Hex(JSON.stringify([
     "episode",
@@ -162,10 +187,9 @@ export function episodeFingerprint(format, info, episode, theme, html = htmlForm
 
 export async function planPublication({ version, format, htmlFormat: html = htmlFormat, info, episodes, theme, baseVersion, publishedFiles }) {
   const canReuse = isVersionId(baseVersion) && publishedFiles instanceof Map;
-  const [indexFp, cssFp] = await Promise.all([
-    indexFingerprint(format, info, episodes, theme, html),
-    cssFingerprint(format, theme),
-  ]);
+  const visible = visibleEpisodes(episodes, theme.hiddenEpisodes);
+  const positionOf = new Map(episodes.map((episode, index) => [episode, index]));
+  const cssFp = await cssFingerprint(format, theme);
   const reuseOwner = (path, fingerprint) => {
     if (!canReuse) return null;
     const entry = publishedFiles.get(path);
@@ -175,13 +199,17 @@ export async function planPublication({ version, format, htmlFormat: html = html
     return null;
   };
   const fileOwners = new Map();
-  const reusedIndexOwner = reuseOwner("index.html", indexFp);
-  const index = {
-    dirty: !reusedIndexOwner,
-    fingerprint: indexFp,
-    ownerVersion: reusedIndexOwner ?? version,
-  };
-  fileOwners.set("index.html", index.ownerVersion);
+  const dirtyLists = [];
+  for (const list of paginate(visible.length, theme.episodesPerPage)) {
+    const path = listPath(list.page);
+    const fingerprint = await listFingerprint(format, info, visible, theme, list, html);
+    const owner = reuseOwner(path, fingerprint);
+    fileOwners.set(path, owner ?? version);
+    if (owner) continue;
+    const first = list.end > list.start ? positionOf.get(visible[list.start]) : episodes.length;
+    const last = list.end > list.start ? positionOf.get(visible[list.end - 1]) + 1 : first;
+    dirtyLists.push({ page: list.page, pages: list.pages, total: list.total, path, start: first, end: last, fingerprint });
+  }
 
   const reusedCssOwner = reuseOwner("style.css", cssFp);
   const css = {
@@ -193,8 +221,8 @@ export async function planPublication({ version, format, htmlFormat: html = html
 
   const dirtyEpisodes = [];
   const chunkSize = 64;
-  for (let i = 0; i < episodes.length; i += chunkSize) {
-    const slice = episodes.slice(i, i + chunkSize);
+  for (let i = 0; i < visible.length; i += chunkSize) {
+    const slice = visible.slice(i, i + chunkSize);
     const fingerprints = await Promise.all(
       slice.map((episode) => episodeFingerprint(format, info, episode, theme, html))
     );
@@ -219,10 +247,10 @@ export async function planPublication({ version, format, htmlFormat: html = html
   }
 
   const manifest = JSON.stringify(buildManifest(version, fileOwners));
-  const changed = index.dirty || css.dirty || dirtyEpisodes.length > 0 || removedPaths.length > 0;
+  const changed = dirtyLists.length > 0 || css.dirty || dirtyEpisodes.length > 0 || removedPaths.length > 0;
   return {
     changed,
-    index,
+    dirtyLists,
     css,
     dirtyEpisodes,
     removedPaths,

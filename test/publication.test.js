@@ -39,6 +39,7 @@ test("current の旧形式と新形式を検証して解釈する", () => {
 test("対応表の作成・検証・解決と所有キー判定を行う", () => {
   const manifest = buildManifest(v2, [
     ["index.html", v2],
+    ["page-2.html", v2],
     ["style.css", v1],
     [epA, v1],
     [epB, v2],
@@ -50,12 +51,19 @@ test("対応表の作成・検証・解決と所有キー判定を行う", () =>
   assert.equal(parseManifest("not-json", v2), null);
   assert.equal(parseManifest(JSON.stringify({ ...manifest, format: 1 }), v2), null);
   assert.equal(parseManifest(JSON.stringify({ ...manifest, files: { "bad.html": 0 } }), v2), null);
+  assert.equal(parseManifest(JSON.stringify({ ...manifest, files: { "page-02.html": 0 } }), v2), null);
+  assert.equal(parseManifest(JSON.stringify({ ...manifest, files: { "page-1.html": 0 } }), v2), null);
   assert.equal(parseManifest(JSON.stringify({ ...manifest, files: { [epA]: 99 } }), v2), null);
+  assert.throws(() => buildManifest(v2, [["page-02.html", v2]]), /Invalid manifest entry/);
+  assert.throws(() => buildManifest(v2, [["page-1.html", v2]]), /Invalid manifest entry/);
 
   assert.equal(resolveManifestKey(parsed, "index.html"), `${v2}/index.html`);
+  assert.equal(resolveManifestKey(parsed, "page-2.html"), `${v2}/page-2.html`);
   assert.equal(resolveManifestKey(parsed, "style.css"), `${v1}/style.css`);
   assert.equal(resolveManifestKey(parsed, epA), `${v1}/${epA}`);
   assert.equal(resolveManifestKey(parsed, epC), null);
+  assert.equal(resolveManifestKey(parsed, "page-3.html"), null);
+  assert.equal(resolveManifestKey(parsed, "page-02.html"), null);
   assert.equal(resolveManifestKey(parsed, "constructor"), null);
   assert.equal(resolveManifestKey(parsed, "manifest.json"), null);
 
@@ -65,11 +73,16 @@ test("対応表の作成・検証・解決と所有キー判定を行う", () =>
     `${v2}/${epB}`,
     `${v2}/index.html`,
     `${v2}/manifest.json`,
+    `${v2}/page-2.html`,
   ]);
 
   assert.equal(isPublicPath("index.html"), true);
   assert.equal(isPublicPath("style.css"), true);
   assert.equal(isPublicPath(epA), true);
+  for (const canonical of ["page-2.html", "page-10.html", "page-12345.html"]) assert.equal(isPublicPath(canonical), true, canonical);
+  for (const invalid of ["page-0.html", "page-1.html", "page-02.html", "Page-2.html", "page-2.html/", "/page-2.html", ["page-2.html"], { toString: () => "page-2.html" }]) {
+    assert.equal(isPublicPath(invalid), false, String(invalid));
+  }
   assert.equal(isPublicPath("manifest.json"), false);
   assert.equal(isPublicPath("current"), false);
 
@@ -77,9 +90,119 @@ test("対応表の作成・検証・解決と所有キー判定を行う", () =>
   assert.equal(isOwnedKey(`${v1}/style.css`, v1), true);
   assert.equal(isOwnedKey(`${v1}/manifest.json`, v1), true);
   assert.equal(isOwnedKey(`${v1}/${epA}`, v1), true);
+  assert.equal(isOwnedKey(`${v1}/page-2.html`, v1), true);
+  assert.equal(isOwnedKey(`${v1}/page-02.html`, v1), false);
+  assert.equal(isOwnedKey(`${v1}/page-1.html`, v1), false);
   assert.equal(isOwnedKey(`${v2}/index.html`, v1), false);
   assert.equal(isOwnedKey("current", v1), false);
   assert.equal(isOwnedKey(`${v1}/other.txt`, v1), false);
+});
+
+test("分割した一覧を一覧別の指紋で再利用判定し、設定変更・解除で消えた一覧を削除対象にする", async () => {
+  const xml = `<rss><channel><title>番組</title><description>紹介</description>
+    <item><guid>a</guid><title>A</title><enclosure url="https://example.org/a.mp3"/></item>
+    <item><guid>b</guid><title>B</title><enclosure url="https://example.org/b.mp3"/></item>
+    <item><guid>c</guid><title>C</title><enclosure url="https://example.org/c.mp3"/></item>
+    <item><guid>d</guid><title>D</title><enclosure url="https://example.org/d.mp3"/></item>
+  </channel></rss>`;
+  const show = await parseFeed(xml);
+  const [a, b, c, d] = show.episodes;
+  const siteUrl = "https://podcast.example.com";
+  const paged = appearance({ episodesPerPage: 2, siteUrl }, "body{}", "");
+  const plan = (episodes, theme, baseVersion = null, publishedFiles = new Map(), version = v1) =>
+    planPublication({ version, format: 2, info: show, episodes, theme, baseVersion, publishedFiles });
+  const filesOf = (result, owner) => new Map([
+    ...result.dirtyLists.map((list) => [list.path, { owner_version: owner, fingerprint: list.fingerprint }]),
+    ["style.css", { owner_version: owner, fingerprint: result.css.fingerprint }],
+    ...result.dirtyEpisodes.map((item) => [item.path, { owner_version: owner, fingerprint: item.fingerprint }]),
+  ]);
+  const paths = (result) => result.dirtyLists.map((list) => list.path);
+  const applied = (published, result, owner) => {
+    const next = new Map(published);
+    for (const path of result.removedPaths) next.delete(path);
+    for (const [path, entry] of filesOf(result, owner)) next.set(path, entry);
+    return next;
+  };
+  const ranges = (result) => result.dirtyLists.map(({ page, pages, total, start, end }) => [page, pages, total, start, end]);
+
+  const initial = await plan(show.episodes, paged);
+  assert.equal(initial.changed, true);
+  assert.deepEqual(paths(initial), ["index.html", "page-2.html"]);
+  assert.deepEqual(ranges(initial), [[1, 2, 4, 0, 2], [2, 2, 4, 2, 4]]);
+  assert.equal(initial.dirtyEpisodes.length, 4);
+  const files = applied(new Map(), initial, v1);
+
+  const unchanged = await plan(show.episodes, paged, v1, files, v2);
+  assert.equal(unchanged.changed, false);
+  assert.deepEqual(unchanged.dirtyLists, []);
+  assert.deepEqual(unchanged.dirtyEpisodes, []);
+  assert.deepEqual(unchanged.removedPaths, []);
+  assert.deepEqual(Object.keys(JSON.parse(unchanged.manifest).files).sort(),
+    ["index.html", "page-2.html", "style.css", a.path, b.path, c.path, d.path].sort());
+
+  const fresh = { id: "x", title: "X", path: "episodes/dddddddddddddddddddddddddddddddd.html", description: "", links: [] };
+  const prepended = await plan([fresh, ...show.episodes], paged, v1, files, v2);
+  assert.deepEqual(paths(prepended), ["index.html", "page-2.html", "page-3.html"]);
+  assert.deepEqual(prepended.dirtyEpisodes.map((item) => item.id), ["x"]);
+  assert.equal(prepended.css.dirty, false);
+  assert.deepEqual(prepended.removedPaths, []);
+
+  const renamed = await plan(show.episodes.map((episode) => episode.title === "C" ? { ...episode, title: "C′" } : episode), paged, v1, files, v2);
+  assert.deepEqual(paths(renamed), ["page-2.html"]);
+  assert.deepEqual(renamed.dirtyEpisodes.map((item) => item.id), ["c"]);
+  assert.equal(renamed.changed, true);
+
+  const labelled = await plan(show.episodes, appearance({ episodesPerPage: 2, siteUrl, podcastLabel: "Radio" }, "body{}", ""), v1, files, v2);
+  assert.deepEqual(paths(labelled), ["index.html"]);
+  assert.deepEqual(labelled.dirtyEpisodes, []);
+  assert.equal(labelled.css.dirty, false);
+
+  const three = applied(files, prepended, v2);
+  const shrunk = await plan(show.episodes, paged, v2, three, v3);
+  assert.deepEqual(paths(shrunk), ["index.html", "page-2.html"]);
+  assert.deepEqual(shrunk.dirtyEpisodes, []);
+  assert.deepEqual(shrunk.removedPaths, ["page-3.html", fresh.path]);
+
+  const widened = await plan(show.episodes, appearance({ episodesPerPage: 3, siteUrl }, "body{}", ""), v1, files, v2);
+  assert.deepEqual(paths(widened), ["index.html", "page-2.html"]);
+  assert.deepEqual(widened.dirtyEpisodes, []);
+  assert.equal(widened.css.dirty, false);
+  assert.deepEqual(ranges(widened), [[1, 2, 4, 0, 3], [2, 2, 4, 3, 4]]);
+
+  const released = await plan(show.episodes, appearance({ siteUrl }, "body{}", ""), v1, files, v2);
+  assert.deepEqual(paths(released), ["index.html"]);
+  assert.deepEqual(released.dirtyEpisodes, []);
+  assert.equal(released.css.dirty, false);
+  assert.deepEqual(released.removedPaths, ["page-2.html"]);
+  assert.equal(released.dirtyLists[0].fingerprint, await indexFingerprint(2, show, show.episodes, appearance({ siteUrl }, "body{}", "")));
+
+  const full = applied(files, released, v2);
+  for (const perPage of [4, 25, Number.MAX_SAFE_INTEGER]) {
+    const refit = await plan(show.episodes, appearance({ episodesPerPage: perPage, siteUrl }, "body{}", ""), v2, full, v3);
+    assert.equal(refit.changed, false, String(perPage));
+    assert.deepEqual(refit.dirtyLists, []);
+    assert.deepEqual(refit.removedPaths, []);
+  }
+
+  const hidden = appearance({ episodesPerPage: 2, siteUrl, hiddenEpisodes: [b.path] }, "body{}", "");
+  const hiddenPlan = await plan(show.episodes, hidden, v1, files, v2);
+  assert.deepEqual(paths(hiddenPlan), ["index.html", "page-2.html"]);
+  assert.deepEqual(hiddenPlan.dirtyEpisodes, []);
+  assert.deepEqual(hiddenPlan.removedPaths, [b.path]);
+  assert.deepEqual(ranges(hiddenPlan), [[1, 2, 3, 0, 3], [2, 2, 3, 3, 4]]);
+
+  const trailing = await plan(show.episodes, appearance({ episodesPerPage: 2, siteUrl, hiddenEpisodes: [d.path] }, "body{}", ""), v1, files, v2);
+  assert.deepEqual(ranges(trailing), [[1, 2, 3, 0, 2], [2, 2, 3, 2, 3]]);
+  assert.deepEqual(trailing.removedPaths, [d.path]);
+
+  const allHidden = await plan(show.episodes, appearance({ episodesPerPage: 2, siteUrl, hiddenEpisodes: show.episodes.map(({ path }) => path) }, "body{}", ""), v1, files, v2);
+  assert.deepEqual(paths(allHidden), ["index.html"]);
+  assert.deepEqual(ranges(allHidden), [[1, 1, 0, 4, 4]]);
+  assert.equal(allHidden.changed, true);
+  assert.deepEqual(allHidden.removedPaths.sort(), [a.path, b.path, c.path, d.path, "page-2.html"].sort());
+  const noneHidden = await plan(show.episodes, hidden, v2, applied(files, allHidden, v2), v3);
+  assert.deepEqual(paths(noneHidden), ["index.html", "page-2.html"]);
+  assert.deepEqual(noneHidden.dirtyEpisodes.map((item) => item.id), ["a", "c", "d"]);
 });
 
 test("描画入力の指紋比較で変更ファイルだけを再生成対象にする", async () => {
@@ -99,12 +222,12 @@ test("描画入力の指紋比較で変更ファイルだけを再生成対象�
     publishedFiles: new Map(),
   });
   assert.equal(initial.changed, true);
-  assert.equal(initial.index.dirty, true);
+  assert.deepEqual(initial.dirtyLists.map((list) => list.path), ["index.html"]);
   assert.equal(initial.css.dirty, true);
   assert.equal(initial.dirtyEpisodes.length, 2);
 
   const publishedFiles = new Map([
-    ["index.html", { owner_version: v1, fingerprint: initial.index.fingerprint }],
+    ["index.html", { owner_version: v1, fingerprint: initial.dirtyLists[0].fingerprint }],
     ["style.css", { owner_version: v1, fingerprint: initial.css.fingerprint }],
     ...initial.dirtyEpisodes.map((item) => [item.path, { owner_version: v1, fingerprint: item.fingerprint }]),
   ]);
@@ -119,7 +242,7 @@ test("描画入力の指紋比較で変更ファイルだけを再生成対象�
     publishedFiles,
   });
   assert.equal(unchanged.changed, false);
-  assert.equal(unchanged.index.dirty, false);
+  assert.deepEqual(unchanged.dirtyLists, []);
   assert.equal(unchanged.css.dirty, false);
   assert.equal(unchanged.dirtyEpisodes.length, 0);
 
@@ -133,7 +256,7 @@ test("描画入力の指紋比較で変更ファイルだけを再生成対象�
     publishedFiles,
   });
   assert.equal(cssOnly.changed, true);
-  assert.equal(cssOnly.index.dirty, false);
+  assert.deepEqual(cssOnly.dirtyLists, []);
   assert.equal(cssOnly.css.dirty, true);
   assert.equal(cssOnly.dirtyEpisodes.length, 0);
 
@@ -147,7 +270,7 @@ test("描画入力の指紋比較で変更ファイルだけを再生成対象�
     publishedFiles,
   });
   assert.equal(reordered.changed, true);
-  assert.equal(reordered.index.dirty, true);
+  assert.deepEqual(reordered.dirtyLists.map((list) => list.path), ["index.html"]);
   assert.equal(reordered.css.dirty, false);
   assert.equal(reordered.dirtyEpisodes.length, 0);
 
@@ -160,7 +283,7 @@ test("描画入力の指紋比較で変更ファイルだけを再生成対象�
     baseVersion: v1,
     publishedFiles,
   });
-  assert.equal(formatChanged.index.dirty, true);
+  assert.deepEqual(formatChanged.dirtyLists.map((list) => list.path), ["index.html"]);
   assert.equal(formatChanged.css.dirty, true);
   assert.equal(formatChanged.dirtyEpisodes.length, 2);
 
@@ -175,7 +298,7 @@ test("描画入力の指紋比較で変更ファイルだけを再生成対象�
     publishedFiles,
   });
   assert.equal(htmlFormatChanged.changed, true);
-  assert.equal(htmlFormatChanged.index.dirty, true);
+  assert.deepEqual(htmlFormatChanged.dirtyLists.map((list) => list.path), ["index.html"]);
   assert.equal(htmlFormatChanged.css.dirty, false);
   assert.equal(htmlFormatChanged.dirtyEpisodes.length, 2);
 
@@ -189,7 +312,7 @@ test("描画入力の指紋比較で変更ファイルだけを再生成対象�
     publishedFiles,
   });
   assert.equal(siteUrlChanged.changed, true);
-  assert.equal(siteUrlChanged.index.dirty, true);
+  assert.deepEqual(siteUrlChanged.dirtyLists.map((list) => list.path), ["index.html"]);
   assert.equal(siteUrlChanged.css.dirty, false);
   assert.equal(siteUrlChanged.dirtyEpisodes.length, 2);
 
@@ -203,7 +326,7 @@ test("描画入力の指紋比較で変更ファイルだけを再生成対象�
     publishedFiles,
   });
   assert.equal(epImageAdded.changed, true);
-  assert.equal(epImageAdded.index.dirty, false);
+  assert.deepEqual(epImageAdded.dirtyLists, []);
   assert.equal(epImageAdded.css.dirty, false);
   assert.deepEqual(epImageAdded.dirtyEpisodes.map((item) => item.id), ["a"]);
 
@@ -218,7 +341,7 @@ test("描画入力の指紋比較で変更ファイルだけを再生成対象�
     publishedFiles: new Map(),
   });
   const coverFiles = new Map([
-    ["index.html", { owner_version: v1, fingerprint: coverPlan.index.fingerprint }],
+    ["index.html", { owner_version: v1, fingerprint: coverPlan.dirtyLists[0].fingerprint }],
     ["style.css", { owner_version: v1, fingerprint: coverPlan.css.fingerprint }],
     ...coverPlan.dirtyEpisodes.map((item) => [item.path, { owner_version: v1, fingerprint: item.fingerprint }]),
   ]);
@@ -245,7 +368,7 @@ test("描画入力の指紋比較で変更ファイルだけを再生成対象�
     baseVersion: v1,
     publishedFiles: coverFiles,
   });
-  assert.equal(coverChanged.index.dirty, true);
+  assert.deepEqual(coverChanged.dirtyLists.map((list) => list.path), ["index.html"]);
   assert.equal(coverChanged.css.dirty, false);
   assert.deepEqual(coverChanged.dirtyEpisodes.map((item) => item.id), ["a", "b"]);
 
@@ -277,7 +400,7 @@ test("描画入力の指紋比較で変更ファイルだけを再生成対象�
     publishedFiles: new Map(),
   });
   const labelFiles = new Map([
-    ["index.html", { owner_version: v1, fingerprint: labelBaseline.index.fingerprint }],
+    ["index.html", { owner_version: v1, fingerprint: labelBaseline.dirtyLists[0].fingerprint }],
     ["style.css", { owner_version: v1, fingerprint: labelBaseline.css.fingerprint }],
     ...labelBaseline.dirtyEpisodes.map((item) => [item.path, { owner_version: v1, fingerprint: item.fingerprint }]),
   ]);
@@ -303,11 +426,11 @@ test("描画入力の指紋比較で変更ファイルだけを再生成対象�
     publishedFiles: labelFiles,
   });
   assert.equal(customLabelPlan.changed, true);
-  assert.equal(customLabelPlan.index.dirty, true);
+  assert.deepEqual(customLabelPlan.dirtyLists.map((list) => list.path), ["index.html"]);
   assert.equal(customLabelPlan.css.dirty, false);
   assert.deepEqual(customLabelPlan.dirtyEpisodes, []);
   const customLabelFiles = new Map([
-    ["index.html", { owner_version: v2, fingerprint: customLabelPlan.index.fingerprint }],
+    ["index.html", { owner_version: v2, fingerprint: customLabelPlan.dirtyLists[0].fingerprint }],
     ["style.css", { owner_version: v1, fingerprint: labelBaseline.css.fingerprint }],
     ...labelBaseline.dirtyEpisodes.map((item) => [item.path, { owner_version: v1, fingerprint: item.fingerprint }]),
   ]);
@@ -332,11 +455,11 @@ test("描画入力の指紋比較で変更ファイルだけを再生成対象�
     publishedFiles: customLabelFiles,
   });
   assert.equal(hiddenLabelPlan.changed, true);
-  assert.equal(hiddenLabelPlan.index.dirty, true);
+  assert.deepEqual(hiddenLabelPlan.dirtyLists.map((list) => list.path), ["index.html"]);
   assert.equal(hiddenLabelPlan.css.dirty, false);
   assert.deepEqual(hiddenLabelPlan.dirtyEpisodes, []);
   const hiddenLabelFiles = new Map([
-    ["index.html", { owner_version: v3, fingerprint: hiddenLabelPlan.index.fingerprint }],
+    ["index.html", { owner_version: v3, fingerprint: hiddenLabelPlan.dirtyLists[0].fingerprint }],
     ["style.css", { owner_version: v1, fingerprint: labelBaseline.css.fingerprint }],
     ...labelBaseline.dirtyEpisodes.map((item) => [item.path, { owner_version: v1, fingerprint: item.fingerprint }]),
   ]);
@@ -361,10 +484,10 @@ test("描画入力の指紋比較で変更ファイルだけを再生成対象�
     publishedFiles: hiddenLabelFiles,
   });
   assert.equal(restoredLabelPlan.changed, true);
-  assert.equal(restoredLabelPlan.index.dirty, true);
+  assert.deepEqual(restoredLabelPlan.dirtyLists.map((list) => list.path), ["index.html"]);
   assert.equal(restoredLabelPlan.css.dirty, false);
   assert.deepEqual(restoredLabelPlan.dirtyEpisodes, []);
-  assert.equal(restoredLabelPlan.index.fingerprint, step11IndexFp);
+  assert.equal(restoredLabelPlan.dirtyLists[0].fingerprint, step11IndexFp);
 
   const lowerLabelPlan = await planPublication({
     version: v2,
@@ -376,7 +499,7 @@ test("描画入力の指紋比較で変更ファイルだけを再生成対象�
     publishedFiles: labelFiles,
   });
   assert.equal(lowerLabelPlan.changed, true);
-  assert.equal(lowerLabelPlan.index.dirty, true);
+  assert.deepEqual(lowerLabelPlan.dirtyLists.map((list) => list.path), ["index.html"]);
   assert.equal(lowerLabelPlan.css.dirty, false);
   assert.deepEqual(lowerLabelPlan.dirtyEpisodes, []);
 });

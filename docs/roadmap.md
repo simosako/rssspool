@@ -1,6 +1,6 @@
 # RssSpool ロードマップ
 
-現在地：Step 12 まで完了。Step 13 までの改善を経て、Step 14 で v1.0 の公開を判断する。
+現在地：Step 13 まで完了。Step 14 で v1.0 の公開を判断する。
 
 ## Step 7 — 運用面の改善（完了）
 
@@ -38,9 +38,13 @@ OTF Talk の公開 RSS（37 件）で生成前後の `<head>` を比較し、全
 
 標準 CSS で幅 360 px の T3 ブラウザを用いて確認し、既定表示では `● PODCAST` が `#a53a18` で 1 行表示され、独自ラベル（`Radio & <音声>` を含む長文）では標準アクセント色 `#a53a18` と先頭の `●` を保って 3 行に折り返し（`accentColor: "#245abc"` 指定時は `#245abc`）、非表示（`""`）では `small` 要素・`●`・ラベル用の空行がすべて除去されて `h1` が先頭に配置されること、いずれも横スクロールが生じないこと（`scrollWidth: 360`）を確認した。`npm test` 35 件、`npm run test:workers` 56 件（ベンチマーク 2 件＋サイト 54 件）、`openspec validate --all --strict` 6 件がすべて成功した。Cloudflare 実機での検証は未実施。
 
-## Step 13 — エピソード一覧のページネーション（予定）
+## Step 13 — エピソード一覧のページネーション（完了）
 
-配信者が全件表示とページ分割を選び、1 ページあたりの件数を設定できるようにする。500 件規模で過去回への移動を検証する。
+2027-01-01 に[Step 13 の提案](../openspec/changes/archive/2027-01-01-add-episode-pagination/proposal.md)に沿って、`rssspool.json` の任意項目 `episodesPerPage`（正の安全な整数、省略時は全件表示）を共通設定・一覧描画・差分公開へ実装した。公開回（統合済み順序から `hiddenEpisodes` を除いた一覧）を 1 回だけ分割し、先頭を `index.html`、2 ページ目以降をサイト直下の `page-N.html`（`N` は 2 以上の先頭ゼロなし十進数）として生成する。公開回が指定件数以下または省略時は `index.html` のみでページ移動要素も追加一覧も出力しない。一覧ごとの描画入力指紋（`listFingerprint`）と最大 20 件ずつの分割保存（`phase: "lists"`）に対応し、Step 12 以前の進行中計画は `publication_restarted`（`reason: "plan"`）として安全に再計画する。表示件数の変更・解除は HTTP 304 でも各回 HTML と `style.css` を再利用し、消えた `page-N.html` は切り替え後に GET・HEAD で 404 となり、直前版の保護が外れた後に旧版整理で自動削除される。
+
+合成 500 件を 25 件ずつ表示したローカル生成サイトをヘッドレス Chromium（幅 360 px・1280 px）で検証し、`index.html`（`1 / 20`）・`page-2.html`・`page-10.html`・`page-19.html`・`page-20.html` の全ページで横スクロールが生じないこと（幅 360 px で `scrollWidth: 360`）、先頭・前へ・次へ・末尾・番組名リンクの遷移、末尾ページから第 500 回（`Episode 499`）の音声再生とトップ一覧への復帰を確認した。また、`npm run pagination:verify` により合成 5,000 件を 1 件ずつ表示する極端例をローカルで検証し、公開計画 2,009,848 B（JSON 解析約 3 ms）、対応表 349,029 B（分割解除後 255,191 B）、一覧 1,200 件目での保存失敗中断から Cron 1 回 + Alarm 438 回（再開後 8,803 PUT、約 37 秒）での再開完了、304 での分割解除（3 PUT、4,999 ページ撤去）、旧版自動整理（GC 12 回、5,001 キー削除）の成立を確認した。
+
+`npm test` 40 件、`npm run test:workers` 60 件（ベンチマーク 2 件＋サイト 58 件）、`npm run pagination:verify` 1 件、`openspec validate --all --strict` 5 件（アーカイブ前 6 件）がすべて成功した。Cloudflare Free 実機での検証（約 349 KB の対応表の Worker CPU 時間、DO 実課金時間・SQLite 読み書き行数、大規模分割時の Alarm 連続実行の完了時間と安定性）は未実施。
 
 ## Step 14 — 最終検証と v1.0 リリース（予定）
 

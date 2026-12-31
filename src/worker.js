@@ -10,7 +10,7 @@ import {
   planPublication,
   resolveManifestPath,
 } from "./publication.js";
-import { appearance, episodePage, indexPage, visibleEpisodes } from "./site.js";
+import { appearance, episodePage, listPathPattern, listPage, visibleEpisodes } from "./site.js";
 import css from "./style.css";
 import config from "../rssspool.json";
 import custom from "../custom.css";
@@ -149,14 +149,13 @@ export class Publisher extends DurableObject {
   async #planFromShow(show, theme, force) {
     const version = crypto.randomUUID();
     const { baseVersion, publishedFiles } = this.#loadPublishedBaseline();
-    const visible = visibleEpisodes(show.episodes, theme.hiddenEpisodes);
     const { episodes: _, ...info } = show;
     const plan = await planPublication({
       version,
       format: this.format,
       htmlFormat: this.htmlFormat,
       info,
-      episodes: visible,
+      episodes: show.episodes,
       theme,
       baseVersion,
       publishedFiles,
@@ -167,8 +166,8 @@ export class Publisher extends DurableObject {
 
   #startFromPlan(plan, hash, baseVersion, version) {
     const sql = this.ctx.storage.sql;
-    const phase = plan.index.dirty
-      ? "index"
+    const phase = plan.dirtyLists.length
+      ? "lists"
       : plan.css.dirty
         ? "css"
         : plan.dirtyEpisodes.length > 0
@@ -180,7 +179,7 @@ export class Publisher extends DurableObject {
       "INSERT OR REPLACE INTO publication VALUES (1, ?, ?, 0, ?, ?, ?, ?, ?, ?) RETURNING *",
       version,
       phase,
-      plan.dirtyEpisodes.length,
+      plan.dirtyLists.length + plan.dirtyEpisodes.length,
       hash,
       this.format,
       this.url,
@@ -274,21 +273,14 @@ export class Publisher extends DurableObject {
       if (!job.base_version) {
         sql.exec("DELETE FROM published_files");
       }
-      if (plan.index.dirty || !job.base_version) {
-        sql.exec(
-          "INSERT OR REPLACE INTO published_files VALUES ('index.html', ?, ?)",
-          plan.index.ownerVersion,
-          plan.index.fingerprint
-        );
-      }
-      if (plan.css.dirty || !job.base_version) {
+      if (plan.css.dirty) {
         sql.exec(
           "INSERT OR REPLACE INTO published_files VALUES ('style.css', ?, ?)",
           plan.css.ownerVersion,
           plan.css.fingerprint
         );
       }
-      for (const item of plan.dirtyEpisodes) {
+      for (const item of [...plan.dirtyLists, ...plan.dirtyEpisodes]) {
         sql.exec(
           "INSERT OR REPLACE INTO published_files VALUES (?, ?, ?)",
           item.path,
@@ -322,43 +314,49 @@ export class Publisher extends DurableObject {
     const { info, order } = JSON.parse(sql.exec("SELECT data FROM feed WHERE id = 1").one().data);
     const readEpisode = id => JSON.parse(sql.exec("SELECT data FROM episodes WHERE id = ?", id).one().data);
     const showById = show ? new Map(show.episodes.map(episode => [episode.id, episode])) : null;
+    const advance = (phase) => {
+      job.phase = phase;
+      sql.exec("UPDATE publication SET position = ?, phase = ?", job.position, phase);
+    };
 
-    if (job.phase === "index") {
-      if (plan.index.dirty) {
-        const episodes = show ? show.episodes : order.map(readEpisode);
-        const index = indexPage({ ...info, episodes }, theme);
-        await this.#putOwned(`${version}/${index.path}`, index.content, version);
+    if (job.phase === "lists") {
+      const end = Math.min(job.position + batchSize, plan.dirtyLists.length);
+      for (let i = job.position; i < end; i++) {
+        const item = plan.dirtyLists[i];
+        const episodes = show ? show.episodes.slice(item.start, item.end) : order.slice(item.start, item.end).map(readEpisode);
+        const page = listPage({ ...info, episodes: visibleEpisodes(episodes, theme.hiddenEpisodes) }, item, theme);
+        await this.#putOwned(`${version}/${page.path}`, page.content, version);
       }
-      job.phase = plan.css.dirty ? "css" : plan.dirtyEpisodes.length > 0 ? "episodes" : "manifest";
-      sql.exec("UPDATE publication SET phase = ?", job.phase);
+      job.position = end;
+      if (end < plan.dirtyLists.length) return advance("lists");
+      advance(plan.css.dirty ? "css" : plan.dirtyEpisodes.length > 0 ? "episodes" : "manifest");
     }
 
     if (job.phase === "css") {
       if (plan.css.dirty) {
         await this.#putOwned(`${version}/style.css`, theme.css, version);
       }
-      job.phase = plan.dirtyEpisodes.length > 0 ? "episodes" : "manifest";
-      sql.exec("UPDATE publication SET phase = ?", job.phase);
+      advance(plan.dirtyEpisodes.length > 0 ? "episodes" : "manifest");
     }
 
     if (job.phase === "episodes") {
-      const end = Math.min(job.position + batchSize, job.total);
+      const base = plan.dirtyLists.length;
+      const total = base + plan.dirtyEpisodes.length;
+      const end = Math.min(job.position + batchSize, total);
       for (let i = job.position; i < end; i++) {
-        const item = plan.dirtyEpisodes[i];
+        const item = plan.dirtyEpisodes[i - base];
         const episode = showById ? showById.get(item.id) : readEpisode(item.id);
         const page = episodePage(info, episode, theme);
         await this.#putOwned(`${version}/${page.path}`, page.content, version);
       }
       job.position = end;
-      job.phase = end === job.total ? "manifest" : "episodes";
-      sql.exec("UPDATE publication SET position = ?, phase = ?", end, job.phase);
-      if (job.phase === "episodes") return;
+      if (end < total) return advance("episodes");
+      advance("manifest");
     }
 
     if (job.phase === "manifest") {
       await this.#putOwned(`${version}/manifest.json`, plan.manifest, version);
-      job.phase = "switch";
-      sql.exec("UPDATE publication SET phase = 'switch'");
+      advance("switch");
     }
   }
 
@@ -451,7 +449,8 @@ export class Publisher extends DurableObject {
       const jobOutdated = job && (job.format !== this.format || !crypto.subtle.timingSafeEqual(job.hash, hash));
       const needsReparse = jobOutdated &&
         JSON.parse(sql.exec("SELECT validators FROM feed WHERE id = 1").one().validators).parserVersion !== parserVersion;
-      if (!job || needsReparse || job.url !== this.url || job.phase === "obsolete") {
+      const planOutdated = job && !Array.isArray(JSON.parse(job.plan).dirtyLists);
+      if (!job || planOutdated || needsReparse || job.url !== this.url || job.phase === "obsolete") {
         if (job) {
           storage.transactionSync(() => {
             sql.exec("UPDATE publication SET phase = 'obsolete'");
@@ -478,7 +477,8 @@ export class Publisher extends DurableObject {
       if (previous && previous.version !== job.version) {
         logPublication("publication_restarted", job, job.phase, {
           previous: previous.version,
-          reason: previous.url !== this.url || previous.phase === "obsolete" ? "source"
+          reason: planOutdated ? "plan"
+            : previous.url !== this.url || previous.phase === "obsolete" ? "source"
             : previous.format !== this.format || needsReparse ? "format" : "appearance",
         });
       }
@@ -513,6 +513,7 @@ function reply(status, body) {
 
 async function resolveFromCurrent(bucket, current, path) {
   if (current.format === 1) {
+    if (listPathPattern.test(path)) return { file: null, retryable: false };
     const file = await bucket.get(`${current.version}/${path}`);
     return { file, retryable: !file };
   }

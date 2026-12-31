@@ -287,7 +287,7 @@ it("旧形式の公開待ちを再起動後の 304 で作業に移行する", as
   vi.spyOn(Object.getPrototypeOf(env.SITE), "put").mockRejectedValueOnce(new Error());
   expect(await stub.publish(false)).toBe(502);
   expect(await query(stub, "SELECT phase, position, total FROM publication")).toEqual([
-    { phase: "index", position: 0, total: 1 },
+    { phase: "lists", position: 0, total: 2 },
   ]);
   await tick();
   expect(await query(stub, "SELECT pending FROM feed")).toEqual([{ pending: 0 }]);
@@ -338,7 +338,7 @@ it.each(["episode", "before", "after"])("保存中断 %s から未確定の範�
   expect(await stub.publish()).toBe(502);
   expect((await (await get("/")).text()).includes("Episode 0")).toBe(point === "after");
   expect(await query(stub, "SELECT position, phase FROM publication")).toEqual([
-    point === "episode" ? { position: 20, phase: "episodes" } : { position: 21, phase: "switch" },
+    point === "episode" ? { position: 21, phase: "episodes" } : { position: 22, phase: "switch" },
   ]);
   const episodeKey = spy.mock.calls[0][0];
   spy.mockImplementation(put).mockClear();
@@ -378,7 +378,7 @@ it.each(["failed", "lost"])("Alarm %s 後の再起動と Cron で続行し、新
   const put = vi.spyOn(Object.getPrototypeOf(env.SITE), "put");
   await tick();
   expect(put).toHaveBeenCalledTimes(20);
-  expect(await query(stub, "SELECT position FROM publication")).toEqual([{ position: 40 }]);
+  expect(await query(stub, "SELECT position FROM publication")).toEqual([{ position: 41 }]);
   expect(await runDurableObjectAlarm(stub)).toBe(true);
   expect(await runDurableObjectAlarm(stub)).toBe(false);
   expect(await (await get("/")).text()).not.toContain("Episode 41");
@@ -466,9 +466,9 @@ it("202 の ID で受付・失敗・完了を追跡でき、ログに入力や�
   await runDurableObjectAlarm(stub);
   expect(await site()).toEqual(old);
   expect(events().map(e => e.event)).toEqual(["publication_accepted", "publication_failed"]);
-  expect(events()[1]).toMatchObject({ stage: "episodes", position: 20, total: 21 });
+  expect(events()[1]).toMatchObject({ stage: "episodes", position: 21, total: 22 });
   expect((await publish()).status).toBe(200);
-  expect(events().at(-1)).toMatchObject({ event: "publication_completed", position: 21 });
+  expect(events().at(-1)).toMatchObject({ event: "publication_completed", position: 22 });
   for (const secret of [env.RSS_URL, bindings.PUBLISH_TOKEN, "Synthetic description", "公開済み"]) {
     expect(logs.join("")).not.toContain(secret);
   }
@@ -2132,4 +2132,357 @@ it("RSS が 304 の定期更新で podcastLabel の変更・非表示・設定�
     expect(await (await env.SITE.get("current")).text()).toBe(beforeInvalid);
   }
   expect(await (await get("/")).text()).toBe(initialHome);
+});
+
+async function expectMatchesFull(show, cfg, customCss = "") {
+  const theme = appearance(cfg, baseCss, customCss);
+  expect(await (await get("/style.css")).text()).toBe(theme.css);
+  const output = [...pages(show, theme)];
+  for (const { path, content } of output) {
+    const response = await get("/" + path);
+    expect(response.status, path).toBe(200);
+    expect(await response.text(), path).toBe(content);
+  }
+  return output;
+}
+
+const statuses = async (path) => [(await get(path)).status, (await head(path)).status];
+const listedPaths = (html) => [...html.matchAll(/<li><a href="([^"]+)"/g)].map((match) => match[1]);
+const feedOf = (ids) => buildDatedFeed({
+  description: "番組の紹介",
+  items: ids.map((id) => ({ id, title: `回${id}`, description: `本文${id}`, audio: `https://audio.example.com/${id}.mp3` })),
+});
+const pathsOf = async (xml) => new Map((await parseFeed(xml)).episodes.map((episode) => [episode.id, episode.path]));
+
+it("分割した一覧を公開して正規のパスだけを配信し、新着・タイトル修正・設定変更では変わった一覧だけを再生成する", async () => {
+  const stub = bindings.PUBLISHER.getByName("show");
+  let items = ["a", "b", "c", "d"].map((id) => ({ id, title: id.toUpperCase() }));
+  const feed = () => buildDatedFeed({
+    description: "番組の紹介",
+    items: items.map(({ id, title }) => ({ id, title, description: `本文${id}`, audio: `https://audio.example.com/${id}.mp3` })),
+  });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(feed()));
+  const put = vi.spyOn(Object.getPrototypeOf(env.SITE), "put");
+  const publicPuts = () => put.mock.calls
+    .map(([key]) => key)
+    .filter((key) => key !== "current" && !key.endsWith("/manifest.json"))
+    .map((key) => key.slice(key.indexOf("/") + 1))
+    .sort();
+  await configure(stub, { episodesPerPage: 2 });
+  expect((await publish()).status).toBe(200);
+  const pathOf = await pathsOf(feed());
+  expect(publicPuts()).toEqual(["index.html", "page-2.html", "style.css", ...pathOf.values()].sort());
+  const homeHtml = await (await get("/")).text();
+  expect(await (await get("/index.html")).text()).toBe(homeHtml);
+  expect(listedPaths(homeHtml)).toEqual([pathOf.get("a"), pathOf.get("b")]);
+  expect(homeHtml).toContain('<span aria-current="page">1 / 2</span><a href="page-2.html" rel="next">次へ</a></nav>');
+  const secondHtml = await (await get("/page-2.html")).text();
+  expect(listedPaths(secondHtml)).toEqual([pathOf.get("c"), pathOf.get("d")]);
+  expect(secondHtml).toContain("<title>番組 (2/2)</title>");
+  expect(secondHtml).not.toContain('href="../index.html"');
+  expect(secondHtml).toContain('<nav><a href="index.html">');
+  expect(await statuses("/")).toEqual([200, 200]);
+  expect(await statuses("/page-2.html")).toEqual([200, 200]);
+  const version = parseCurrent(await (await env.SITE.get("current")).text()).version;
+  for (const path of [
+    "/page-0.html", "/page-1.html", "/page-02.html", "/page-3.html", "/Page-2.html", "/page-2.html/", "/page-2.html.",
+    "/page-2", "/page-2.htm", "/page-.html", "/page-%32.html", "/manifest.json", "/current", `/${version}/manifest.json`,
+    `/${version}/page-2.html`, `/${version}/index.html`,
+  ]) {
+    expect(await statuses(path), path).toEqual([404, 404]);
+  }
+  expect((await query(stub, "SELECT count(*) AS n FROM owned_keys WHERE version = ?", version))[0].n).toBe(8);
+  const manifest = JSON.parse(await (await env.SITE.get(`${version}/manifest.json`)).text());
+  expect(Object.keys(manifest.files).sort()).toEqual(["index.html", "page-2.html", "style.css", ...pathOf.values()].sort());
+
+  items = [{ id: "x", title: "X" }, ...items];
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(200);
+  pathOf.set("x", (await pathsOf(feed())).get("x"));
+  expect(publicPuts()).toEqual(["index.html", "page-2.html", "page-3.html", pathOf.get("x")].sort());
+  let output = await expectMatchesFull(await parseFeed(feed()), { episodesPerPage: 2 });
+  expect(output.map(({ path }) => path)).toEqual(["index.html", "page-2.html", "page-3.html", ...["x", "a", "b", "c", "d"].map((id) => pathOf.get(id))]);
+  expect(listedPaths(await (await get("/page-3.html")).text())).toEqual([pathOf.get("d")]);
+  const beforeRename = await Promise.all(["/", "/page-2.html", "/page-3.html"].map(async (path) => (await get(path)).text()));
+
+  items = [{ id: "x", title: "X" }, { id: "a", title: "A" }, { id: "b", title: "B" }, { id: "c", title: "C′" }, { id: "d", title: "D" }];
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(200);
+  expect(publicPuts()).toEqual(["page-2.html", pathOf.get("c")].sort());
+  output = await expectMatchesFull(await parseFeed(feed()), { episodesPerPage: 2 });
+  expect(listedPaths(output[1].content)).toEqual([pathOf.get("b"), pathOf.get("c")]);
+  expect(await (await get("/")).text()).toBe(beforeRename[0]);
+  expect(await (await get("/page-3.html")).text()).toBe(beforeRename[2]);
+
+  await configure(stub, { episodesPerPage: 2, podcastLabel: "Radio" });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(200);
+  expect(publicPuts()).toEqual(["index.html"]);
+  output = await expectMatchesFull(await parseFeed(feed()), { episodesPerPage: 2, podcastLabel: "Radio" });
+  expect(output[0].content).toContain("<small>Radio</small>");
+  expect(output[1].content).not.toContain("<small");
+  const renamedSecond = await (await get("/page-2.html")).text();
+  expect(renamedSecond.replace("C′", "C")).toBe(beforeRename[1]);
+
+  await configure(stub, { episodesPerPage: 3, podcastLabel: "Radio" });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(200);
+  expect(publicPuts()).toEqual(["index.html", "page-2.html"]);
+  output = await expectMatchesFull(await parseFeed(feed()), { episodesPerPage: 3, podcastLabel: "Radio" });
+  expect(output.map(({ path }) => path).slice(0, 2)).toEqual(["index.html", "page-2.html"]);
+  expect(await statuses("/page-3.html")).toEqual([404, 404]);
+
+  await configure(stub, { podcastLabel: "Radio" });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(200);
+  expect(publicPuts()).toEqual(["index.html"]);
+  output = await expectMatchesFull(await parseFeed(feed()), { podcastLabel: "Radio" });
+  expect(output.map(({ path }) => path)).toEqual(["index.html", ...["x", "a", "b", "c", "d"].map((id) => pathOf.get(id))]);
+  expect(await statuses("/page-2.html")).toEqual([404, 404]);
+  expect(await query(stub, "SELECT path FROM published_files WHERE path LIKE 'page-%'")).toEqual([]);
+
+  await configure(stub, { podcastLabel: "Radio", episodesPerPage: 100 });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(204);
+  expect(put).not.toHaveBeenCalled();
+});
+
+it("一覧を最大 20 件ずつ保存し、保存失敗・Alarm・Cron で進捗から再開し、途中の設定変更と旧計画は別版で再計画する", async () => {
+  vi.spyOn(AbortSignal, "timeout").mockImplementation(() => new AbortController().signal);
+  const stub = bindings.PUBLISHER.getByName("show");
+  const logs = [];
+  for (const method of ["log", "error"]) vi.spyOn(console, method).mockImplementation((line) => logs.push(line));
+  const events = (name) => logs.map((line) => JSON.parse(line)).filter((entry) => entry.event === name);
+  const ids = Array.from({ length: 25 }, (_, index) => `a${index}`);
+  let xml = feedOf(ids);
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(xml, { headers: { ETag: '"v1"' } }));
+  const bucket = Object.getPrototypeOf(env.SITE);
+  const original = bucket.put;
+  const put = vi.spyOn(bucket, "put");
+  const savedPaths = () => put.mock.calls.map(([key]) => key.replace(/^[^/]+\//, ""));
+  const pagesFrom = (from, to) => Array.from({ length: to - from + 1 }, (_, index) => (from + index === 1 ? "index.html" : `page-${from + index}.html`));
+  await configure(stub, { episodesPerPage: 1 });
+  const parsed = await parseFeed(xml);
+  const episodePaths = parsed.episodes.map(({ path }) => path);
+
+  expect((await publish()).status).toBe(202);
+  expect(savedPaths()).toEqual(pagesFrom(1, 20));
+  expect(await query(stub, "SELECT phase, position, total FROM publication")).toEqual([{ phase: "lists", position: 20, total: 50 }]);
+  expect(await statuses("/")).toEqual([404, 404]);
+
+  put.mockClear();
+  expect(await runDurableObjectAlarm(stub)).toBe(true);
+  expect(await query(stub, "SELECT phase, position FROM publication")).toEqual([{ phase: "episodes", position: 45 }]);
+  expect(savedPaths()).toEqual([...pagesFrom(21, 25), "style.css", ...episodePaths.slice(0, 20)]);
+  put.mockClear();
+  expect(await runDurableObjectAlarm(stub)).toBe(true);
+  expect(savedPaths()).toEqual([...episodePaths.slice(20), "manifest.json", "current"]);
+  expect(await runDurableObjectAlarm(stub)).toBe(false);
+  expect(await stub.publish(false)).toBe(204);
+  const initial = await expectMatchesFull(parsed, { episodesPerPage: 1 });
+  expect(initial.filter(({ path }) => path.startsWith("page-"))).toHaveLength(24);
+  const firstCurrent = await (await env.SITE.get("current")).text();
+
+  xml = feedOf(["new", ...ids]);
+  put.mockClear();
+  put.mockImplementation(async function (key, value) {
+    if (key.endsWith("/page-10.html")) throw new Error("failed");
+    return original.call(this, key, value);
+  });
+  expect(await stub.publish(false)).toBe(502);
+  put.mockImplementation(original);
+  expect(await query(stub, "SELECT phase, position, total FROM publication")).toEqual([{ phase: "lists", position: 0, total: 27 }]);
+  expect(await (await env.SITE.get("current")).text()).toBe(firstCurrent);
+  expect(await (await get("/")).text()).toContain("1 / 25");
+  expect(await statuses("/page-26.html")).toEqual([404, 404]);
+  expect(events("publication_failed").at(-1)).toMatchObject({ stage: "lists", position: 0, total: 27 });
+
+  put.mockClear();
+  expect((await stub.publish(false)).status).toBe(202);
+  expect(savedPaths()).toEqual(pagesFrom(1, 20));
+  expect(await query(stub, "SELECT phase, position FROM publication")).toEqual([{ phase: "lists", position: 20 }]);
+  put.mockClear();
+  expect(await runDurableObjectAlarm(stub)).toBe(true);
+  expect(savedPaths()).toEqual([...pagesFrom(21, 26), (await pathsOf(xml)).get("new"), "manifest.json", "current"]);
+  expect(await runDurableObjectAlarm(stub)).toBe(false);
+  await expectMatchesFull(await parseFeed(xml), { episodesPerPage: 1 });
+  expect(await (await get("/")).text()).toContain("1 / 26");
+
+  xml = feedOf(["new2", "new", ...ids]);
+  expect((await stub.publish(false)).status).toBe(202);
+  const abandoned = (await query(stub, "SELECT version FROM publication"))[0].version;
+  await configure(stub, { episodesPerPage: 5 });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(200);
+  const switched = parseCurrent(await (await env.SITE.get("current")).text()).version;
+  expect(switched).not.toBe(abandoned);
+  expect(events("publication_restarted").at(-1)).toMatchObject({ previous: abandoned, reason: "appearance" });
+  expect(await query(stub, "SELECT count(*) AS n FROM versions WHERE version = ?", abandoned)).toEqual([{ n: 0 }]);
+  const widened = await expectMatchesFull(await parseFeed(xml), { episodesPerPage: 5 });
+  expect(widened.filter(({ path }) => path.startsWith("page-")).map(({ path }) => path)).toEqual(pagesFrom(2, 6));
+  expect(await statuses("/page-7.html")).toEqual([404, 404]);
+
+  xml = feedOf(["new3", "new2", "new", ...ids]);
+  await configure(stub, { episodesPerPage: 1 });
+  expect((await stub.publish(false)).status).toBe(202);
+  const legacyJob = (await query(stub, "SELECT version, plan FROM publication"))[0];
+  await query(stub, "UPDATE publication SET plan = ?", JSON.stringify({
+    changed: true,
+    index: { dirty: true, fingerprint: "0".repeat(64), ownerVersion: legacyJob.version },
+    css: { dirty: false, fingerprint: "1".repeat(64), ownerVersion: "11111111-1111-4111-8111-111111111111" },
+    dirtyEpisodes: [{ id: "new3", path: episodePaths[0], fingerprint: "2".repeat(64) }],
+    removedPaths: [],
+    manifest: "{}",
+  }));
+  put.mockClear();
+  expect((await stub.publish(false)).status).toBe(202);
+  const restarted = await query(stub, "SELECT version, phase, position, total FROM publication");
+  expect(restarted[0].version).not.toBe(legacyJob.version);
+  expect(restarted[0]).toMatchObject({ phase: "lists", position: 20, total: 29 });
+  expect(events("publication_restarted").at(-1)).toMatchObject({ previous: legacyJob.version, reason: "plan" });
+  expect(await query(stub, "SELECT count(*) AS n FROM versions WHERE version = ?", legacyJob.version)).toEqual([{ n: 0 }]);
+  while (await runDurableObjectAlarm(stub)) {}
+  expect(await query(stub, "SELECT * FROM publication")).toEqual([]);
+  const resumed = await expectMatchesFull(await parseFeed(xml), { episodesPerPage: 1 });
+  expect(resumed.filter(({ path }) => path.startsWith("page-"))).toHaveLength(27);
+  expect(await (await get("/")).text()).toContain("1 / 28");
+  expect(await stub.publish(false)).toBe(204);
+});
+
+it("304 のまま episodesPerPage と非公開指定を変更・解除し、減った一覧を 404 にして保護した後に旧版を整理する", async () => {
+  const stub = bindings.PUBLISHER.getByName("show");
+  const ids = ["a", "b", "c", "d", "e", "f"];
+  const xml = feedOf(ids);
+  let call = 0;
+  const request = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+    call++;
+    return call === 1 ? new Response(xml, { headers: { ETag: '"v1"' } }) : new Response(null, { status: 304 });
+  });
+  const pathOf = await pathsOf(xml);
+  const bucket = Object.getPrototypeOf(env.SITE);
+  const put = vi.spyOn(bucket, "put");
+  const deleteSpy = vi.spyOn(bucket, "delete");
+  const publicPuts = () => put.mock.calls
+    .map(([key]) => key)
+    .filter((key) => key !== "current" && !key.endsWith("/manifest.json"))
+    .map((key) => key.slice(key.indexOf("/") + 1))
+    .sort();
+  const current = async () => parseCurrent(await (await env.SITE.get("current")).text()).version;
+
+  await configure(stub, { episodesPerPage: 2 });
+  await tick();
+  const v1 = await current();
+  expect(listedPaths(await (await get("/page-3.html")).text())).toEqual([pathOf.get("e"), pathOf.get("f")]);
+  const episodeHtml = await (await get("/" + pathOf.get("a"))).text();
+
+  put.mockClear();
+  await configure(stub, { episodesPerPage: 2, hiddenEpisodes: [pathOf.get("e"), pathOf.get("f")] });
+  expect(await stub.publish(false)).toBe(200);
+  expect(publicPuts()).toEqual(["index.html", "page-2.html"]);
+  const v2 = await current();
+  expect(await statuses("/page-3.html")).toEqual([404, 404]);
+  expect(await statuses("/" + pathOf.get("f"))).toEqual([404, 404]);
+  expect(listedPaths(await (await get("/page-2.html")).text())).toEqual([pathOf.get("c"), pathOf.get("d")]);
+  expect(await (await get("/")).text()).toContain("<h2>エピソード<span>4</span></h2>");
+  expect(await query(stub, "SELECT path FROM published_files WHERE path LIKE 'page-%'")).toEqual([{ path: "page-2.html" }]);
+  deleteSpy.mockClear();
+  await tick();
+  expect(deleteSpy).not.toHaveBeenCalled();
+  expect(await env.SITE.get(`${v1}/page-3.html`)).not.toBeNull();
+  expect(await env.SITE.get(`${v1}/${pathOf.get("f")}`)).not.toBeNull();
+
+  put.mockClear();
+  await configure(stub, { hiddenEpisodes: [pathOf.get("e"), pathOf.get("f")] });
+  expect(await stub.publish(false)).toBe(200);
+  expect(publicPuts()).toEqual(["index.html"]);
+  const v3 = await current();
+  expect(await statuses("/page-2.html")).toEqual([404, 404]);
+  expect(await statuses("/page-3.html")).toEqual([404, 404]);
+  expect(listedPaths(await (await get("/")).text())).toEqual(ids.slice(0, 4).map((id) => pathOf.get(id)));
+  expect(await statuses("/" + pathOf.get("f"))).toEqual([404, 404]);
+  expect(await (await get("/" + pathOf.get("a"))).text()).toBe(episodeHtml);
+  deleteSpy.mockClear();
+  await tick();
+  expect(await env.SITE.get(`${v1}/page-3.html`)).toBeNull();
+  expect(await env.SITE.get(`${v1}/page-2.html`)).toBeNull();
+  expect(await env.SITE.get(`${v1}/${pathOf.get("f")}`)).toBeNull();
+  expect(await env.SITE.get(`${v1}/style.css`)).not.toBeNull();
+  expect(await env.SITE.get(`${v1}/${pathOf.get("a")}`)).not.toBeNull();
+  expect(await query(stub, "SELECT count(*) AS n FROM owned_keys WHERE version = ?", v1)).toEqual([{ n: 5 }]);
+  expect(await query(stub, "SELECT role, version FROM versions ORDER BY role")).toEqual([
+    { role: "current", version: v3 },
+    { role: "previous", version: v2 },
+  ]);
+  expect(await (await get("/")).text()).not.toContain(pathOf.get("f"));
+
+  put.mockClear();
+  await configure(stub, { episodesPerPage: 2 });
+  expect(await stub.publish(false)).toBe(200);
+  expect(publicPuts()).toEqual(["index.html", "page-2.html", "page-3.html", pathOf.get("e"), pathOf.get("f")].sort());
+  expect(await statuses("/page-3.html")).toEqual([200, 200]);
+  expect(await statuses("/" + pathOf.get("f"))).toEqual([200, 200]);
+  expect(await (await get("/" + pathOf.get("a"))).text()).toBe(episodeHtml);
+  expect(listedPaths(await (await get("/page-3.html")).text())).toEqual([pathOf.get("e"), pathOf.get("f")]);
+
+  const beforeInvalid = await (await env.SITE.get("current")).text();
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  const fetches = request.mock.calls.length;
+  for (const invalid of [0, -1, 1.5, 2 ** 53, "2", true, null, [], {}]) {
+    await configure(stub, { episodesPerPage: invalid });
+    put.mockClear();
+    log.mockClear();
+    expect((await publish()).status).toBe(422);
+    await expect(tick()).rejects.toThrow("scheduled_publication_failed");
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("episodesPerPage"));
+    expect(put).not.toHaveBeenCalled();
+    expect(await (await env.SITE.get("current")).text()).toBe(beforeInvalid);
+  }
+  expect(request.mock.calls.length).toBe(fetches);
+  expect(await statuses("/page-2.html")).toEqual([200, 200]);
+  expect(await statuses("/page-3.html")).toEqual([200, 200]);
+  await expectMatchesFull(await parseFeed(xml), { episodesPerPage: 2 });
+});
+
+it("掲載外の保存済み公開回と非公開回を含めて分割し、旧形式の直接配信では追加一覧を配信しない", async () => {
+  const stub = bindings.PUBLISHER.getByName("show");
+  const pastXml = feedOf(["a", "b", "c", "d", "e"]);
+  const past = await parseFeed(pastXml);
+  const [a, b, c, d, e] = past.episodes;
+  const config = { episodesPerPage: 2, hiddenEpisodes: [a.path], siteUrl: "https://podcast.example.com" };
+  let xml = pastXml;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(xml, { headers: { ETag: '"v1"' } }));
+  await configure(stub, config);
+  expect((await publish()).status).toBe(200);
+  xml = feedOf(["x"]);
+  expect(await stub.publish(false)).toBe(200);
+  const [x] = (await parseFeed(xml)).episodes;
+  const home = await (await get("/")).text();
+  expect(listedPaths(home)).toEqual([x.path, b.path]);
+  expect(home).toContain("<h2>エピソード<span>5</span></h2>");
+  expect(home).toContain(`class="listen" href="${x.path}"`);
+  expect(home).not.toContain(a.path);
+  expect(listedPaths(await (await get("/page-2.html")).text())).toEqual([c.path, d.path]);
+  expect(listedPaths(await (await get("/page-3.html")).text())).toEqual([e.path]);
+  expect(await (await get("/page-3.html")).text()).toContain('href="index.html" rel="first"');
+  expect(await statuses("/" + a.path)).toEqual([404, 404]);
+  expect(await statuses("/page-4.html")).toEqual([404, 404]);
+  for (const path of [x.path, b.path, e.path]) {
+    expect(await (await get("/" + path)).text()).toContain('href="../index.html"');
+  }
+  expect(await (await get("/page-2.html")).text()).toContain('property="og:url" content="https://podcast.example.com/page-2.html"');
+  expect(await (await get("/")).text()).toContain('property="og:url" content="https://podcast.example.com/"');
+  await expectMatchesFull({ ...past, episodes: [x, ...past.episodes] }, config);
+
+  const legacyVersion = "11111111-1111-4111-8111-111111111111";
+  await env.SITE.put("current", legacyVersion);
+  await env.SITE.put(`${legacyVersion}/index.html`, "<h1>legacy</h1>");
+  await env.SITE.put(`${legacyVersion}/style.css`, "body{}");
+  await env.SITE.put(`${legacyVersion}/${b.path}`, "<article>legacy</article>");
+  await env.SITE.put(`${legacyVersion}/page-2.html`, "<h1>legacy page 2</h1>");
+  expect(await (await get("/")).text()).toBe("<h1>legacy</h1>");
+  expect(await (await get("/style.css")).text()).toBe("body{}");
+  expect(await (await get("/" + b.path)).text()).toBe("<article>legacy</article>");
+  for (const path of ["/page-1.html", "/page-2.html", "/page-3.html"]) {
+    expect(await statuses(path), path).toEqual([404, 404]);
+  }
 });

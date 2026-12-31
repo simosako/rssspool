@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { Parser } from "htmlparser2";
 import { mergeEpisodes, parseBuildDate, parseFeed, parseFeedDocument } from "../src/feed.js";
-import { appearance, episodePage, indexPage, pages } from "../src/site.js";
+import { appearance, episodePage, listPath, listPathPattern, listPage, paginate, pages, visibleEpisodes } from "../src/site.js";
 
 test("最新の掲載順に続けて過去回を残し、再掲載時は既存の回を更新する", async () => {
   const saved = [{ id: "b" }, { id: "a" }];
@@ -89,11 +89,23 @@ test("表示設定の形式と項目名を検証する", () => {
     { podcastLabel: false },
     { podcastLabel: 123 },
     { podcastLabel: ["Radio"] },
-    { podcastLabel: { text: "Radio" } }]) {
+    { podcastLabel: { text: "Radio" } },
+    { episodesPerPage: 0 },
+    { episodesPerPage: -1 },
+    { episodesPerPage: 1.5 },
+    { episodesPerPage: 2 ** 53 },
+    { episodesPerPage: Number.MAX_SAFE_INTEGER + 2 },
+    { episodesPerPage: "25" },
+    { episodesPerPage: true },
+    { episodesPerPage: null },
+    { episodesPerPage: [] },
+    { episodesPerPage: [25] },
+    { episodesPerPage: { count: 25 } }]) {
     assert.throws(() => appearance(value, "", ""), /rssspool.json/);
   }
   assert.throws(() => appearance({ siteUrl: "http://podcast.example.com" }, "", ""), /siteUrl/);
   assert.throws(() => appearance({ podcastLabel: 123 }, "", ""), /podcastLabel/);
+  assert.throws(() => appearance({ episodesPerPage: "25" }, "", ""), /episodesPerPage/);
   const pathA = "episodes/0123456789abcdef0123456789abcdef.html";
   const pathB = "episodes/fedcba9876543210fedcba9876543210.html";
   assert.deepEqual(appearance({}, "", "").hiddenEpisodes, []);
@@ -114,6 +126,166 @@ test("表示設定の形式と項目名を検証する", () => {
   assert.equal(appearance({ podcastLabel: "  Radio & <音声>  " }, "", "").podcastLabel, "Radio & <音声>");
   assert.equal(appearance({ podcastLabel: "" }, "", "").podcastLabel, "");
   assert.equal(appearance({ podcastLabel: " \t\n " }, "", "").podcastLabel, "");
+  assert.equal("episodesPerPage" in appearance({}, "", ""), false);
+  assert.equal(appearance({ episodesPerPage: 25 }, "", "").episodesPerPage, 25);
+  assert.equal(appearance({ episodesPerPage: 1 }, "", "").episodesPerPage, 1);
+  assert.equal(appearance({ episodesPerPage: Number.MAX_SAFE_INTEGER }, "", "").episodesPerPage, Number.MAX_SAFE_INTEGER);
+});
+
+function syntheticShow(count) {
+  return {
+    title: "合成番組",
+    description: "番組の紹介",
+    author: "演者",
+    cover: "https://img.example.com/show.png",
+    episodes: Array.from({ length: count }, (_, index) => ({
+      id: `ep-${index}`,
+      path: `episodes/${index.toString(16).padStart(32, "0")}.html`,
+      title: `第${index}回`,
+      description: `本文${index}`,
+      date: "Thu, 01 Jan 2026 00:00:00 GMT",
+      audio: `https://audio.example.com/${index}.mp3`,
+    })),
+  };
+}
+
+const listedPaths = (html) => [...html.matchAll(/<li><a href="([^"]+)"/g)].map((match) => match[1]);
+
+test("公開回を指定件数で重複・欠落なく分割し、先頭は index.html・以降は page-N.html にする", () => {
+  const ranges = (lists) => lists.flatMap(({ start, end }) => Array.from({ length: end - start }, (_, index) => start + index));
+  for (const [total, perPage, expected] of [
+    [0, 2, [[]]],
+    [1, 2, [[0]]],
+    [2, 2, [[0, 1]]],
+    [3, 2, [[0, 1], [2]]],
+    [5, 2, [[0, 1], [2, 3], [4]]],
+    [4, 4, [[0, 1, 2, 3]]],
+    [5, undefined, [[0, 1, 2, 3, 4]]],
+    [0, undefined, [[]]],
+    [5, 1, [[0], [1], [2], [3], [4]]],
+    [500, 25, Array.from({ length: 20 }, (_, index) => Array.from({ length: 25 }, (_, i) => index * 25 + i))],
+  ]) {
+    const lists = paginate(total, perPage);
+    assert.deepEqual(lists.map((list) => Array.from({ length: list.end - list.start }, (_, index) => list.start + index)), expected);
+    assert.ok(lists.every(({ pages }) => pages === lists.length), `${total}/${perPage}`);
+    assert.ok(lists.every(({ total: count }) => count === total));
+    assert.deepEqual(ranges(lists), Array.from({ length: total }, (_, index) => index));
+    assert.deepEqual(lists.map(({ page }) => listPath(page)),
+      expected.map((_, index) => (index === 0 ? "index.html" : `page-${index + 1}.html`)));
+  }
+  for (const canonical of ["page-2.html", "page-9.html", "page-10.html", "page-99.html", "page-100.html", "page-1234567890.html"]) {
+    assert.equal(listPathPattern.test(canonical), true, canonical);
+  }
+  for (const invalid of ["page-0.html", "page-1.html", "page-01.html", "page-02.html", "page-2.htm", "page-2.html.html", "page-.html", "page-2.html/", "/page-2.html", "Page-2.html", "page-2.HTML", "page-+2.html", "page-٢.html", "page- 2.html", "page-2 .html", "index.html", "episodes/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.html"]) {
+    assert.equal(listPathPattern.test(invalid), false, invalid);
+  }
+});
+
+test("分割した一覧に移動・現在位置・総ページ数を出し、トップの総件数と再生案内と共有情報を保つ", async () => {
+  const letters = ["A", "B", "C", "D", "E", "F"];
+  const xml = `<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+    <title>分割番組</title><description>番組の紹介</description><itunes:author>演者</itunes:author>
+    <itunes:image href="https://img.example.com/show.png"/>
+    ${letters.map((letter) => `<item><guid>${letter}</guid><title>${letter}</title><description>本文${letter}</description><enclosure url="https://audio.example.com/${letter}.mp3"/></item>`).join("")}
+  </channel></rss>`;
+  const show = await parseFeed(xml);
+  const [a, b, c, d, e, f] = show.episodes;
+  const base = { siteUrl: "https://podcast.example.com", hiddenEpisodes: [a.path] };
+  const theme = appearance({ ...base, episodesPerPage: 2 }, "", "");
+  const output = [...pages(show, theme)];
+  assert.deepEqual(output.map(({ path }) => path), ["index.html", "page-2.html", "page-3.html", b.path, c.path, d.path, e.path, f.path]);
+  const [home, second, third] = output;
+  assert.deepEqual(listedPaths(home.content), [b.path, c.path]);
+  assert.deepEqual(listedPaths(second.content), [d.path, e.path]);
+  assert.deepEqual(listedPaths(third.content), [f.path]);
+  assert.match(home.content, /<h2>エピソード<span>5<\/span><\/h2>/);
+  assert.match(home.content, new RegExp(`class="listen" href="${b.path}"`));
+  assert.doesNotMatch(home.content, new RegExp(a.path));
+
+  assert.match(home.content, /<nav class="pages" aria-label="ページ移動"><span aria-current="page">1 \/ 3<\/span><a href="page-2\.html" rel="next">次へ<\/a><a href="page-3\.html" rel="last">末尾<\/a><\/nav><ol>/);
+  assert.match(second.content, /<nav class="pages" aria-label="ページ移動"><a href="index\.html" rel="prev">前へ<\/a><span aria-current="page">2 \/ 3<\/span><a href="page-3\.html" rel="next">次へ<\/a><\/nav><ol>/);
+  assert.match(third.content, /<nav class="pages" aria-label="ページ移動"><a href="index\.html" rel="first">先頭<\/a><a href="page-2\.html" rel="prev">前へ<\/a><span aria-current="page">3 \/ 3<\/span><\/nav><ol>/);
+  assert.match(third.content, /<nav><a href="index\.html">←　<img src="https:\/\/img\.example\.com\/show\.png"[^>]*>分割番組<\/a><\/nav><h1>エピソード<\/h1>/);
+  assert.match(second.content, /<title>分割番組 \(2\/3\)<\/title>/);
+  assert.match(second.content, /<link rel="stylesheet" href="style\.css"\/>/);
+  assert.doesNotMatch(second.content + third.content, /<header|<small|class="listen"|<h2|演者|<audio/);
+
+  const secondHead = parseHeadMeta(second.content);
+  assert.deepEqual(secondHead.eventAttrs, []);
+  for (const [key, count] of secondHead.counts) assert.equal(count, 1, key);
+  assert.equal(secondHead.meta.get("og:type"), "website");
+  assert.equal(secondHead.meta.get("og:site_name"), "分割番組");
+  assert.equal(secondHead.meta.get("og:title"), "分割番組 (2/3)");
+  assert.equal(secondHead.meta.get("og:description"), "番組の紹介");
+  assert.equal(secondHead.meta.get("og:image"), "https://img.example.com/show.png");
+  assert.equal(secondHead.meta.get("og:url"), "https://podcast.example.com/page-2.html");
+  assert.equal(secondHead.meta.get("twitter:card"), "summary");
+  assert.equal(secondHead.meta.get("twitter:title"), secondHead.meta.get("og:title"));
+  assert.equal(secondHead.meta.get("twitter:description"), secondHead.meta.get("og:description"));
+  assert.equal(secondHead.meta.get("twitter:image"), secondHead.meta.get("og:image"));
+  assert.equal(parseHeadMeta(third.content).meta.get("og:url"), "https://podcast.example.com/page-3.html");
+
+  const [fullHome, fullEpisode] = pages(show, appearance(base, "", ""));
+  const header = (html) => html.slice(0, html.indexOf("<ol>")).replace(/<nav class="pages"[^>]*>.*<\/nav>/, "");
+  assert.equal(header(home.content), fullHome.content.slice(0, fullHome.content.indexOf("<ol>")));
+  const homeHead = parseHeadMeta(home.content);
+  assert.equal(homeHead.meta.get("og:title"), "分割番組");
+  assert.equal(homeHead.meta.get("og:url"), "https://podcast.example.com/");
+  assert.match(home.content, /<small>PODCAST<\/small>/);
+  assert.match(home.content, /<strong>演者<\/strong>/);
+  for (const page of output.slice(3)) {
+    assert.match(page.content, /href="\.\.\/index\.html"/);
+    assert.match(page.content, /href="\.\.\/style\.css"/);
+  }
+  assert.equal(output[3].content, fullEpisode.content);
+});
+
+test("ページ移動は同じ移動先をまとめてリンク数を一定にし、一覧が一つのときは要素を作らない", () => {
+  const render = (count, perPage, page) => {
+    const show = syntheticShow(count);
+    const list = paginate(count, perPage)[page - 1];
+    return listPage({ ...show, episodes: show.episodes.slice(list.start, list.end) }, list).content;
+  };
+  const links = (html) => [...html.matchAll(/<a href="([^"]+)" rel="(\w+)">([^<]+)<\/a>/g)].map((match) => [match[1], match[2], match[3]]);
+  const position = (html) => html.match(/<span aria-current="page">([^<]+)<\/span>/)?.[1];
+
+  const first = render(500, 25, 1);
+  const middle = render(500, 25, 10);
+  const last = render(500, 25, 20);
+  assert.deepEqual(links(first), [["page-2.html", "next", "次へ"], ["page-20.html", "last", "末尾"]]);
+  assert.deepEqual(links(middle), [["index.html", "first", "先頭"], ["page-9.html", "prev", "前へ"], ["page-11.html", "next", "次へ"], ["page-20.html", "last", "末尾"]]);
+  assert.deepEqual(links(last), [["index.html", "first", "先頭"], ["page-19.html", "prev", "前へ"]]);
+  assert.deepEqual([position(first), position(middle), position(last)], ["1 / 20", "10 / 20", "20 / 20"]);
+  assert.deepEqual(links(render(500, 25, 19)), [["index.html", "first", "先頭"], ["page-18.html", "prev", "前へ"], ["page-20.html", "next", "次へ"]]);
+  assert.deepEqual(links(render(500, 25, 2)), [["index.html", "prev", "前へ"], ["page-3.html", "next", "次へ"], ["page-20.html", "last", "末尾"]]);
+  assert.deepEqual(links(render(4, 2, 1)), [["page-2.html", "next", "次へ"]]);
+  assert.deepEqual(links(render(4, 2, 2)), [["index.html", "prev", "前へ"]]);
+  assert.deepEqual(links(render(6, 2, 2)), [["index.html", "prev", "前へ"], ["page-3.html", "next", "次へ"]]);
+  assert.deepEqual(listedPaths(first), syntheticShow(500).episodes.slice(0, 25).map(({ path }) => path));
+  assert.deepEqual(listedPaths(last), syntheticShow(500).episodes.slice(475).map(({ path }) => path));
+  assert.equal(listedPaths(last).length, 25);
+
+  for (const [count, perPage] of [[0, 2], [1, 2], [2, 2], [3, 3], [3, 100], [3, undefined]]) {
+    const output = [...pages(syntheticShow(count), appearance({ episodesPerPage: perPage }, "", ""))];
+    assert.deepEqual(output.map(({ path }) => path), ["index.html", ...syntheticShow(count).episodes.map(({ path }) => path)], `${count}/${perPage}`);
+    assert.doesNotMatch(output[0].content, /class="pages"|page-\d+\.html|aria-current/, `${count}/${perPage}`);
+  }
+  assert.deepEqual([...pages(syntheticShow(0), appearance({}, "", ""))].map(({ path }) => path), ["index.html"]);
+  assert.doesNotMatch([...pages(syntheticShow(0))][0].content, /class="listen"|episodes\//);
+
+  const four = syntheticShow(4);
+  const hidden = appearance({ episodesPerPage: 2, hiddenEpisodes: [four.episodes[1].path] }, "", "");
+  const split = [...pages(four, hidden)];
+  assert.deepEqual(split.map(({ path }) => path), ["index.html", "page-2.html", four.episodes[0].path, four.episodes[2].path, four.episodes[3].path]);
+  assert.deepEqual(split.map(({ content }) => listedPaths(content)).slice(0, 2), [[four.episodes[0].path, four.episodes[2].path], [four.episodes[3].path]]);
+  assert.equal(split[0].content.match(/<h2>エピソード<span>(\d+)<\/span>/)[1], "3");
+  assert.deepEqual(links(split[0].content), [["page-2.html", "next", "次へ"]]);
+  assert.deepEqual(links(split[1].content), [["index.html", "prev", "前へ"]]);
+
+  const allHidden = [...pages(four, appearance({ episodesPerPage: 2, hiddenEpisodes: four.episodes.map(({ path }) => path) }, "", ""))];
+  assert.deepEqual(allHidden.map(({ path }) => path), ["index.html"]);
+  assert.match(allHidden[0].content, /<h1>合成番組<\/h1>/);
+  assert.doesNotMatch(allHidden[0].content, /class="listen"|episodes\/|class="pages"/);
 });
 
 test("画像なしの日本語番組とタイトル変更後の URL", async () => {
@@ -231,9 +403,13 @@ test("CLI は再生成でき、取得・解析失敗時は前回の出力を保�
 test("分割描画とローカル生成のパス、順序、HTML が一致する", async () => {
   const show = await parseFeed(feed.replace(item, item + item.replace("001", "002")));
   const { episodes, ...info } = show;
-  for (const theme of [{}, { title: "別名" }]) {
-    const split = [indexPage(show, theme), ...episodes.map(e => episodePage(info, e, theme))];
-    assert.deepEqual(split.map(p => p.path), ["index.html", ...episodes.map(e => e.path)]);
+  for (const theme of [{}, { title: "別名" }, { episodesPerPage: 1 }, { episodesPerPage: 2 }, { hiddenEpisodes: [episodes[0].path] }]) {
+    const visible = visibleEpisodes(episodes, theme.hiddenEpisodes);
+    const split = [
+      ...paginate(visible.length, theme.episodesPerPage).map((list) => listPage({ ...show, episodes: visible.slice(list.start, list.end) }, list, theme)),
+      ...visible.map(e => episodePage(info, e, theme)),
+    ];
+    assert.deepEqual(split.map(p => p.path), [...paginate(visible.length, theme.episodesPerPage).map(({ page }) => listPath(page)), ...visible.map(e => e.path)]);
     assert.deepEqual(split, [...pages(show, theme)]);
   }
 });
@@ -296,6 +472,66 @@ test("hiddenEpisodes で先頭回と全回を除外し、残存ファイルを�
   assert.match(await readFile(`${output}/${first.path}`, "utf8"), /先頭回/);
 });
 
+test("episodesPerPage でローカル生成を分割して相対リンクで移動でき、縮小・解除で不要な一覧を取り除く", async (t) => {
+  const letters = ["A", "B", "C", "D", "E"];
+  const fiveFeed = `<rss><channel><title>番組</title>${letters.map((letter, index) =>
+    `<item><guid>${letter}</guid><title>${letter}</title><enclosure url="https://example.org/${index}.mp3"/></item>`).join("")}</channel></rss>`;
+  const [a, b, c, d, e] = (await parseFeed(fiveFeed)).episodes;
+  const cwd = await mkdtemp(`${tmpdir()}/rssspool-pages-`);
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const server = createServer((_, response) => response.end(fiveFeed));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const cli = fileURLToPath(new URL("../src/generate.js", import.meta.url));
+  const run = () => promisify(execFile)(process.execPath, [cli, `http://127.0.0.1:${server.address().port}/`], { cwd });
+  const output = `${cwd}/dist`;
+  const settings = `${cwd}/rssspool.json`;
+  const files = async () => (await readdir(output)).sort();
+  const read = (path) => readFile(`${output}/${path}`, "utf8");
+  await writeFile(`${cwd}/custom.css`, "");
+
+  await writeFile(settings, '{"episodesPerPage":2}');
+  await run();
+  assert.deepEqual(await files(), [".rssspool", "episodes", "index.html", "page-2.html", "page-3.html", "style.css"]);
+  const [home, second, third] = await Promise.all(["index.html", "page-2.html", "page-3.html"].map(read));
+  assert.deepEqual([home, second, third].map(listedPaths), [[a.path, b.path], [c.path, d.path], [e.path]]);
+  assert.match(home, /href="page-2\.html" rel="next">次へ<\/a><a href="page-3\.html" rel="last">末尾/);
+  assert.match(second, /<a href="index\.html" rel="prev">前へ<\/a>.*<a href="page-3\.html" rel="next">次へ/s);
+  assert.match(third, /<a href="index\.html" rel="first">先頭<\/a>/);
+  for (const [path, html] of [["index.html", home], ["page-2.html", second], ["page-3.html", third], [c.path, await read(c.path)]]) {
+    for (const [, href] of html.matchAll(/href="([^"]+)"/g)) {
+      if (/^https?:/.test(href)) continue;
+      const target = decodeURIComponent(new URL(href, `file://${output}/${path}`).pathname);
+      assert.ok(target.startsWith(`${output}/`), href);
+      await readFile(target, "utf8");
+    }
+  }
+  assert.match(await read(c.path), /href="\.\.\/index\.html"/);
+
+  await writeFile(settings, '{"episodesPerPage":3}');
+  await run();
+  assert.deepEqual(await files(), [".rssspool", "episodes", "index.html", "page-2.html", "style.css"]);
+  assert.deepEqual(listedPaths(await read("index.html")), [a.path, b.path, c.path]);
+  assert.deepEqual(listedPaths(await read("page-2.html")), [d.path, e.path]);
+
+  await writeFile(settings, '{"episodesPerPage":5}');
+  await run();
+  assert.deepEqual(await files(), [".rssspool", "episodes", "index.html", "style.css"]);
+  const single = await read("index.html");
+  assert.deepEqual(listedPaths(single), [a.path, b.path, c.path, d.path, e.path]);
+  assert.doesNotMatch(single, /class="pages"/);
+
+  await writeFile(settings, "{}");
+  await run();
+  assert.equal(await read("index.html"), single);
+  for (const invalid of [0, -2, 2.5, "2", true, null, [], {}]) {
+    await writeFile(settings, JSON.stringify({ episodesPerPage: invalid }));
+    await assert.rejects(run(), /episodesPerPage/);
+    assert.equal(await read("index.html"), single);
+    assert.deepEqual(await files(), [".rssspool", "episodes", "index.html", "style.css"]);
+  }
+});
+
 test("CDATA と XML エスケープのリンク範囲は改行と空白を整えた本文に対応する", async () => {
   const html = ' <p>🎧&nbsp;紹介</p><br><br><a title=">" href="https://example.org/?x=1&amp;y=2"><b>参考</b>資料</a><br>終 ';
   const escaped = html.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
@@ -308,7 +544,7 @@ test("CDATA と XML エスケープのリンク範囲は改行と空白を整え
     assert.equal(episode.description, "🎧 紹介\n\n参考資料\n終");
     assert.deepEqual(episode.links, [{ start: 7, end: 11, href: "https://example.org/?x=1&y=2" }]);
     assert.equal(show.description, "紹介\n本文");
-    assert.doesNotMatch(indexPage(show).content, /example.org/);
+    assert.doesNotMatch([...pages(show)][0].content, /example.org/);
   }
 });
 
