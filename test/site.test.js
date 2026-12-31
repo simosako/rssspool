@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { mergeEpisodes, parseFeed } from "../src/feed.js";
+import { mergeEpisodes, parseBuildDate, parseFeed, parseFeedDocument } from "../src/feed.js";
 import { appearance, episodePage, indexPage, pages } from "../src/site.js";
 
 test("最新の掲載順に続けて過去回を残し、再掲載時は既存の回を更新する", async () => {
@@ -272,4 +272,66 @@ test("既存リンクは属性を引き継がず、表示 URL と無効なリン
   assert.equal(html.match(/https:\/\/invalid.org/g).length, invalid.length);
   assert.doesNotMatch(html, /onclick|target=|data-href|javascript:|data:text/);
   assert.match(html, /表示 https:\/\/user@example.org http:\/\/\[bad/);
+});
+
+test("channel/lastBuildDate を描画入力と分けて UTC ミリ秒に正規化する", async () => {
+  const now = Date.UTC(2026, 11, 31, 12, 0, 0);
+  const expected = Date.UTC(2026, 11, 31, 12, 0, 0);
+
+  for (const value of [
+    "Thu, 31 Dec 2026 12:00:00 GMT",
+    "Thu, 31 Dec 2026 12:00:00 UTC",
+    "Thu, 31 Dec 2026 12:00:00 +0000",
+    "Thu, 31 Dec 2026 21:00:00 +0900",
+    "Thu, 31 Dec 2026 07:00:00 -0500",
+    "Thu, 31 Dec 2026 07:00:00 EST",
+    "31 Dec 26 12:00 GMT",
+    "2026-12-31T12:00:00Z",
+    "2026-12-31T21:00:00+09:00",
+  ]) {
+    assert.equal(parseBuildDate(value, now), expected, value);
+  }
+
+  assert.equal(parseBuildDate("Thu, 31 Dec 2026 12:15:00 GMT", now), now + 15 * 60 * 1000);
+  assert.equal(parseBuildDate("Thu, 31 Dec 2026 12:15:01 GMT", now), null);
+  assert.equal(parseBuildDate("2026-12-31T12:15:00.000Z", now), now + 15 * 60 * 1000);
+  assert.equal(parseBuildDate("2026-12-31T12:15:00.001Z", now), null);
+
+  for (const invalid of [
+    undefined,
+    null,
+    "",
+    "   ",
+    "invalid date",
+    "2026-12-31",
+    "2026-12-31T12:00:00",
+    "Thu, 31 Dec 2026 12:00:00",
+    "Thu, 31 Dec 2026 12:00:00 JST",
+    "Thu, 31 Dec 2026 12:00:00 +2400",
+    "Thu, 31 Dec 2026 12:00:00 +0960",
+    "Thu, 31 Dec 2026 24:00:00 GMT",
+    "Sat, 29 Feb 2026 12:00:00 GMT",
+    "2026-02-29T12:00:00Z",
+    "2026-13-01T12:00:00Z",
+  ]) {
+    assert.equal(parseBuildDate(invalid, now), null, String(invalid));
+  }
+
+  const withBuildDate = `<rss version="2.0"><channel><title>番組</title>
+    <lastBuildDate>Thu, 31 Dec 2026 21:00:00 +0900</lastBuildDate>
+    <item><guid>001</guid><title>回</title><pubDate>Thu, 31 Dec 2026 23:00:00 +0900</pubDate>
+    <enclosure url="https://example.org/1.mp3"/></item></channel></rss>`;
+  const withoutBuildDate = `<rss version="2.0"><channel><title>番組</title>
+    <pubDate>Thu, 31 Dec 2026 21:00:00 +0900</pubDate>
+    <item><guid>001</guid><title>回</title><pubDate>Thu, 31 Dec 2026 23:00:00 +0900</pubDate>
+    <lastBuildDate>Thu, 31 Dec 2026 21:00:00 +0900</lastBuildDate>
+    <enclosure url="https://example.org/1.mp3"/></item></channel></rss>`;
+
+  const doc1 = await parseFeedDocument(withBuildDate, now);
+  const doc2 = await parseFeedDocument(withoutBuildDate, now);
+  assert.equal(doc1.lastBuildDate, expected);
+  assert.equal(doc2.lastBuildDate, null);
+  assert.equal("lastBuildDate" in doc1.show, false);
+  assert.deepEqual(doc1.show, doc2.show);
+  assert.equal(doc1.show.episodes[0].date, "Thu, 31 Dec 2026 23:00:00 +0900");
 });

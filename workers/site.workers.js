@@ -1173,3 +1173,476 @@ it("旧解析形式で中断した公開は保存済みの本文だけで再開�
   const [episode] = (await parseFeed(xml)).episodes;
   expect(await (await get("/" + episode.path)).text()).toContain('<a href="https://example.org/new">参考資料</a>');
 });
+
+function buildDatedFeed({
+  title = "番組",
+  description = "",
+  lastBuildDate = null,
+  items = [{ id: "one", title: "初回", description: "", audio: "https://audio.example.com/one.mp3", pubDate: "" }],
+} = {}) {
+  const buildTag = lastBuildDate !== null ? `<lastBuildDate>${lastBuildDate}</lastBuildDate>` : "";
+  const descTag = description ? `<description>${description}</description>` : "";
+  const entries = items.map((entry) => {
+    const itemDesc = entry.description ? `<description><![CDATA[${entry.description}]]></description>` : "";
+    const itemDate = entry.pubDate ? `<pubDate>${entry.pubDate}</pubDate>` : "";
+    const enclosure = entry.audio ? `<enclosure url="${entry.audio}"/>` : "";
+    return `<item><guid>${entry.id}</guid><title>${entry.title}</title>${itemDesc}${itemDate}${enclosure}</item>`;
+  }).join("");
+  return `<rss version="2.0"><channel><title>${title}</title>${descTag}${buildTag}${entries}</channel></rss>`;
+}
+
+it("URL ごとの比較基準を保持し、旧データ・304・移転・日時だけの更新・無効日時を正しく扱う", async () => {
+  const stub = bindings.PUBLISHER.getByName("show");
+  const t0 = "Thu, 01 Jan 2026 00:00:00 GMT";
+  const t1 = "Thu, 01 Jan 2026 01:00:00 GMT";
+  const t2 = "Thu, 01 Jan 2026 02:00:00 GMT";
+  const t3 = "Thu, 01 Jan 2026 03:00:00 GMT";
+  const futureDate = new Date(Date.now() + 16 * 60 * 1000).toUTCString();
+
+  let responder = () => new Response(buildDatedFeed(), { headers: { ETag: '"v0"' } });
+  const request = vi.spyOn(globalThis, "fetch").mockImplementation(async () => responder());
+  const put = vi.spyOn(Object.getPrototypeOf(env.SITE), "put");
+
+  expect(await stub.publish(false)).toBe(200);
+  await query(
+    stub,
+    "UPDATE feed SET validators = ?",
+    JSON.stringify({ url: env.RSS_URL, etag: '"v0"', modified: null, parserVersion: 2 })
+  );
+
+  responder = () => new Response(null, { status: 304 });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(204);
+  expect(put).not.toHaveBeenCalled();
+  expect(JSON.parse((await query(stub, "SELECT validators FROM feed WHERE id = 1"))[0].validators)).toEqual({
+    url: env.RSS_URL,
+    etag: '"v0"',
+    modified: null,
+    parserVersion: 2,
+  });
+
+  responder = () => new Response(buildDatedFeed({ lastBuildDate: t1 }), { headers: { ETag: '"v1"' } });
+  expect(await stub.publish(false)).toBe(204);
+  expect(put).not.toHaveBeenCalled();
+  expect(JSON.parse((await query(stub, "SELECT validators FROM feed WHERE id = 1"))[0].validators).lastBuildDate).toBe(Date.parse(t1));
+
+  responder = () => new Response(buildDatedFeed({ lastBuildDate: t3 }), { headers: { ETag: '"v3"' } });
+  expect(await stub.publish(false)).toBe(204);
+  expect(put).not.toHaveBeenCalled();
+  expect(JSON.parse((await query(stub, "SELECT validators FROM feed WHERE id = 1"))[0].validators).lastBuildDate).toBe(Date.parse(t3));
+
+  responder = () => new Response(
+    buildDatedFeed({
+      lastBuildDate: t2,
+      items: [{ id: "one", title: "中間の旧版", audio: "https://audio.example.com/one.mp3" }],
+    }),
+    { headers: { ETag: '"v2"' } }
+  );
+  expect(await stub.publish(false)).toBe(204);
+  expect(put).not.toHaveBeenCalled();
+  expect(await (await get("/")).text()).toContain("初回");
+  expect(await (await get("/")).text()).not.toContain("中間の旧版");
+  expect(JSON.parse((await query(stub, "SELECT validators FROM feed WHERE id = 1"))[0].validators)).toMatchObject({
+    etag: '"v3"',
+    lastBuildDate: Date.parse(t3),
+  });
+
+  for (const [tag, label, invalidDate] of [
+    ["missing", "欠落更新", null],
+    ["invalid", "不正日時更新", "not-a-date"],
+    ["future", "未来日時更新", futureDate],
+  ]) {
+    responder = () => new Response(
+      buildDatedFeed({
+        lastBuildDate: invalidDate,
+        items: [{ id: "one", title: label, audio: "https://audio.example.com/one.mp3" }],
+      }),
+      { headers: { ETag: `"${tag}"` } }
+    );
+    expect(await stub.publish(false)).toBe(200);
+    expect(await (await get("/")).text()).toContain(label);
+    expect(JSON.parse((await query(stub, "SELECT validators FROM feed WHERE id = 1"))[0].validators).lastBuildDate).toBe(Date.parse(t3));
+  }
+
+  responder = () => new Response(
+    buildDatedFeed({
+      lastBuildDate: t2,
+      items: [{ id: "one", title: "無効日時後の旧版", audio: "https://audio.example.com/one.mp3" }],
+    }),
+    { headers: { ETag: '"stale-after-invalid"' } }
+  );
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(204);
+  expect(put).not.toHaveBeenCalled();
+  expect(await (await get("/")).text()).toContain("未来日時更新");
+
+  const movedUrl1 = "https://example.org/moved-1.xml";
+  await runInDurableObject(stub, (publisher) => { publisher.url = movedUrl1; });
+  responder = () => new Response(null, { status: 500 });
+  expect(await stub.publish(false)).toBe(502);
+  expect(JSON.parse((await query(stub, "SELECT validators FROM feed WHERE id = 1"))[0].validators)).toMatchObject({
+    url: env.RSS_URL,
+    lastBuildDate: Date.parse(t3),
+  });
+
+  responder = () => new Response(
+    buildDatedFeed({
+      lastBuildDate: t0,
+      items: [{ id: "one", title: "移転先1", audio: "https://audio.example.com/one.mp3" }],
+    }),
+    { headers: { ETag: '"m1"' } }
+  );
+  expect(await stub.publish(false)).toBe(200);
+  expect(request.mock.calls.at(-1)[0]).toBe(movedUrl1);
+  expect(request.mock.calls.at(-1)[1].headers.has("If-None-Match")).toBe(false);
+  expect(await (await get("/")).text()).toContain("移転先1");
+  expect(JSON.parse((await query(stub, "SELECT validators FROM feed WHERE id = 1"))[0].validators)).toMatchObject({
+    url: movedUrl1,
+    etag: '"m1"',
+    lastBuildDate: Date.parse(t0),
+  });
+
+  const movedUrl2 = "https://example.org/moved-2.xml";
+  await runInDurableObject(stub, (publisher) => { publisher.url = movedUrl2; });
+  responder = () => new Response(
+    buildDatedFeed({
+      lastBuildDate: null,
+      items: [{ id: "one", title: "移転先2", audio: "https://audio.example.com/one.mp3" }],
+    }),
+    { headers: { ETag: '"m2"' } }
+  );
+  expect(await stub.publish(false)).toBe(200);
+  const moved2Validators = JSON.parse((await query(stub, "SELECT validators FROM feed WHERE id = 1"))[0].validators);
+  expect(moved2Validators.url).toBe(movedUrl2);
+  expect("lastBuildDate" in moved2Validators).toBe(false);
+});
+
+it("合成 RSS で 36→37→36→37 件を再現し、古い 36 件を手動・定期とも除外して先頭リンクと取得条件を維持する", async () => {
+  const stub = bindings.PUBLISHER.getByName("show");
+  const t36 = "Thu, 01 Jan 2026 07:15:00 GMT";
+  const t37 = "Thu, 01 Jan 2026 07:30:00 GMT";
+  const newerHttpModified = "Fri, 02 Jan 2026 00:00:00 GMT";
+  const numberedFeed = (count, lastBuildDate) => buildDatedFeed({
+    title: "OTF Synthetic",
+    lastBuildDate,
+    items: Array.from({ length: count }, (_, index) => {
+      const number = count - index;
+      return {
+        id: `ep-${number}`,
+        title: `第${number}回`,
+        description: `概要${number}`,
+        audio: `https://audio.example.com/${number}.mp3`,
+      };
+    }),
+  });
+
+  let responder = () => new Response(numberedFeed(36, t36), { headers: { ETag: 'W/"36"' } });
+  const request = vi.spyOn(globalThis, "fetch").mockImplementation(async () => responder());
+  const put = vi.spyOn(Object.getPrototypeOf(env.SITE), "put");
+
+  await tick();
+  while (await runDurableObjectAlarm(stub)) {}
+  const home36 = await (await get("/")).text();
+  const list36 = [...home36.matchAll(/href="(episodes\/[^"]+)"/g)];
+  expect(list36).toHaveLength(37);
+  expect(list36[0][1]).toBe(list36[1][1]);
+
+  responder = () => new Response(numberedFeed(37, t37), { headers: { ETag: 'W/"37"' } });
+  await tick();
+  while (await runDurableObjectAlarm(stub)) {}
+  const home37 = await (await get("/")).text();
+  const list37 = [...home37.matchAll(/href="(episodes\/[^"]+)"/g)].map((match) => match[1]);
+  expect(list37).toHaveLength(38);
+  const ep37Path = list37[1];
+  expect(list37[0]).toBe(ep37Path);
+  expect(ep37Path).not.toBe(list36[1][1]);
+  expect(await (await get("/" + ep37Path)).text()).toContain("第37回");
+  const current37 = await (await env.SITE.get("current")).text();
+
+  responder = () => new Response(
+    numberedFeed(36, t36),
+    { headers: { ETag: 'W/"36"', "Last-Modified": newerHttpModified } }
+  );
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(204);
+  expect(put).not.toHaveBeenCalled();
+  expect(await (await env.SITE.get("current")).text()).toBe(current37);
+  expect(await (await get("/")).text()).toBe(home37);
+
+  expect((await publish()).status).toBe(200);
+  expect(put).not.toHaveBeenCalled();
+  expect(await (await env.SITE.get("current")).text()).toBe(current37);
+  expect(await (await get("/")).text()).toBe(home37);
+
+  responder = () => new Response(numberedFeed(37, t37), { headers: { ETag: 'W/"37"' } });
+  expect(await stub.publish(false)).toBe(204);
+  expect(request.mock.calls.at(-1)[1].headers.get("If-None-Match")).toBe('W/"37"');
+  expect(put).not.toHaveBeenCalled();
+  expect(await (await env.SITE.get("current")).text()).toBe(current37);
+  expect(await (await get("/" + ep37Path)).text()).toContain("第37回");
+});
+
+it("A→C→B→A→C→D の順で取得しても B・A を無視して C を維持し、C の再取得で書き直さず D を取り込む", async () => {
+  const stub = bindings.PUBLISHER.getByName("show");
+  const tA = "Thu, 01 Jan 2026 01:00:00 GMT";
+  const tB = "Thu, 01 Jan 2026 02:00:00 GMT";
+  const tC = "Thu, 01 Jan 2026 03:00:00 GMT";
+  const tD = "Thu, 01 Jan 2026 04:00:00 GMT";
+  const newerOtherDate = "Fri, 02 Jan 2026 00:00:00 GMT";
+
+  const feedA = buildDatedFeed({
+    title: "番組A",
+    description: "紹介A",
+    lastBuildDate: tA,
+    items: [{ id: "ep1", title: "回1A", description: "本文1A", audio: "https://audio.example.com/1a.mp3" }],
+  });
+  const feedB = buildDatedFeed({
+    title: "番組B",
+    description: "紹介B",
+    lastBuildDate: tB,
+    items: [
+      { id: "ep2", title: "回2B", description: "本文2B", audio: "https://audio.example.com/2b.mp3", pubDate: newerOtherDate },
+      { id: "ep1", title: "回1B", description: "本文1B", audio: "https://audio.example.com/1b.mp3", pubDate: newerOtherDate },
+    ],
+  });
+  const feedC = buildDatedFeed({
+    title: "番組C",
+    description: "紹介C",
+    lastBuildDate: tC,
+    items: [
+      { id: "ep3", title: "回3C", description: "本文3C", audio: "https://audio.example.com/3c.mp3" },
+      { id: "ep2", title: "回2C", description: "本文2C", audio: "https://audio.example.com/2c.mp3" },
+      { id: "ep1", title: "回1C", description: "本文1C", audio: "https://audio.example.com/1c.mp3" },
+    ],
+  });
+  const feedD = buildDatedFeed({
+    title: "番組D",
+    description: "紹介D",
+    lastBuildDate: tD,
+    items: [
+      { id: "ep4", title: "回4D", description: "本文4D", audio: "https://audio.example.com/4d.mp3" },
+      { id: "ep3", title: "回3C", description: "本文3C", audio: "https://audio.example.com/3c.mp3" },
+      { id: "ep2", title: "回2C", description: "本文2C", audio: "https://audio.example.com/2c.mp3" },
+      { id: "ep1", title: "回1C", description: "本文1C", audio: "https://audio.example.com/1c.mp3" },
+    ],
+  });
+
+  const parsedC = await parseFeed(feedC);
+  const parsedD = await parseFeed(feedD);
+  const [ep3Path, ep2Path, ep1Path] = parsedC.episodes.map((episode) => episode.path);
+  const ep4Path = parsedD.episodes[0].path;
+
+  let responder = () => new Response(feedA, { headers: { ETag: '"a"', "Last-Modified": tA } });
+  const request = vi.spyOn(globalThis, "fetch").mockImplementation(async () => responder());
+  const put = vi.spyOn(Object.getPrototypeOf(env.SITE), "put");
+
+  expect(await stub.publish(false)).toBe(200);
+
+  responder = () => new Response(feedC, { headers: { ETag: '"c"', "Last-Modified": tC } });
+  expect(await stub.publish(false)).toBe(200);
+  const versionC = await (await env.SITE.get("current")).text();
+  const homeC = await (await get("/")).text();
+  expect(homeC).toContain("<h1>番組C</h1>");
+  expect(homeC).toContain("紹介C");
+  expect(homeC).toMatch(new RegExp(`class="listen" href="${ep3Path}"`));
+  expect([...homeC.matchAll(/href="(episodes\/[^"]+)"/g)].slice(1).map((m) => m[1])).toEqual([ep3Path, ep2Path, ep1Path]);
+
+  put.mockClear();
+  responder = () => new Response(feedB, { headers: { ETag: '"b"', "Last-Modified": newerOtherDate } });
+  expect(await stub.publish(false)).toBe(204);
+  expect((await publish()).status).toBe(200);
+  expect(put).not.toHaveBeenCalled();
+
+  responder = () => new Response(feedA, { headers: { ETag: '"a"', "Last-Modified": tA } });
+  expect(await stub.publish(false)).toBe(204);
+  expect(put).not.toHaveBeenCalled();
+
+  expect(await (await env.SITE.get("current")).text()).toBe(versionC);
+  expect(await (await get("/")).text()).toBe(homeC);
+  expect(await (await get("/" + ep3Path)).text()).toContain("本文3C");
+  expect(await (await get("/" + ep2Path)).text()).toContain("本文2C");
+  expect(await (await get("/" + ep1Path)).text()).toContain("本文1C");
+
+  responder = () => new Response(feedC, { headers: { ETag: '"c"', "Last-Modified": tC } });
+  expect(await stub.publish(false)).toBe(204);
+  expect(request.mock.calls.at(-1)[1].headers.get("If-None-Match")).toBe('"c"');
+  expect(put).not.toHaveBeenCalled();
+  expect(await (await env.SITE.get("current")).text()).toBe(versionC);
+
+  responder = () => new Response(feedD, { headers: { ETag: '"d"', "Last-Modified": tD } });
+  expect(await stub.publish(false)).toBe(200);
+  expect(await (await env.SITE.get("current")).text()).not.toBe(versionC);
+  const homeD = await (await get("/")).text();
+  expect(homeD).toContain("<h1>番組D</h1>");
+  expect(homeD).toContain("紹介D");
+  expect(homeD).toMatch(new RegExp(`class="listen" href="${ep4Path}"`));
+  expect([...homeD.matchAll(/href="(episodes\/[^"]+)"/g)].slice(1).map((m) => m[1])).toEqual([ep4Path, ep3Path, ep2Path, ep1Path]);
+  expect(await (await get("/" + ep4Path)).text()).toContain("本文4D");
+  expect(JSON.parse((await query(stub, "SELECT validators FROM feed WHERE id = 1"))[0].validators)).toMatchObject({
+    etag: '"d"',
+    lastBuildDate: Date.parse(tD),
+  });
+});
+
+it("ETag なしでも古い応答を除外し、時差表記違いの同時刻では修正と並び替えを反映する", async () => {
+  const stub = bindings.PUBLISHER.getByName("show");
+  const tB = "Thu, 01 Jan 2026 02:00:00 GMT";
+  const tCUtc = "Thu, 01 Jan 2026 03:00:00 GMT";
+  const tCJst = "Thu, 01 Jan 2026 12:00:00 +0900";
+  const tD = "Thu, 01 Jan 2026 04:00:00 GMT";
+
+  const feedC = buildDatedFeed({
+    title: "番組C",
+    lastBuildDate: tCUtc,
+    items: [
+      { id: "ep2", title: "第2回", description: "本文2", audio: "https://audio.example.com/2.mp3" },
+      { id: "ep1", title: "第1回", description: '<a href="https://example.org/old">参考</a>', audio: "https://audio.example.com/1.mp3" },
+    ],
+  });
+  const feedB = buildDatedFeed({
+    title: "番組B",
+    lastBuildDate: tB,
+    items: [{ id: "ep1", title: "旧第1回", description: "旧本文", audio: "https://audio.example.com/1.mp3" }],
+  });
+  const feedCSameInstant = buildDatedFeed({
+    title: "番組C",
+    lastBuildDate: tCJst,
+    items: [
+      { id: "ep1", title: "第1回", description: '<a href="https://example.org/new">参考</a>', audio: "https://audio.example.com/1.mp3" },
+      { id: "ep2", title: "第2回", description: "本文2", audio: "https://audio.example.com/2.mp3" },
+    ],
+  });
+  const feedD = buildDatedFeed({
+    title: "番組D",
+    lastBuildDate: tD,
+    items: [
+      { id: "ep3", title: "第3回", description: "本文3", audio: "https://audio.example.com/3.mp3" },
+      { id: "ep1", title: "第1回", description: '<a href="https://example.org/new">参考</a>', audio: "https://audio.example.com/1.mp3" },
+      { id: "ep2", title: "第2回", description: "本文2", audio: "https://audio.example.com/2.mp3" },
+    ],
+  });
+
+  const [ep2Path, ep1Path] = (await parseFeed(feedC)).episodes.map((episode) => episode.path);
+  let responder = () => new Response(feedC);
+  const request = vi.spyOn(globalThis, "fetch").mockImplementation(async () => responder());
+  const put = vi.spyOn(Object.getPrototypeOf(env.SITE), "put");
+
+  expect(await stub.publish(false)).toBe(200);
+  const versionC = await (await env.SITE.get("current")).text();
+
+  put.mockClear();
+  responder = () => new Response(feedB);
+  expect(await stub.publish(false)).toBe(204);
+  expect((await publish()).status).toBe(200);
+  expect(put).not.toHaveBeenCalled();
+  expect(await (await env.SITE.get("current")).text()).toBe(versionC);
+  expect(request.mock.calls.at(-1)[1].headers.has("If-None-Match")).toBe(false);
+  expect(request.mock.calls.at(-1)[1].headers.has("If-Modified-Since")).toBe(false);
+
+  responder = () => new Response(feedC);
+  expect(await stub.publish(false)).toBe(204);
+  expect(put).not.toHaveBeenCalled();
+
+  responder = () => new Response(feedCSameInstant);
+  expect(await stub.publish(false)).toBe(200);
+  const homeReordered = await (await get("/")).text();
+  expect(homeReordered).toMatch(new RegExp(`class="listen" href="${ep1Path}"`));
+  expect([...homeReordered.matchAll(/href="(episodes\/[^"]+)"/g)].slice(1).map((m) => m[1])).toEqual([ep1Path, ep2Path]);
+  expect(await (await get("/" + ep1Path)).text()).toContain('<a href="https://example.org/new">参考</a>');
+
+  responder = () => new Response(feedD);
+  expect(await stub.publish(false)).toBe(200);
+  expect(await (await get("/")).text()).toContain("第3回");
+});
+
+it("古い応答を受けても保存済みの内容で外観変更・非公開・公開失敗後の再試行を進める", async () => {
+  const stub = bindings.PUBLISHER.getByName("show");
+  const tA = "Thu, 01 Jan 2026 01:00:00 GMT";
+  const tB = "Thu, 01 Jan 2026 02:00:00 GMT";
+  const tC = "Thu, 01 Jan 2026 03:00:00 GMT";
+  const tD = "Thu, 01 Jan 2026 04:00:00 GMT";
+
+  const feedA = buildDatedFeed({
+    title: "番組A",
+    lastBuildDate: tA,
+    items: [{ id: "ep1", title: "第1回A", description: "本文1A", audio: "https://audio.example.com/1a.mp3" }],
+  });
+  const feedB = buildDatedFeed({
+    title: "番組B",
+    lastBuildDate: tB,
+    items: [{ id: "ep1", title: "第1回B", description: "本文1B", audio: "https://audio.example.com/1b.mp3" }],
+  });
+  const feedC = buildDatedFeed({
+    title: "番組C",
+    lastBuildDate: tC,
+    items: [
+      { id: "ep2", title: "第2回C", description: "本文2C", audio: "https://audio.example.com/2c.mp3" },
+      { id: "ep1", title: "第1回C", description: "本文1C", audio: "https://audio.example.com/1c.mp3" },
+    ],
+  });
+  const feedD = buildDatedFeed({
+    title: "番組D",
+    lastBuildDate: tD,
+    items: [
+      { id: "ep3", title: "第3回D", description: "本文3D", audio: "https://audio.example.com/3d.mp3" },
+      { id: "ep2", title: "第2回C", description: "本文2C", audio: "https://audio.example.com/2c.mp3" },
+      { id: "ep1", title: "第1回C", description: "本文1C", audio: "https://audio.example.com/1c.mp3" },
+    ],
+  });
+
+  const [ep2Path, ep1Path] = (await parseFeed(feedC)).episodes.map((episode) => episode.path);
+  let responder = () => new Response(feedA, { headers: { ETag: '"a"' } });
+  const request = vi.spyOn(globalThis, "fetch").mockImplementation(async () => responder());
+
+  expect(await stub.publish(false)).toBe(200);
+  expect(await (await get("/")).text()).toContain("<h1>番組A</h1>");
+
+  responder = () => new Response(feedC, { headers: { ETag: '"c"' } });
+  vi.spyOn(Object.getPrototypeOf(env.SITE), "put").mockRejectedValueOnce(new Error("put failed"));
+  expect(await stub.publish(false)).toBe(502);
+  expect(await (await get("/")).text()).toContain("<h1>番組A</h1>");
+  expect(await query(stub, "SELECT pending FROM feed WHERE id = 1")).toEqual([{ pending: 1 }]);
+
+  await query(stub, "DELETE FROM publication");
+  responder = () => new Response(feedB, { headers: { ETag: '"b"' } });
+  vi.spyOn(Object.getPrototypeOf(env.SITE), "put").mockRejectedValueOnce(new Error("retry failed"));
+  expect(await stub.publish(false)).toBe(502);
+  expect(await (await get("/")).text()).toContain("<h1>番組A</h1>");
+
+  await query(stub, "DELETE FROM publication");
+  expect(await stub.publish(false)).toBe(200);
+  expect(await (await get("/")).text()).toContain("<h1>番組C</h1>");
+  expect(await (await get("/" + ep2Path)).text()).toContain("本文2C");
+  expect(await (await get("/" + ep1Path)).text()).toContain("本文1C");
+  expect(JSON.parse((await query(stub, "SELECT validators FROM feed WHERE id = 1"))[0].validators)).toMatchObject({
+    etag: '"c"',
+    lastBuildDate: Date.parse(tC),
+  });
+
+  await configure(stub, { title: "別名C", accentColor: "#245abc", hiddenEpisodes: [ep2Path] }, "small { color: green; }");
+  expect(await stub.publish(false)).toBe(200);
+  const styledHome = await (await get("/")).text();
+  expect(styledHome).toContain("<h1>別名C</h1>");
+  expect(styledHome).not.toContain("番組B");
+  expect(styledHome).not.toContain(ep2Path);
+  expect(styledHome).toMatch(new RegExp(`class="listen" href="${ep1Path}"`));
+  expect((await get("/" + ep2Path)).status).toBe(404);
+  expect((await head("/" + ep2Path)).status).toBe(404);
+  expect(await (await get("/" + ep1Path)).text()).toContain("本文1C");
+  expect(await (await get("/" + ep1Path)).text()).toContain("別名C");
+  expect(await (await get("/style.css")).text()).toMatch(/#245abc.*small \{ color: green; \}/s);
+  expect(request.mock.calls.at(-1)[1].headers.get("If-None-Match")).toBe('"c"');
+
+  await configure(stub, { title: "別名C", accentColor: "#245abc", hiddenEpisodes: [] }, "small { color: green; }");
+  expect(await stub.publish(false)).toBe(200);
+  expect((await get("/" + ep2Path)).status).toBe(200);
+  expect(await (await get("/")).text()).toMatch(new RegExp(`class="listen" href="${ep2Path}"`));
+
+  responder = () => new Response(feedD, { headers: { ETag: '"d"' } });
+  vi.spyOn(Object.getPrototypeOf(env.SITE), "put").mockRejectedValueOnce(new Error("d failed"));
+  expect(await stub.publish(false)).toBe(502);
+  expect(await (await get("/")).text()).not.toContain("第3回D");
+  responder = () => new Response(feedB, { headers: { ETag: '"b"' } });
+  expect(await stub.publish(false)).toBe(200);
+  expect(await (await get("/")).text()).toContain("第3回D");
+});
