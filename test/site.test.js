@@ -231,3 +231,45 @@ test("hiddenEpisodes で先頭回と全回を除外し、残存ファイルを�
   assert.match(restoredHtml, new RegExp(`class="listen" href="${first.path}"`));
   assert.match(await readFile(`${output}/${first.path}`, "utf8"), /先頭回/);
 });
+
+test("CDATA と XML エスケープのリンク範囲は改行と空白を整えた本文に対応する", async () => {
+  const html = ' <p>🎧&nbsp;紹介</p><br><br><a title=">" href="https://example.org/?x=1&amp;y=2"><b>参考</b>資料</a><br>終 ';
+  const escaped = html.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  for (const value of [`<![CDATA[${html}]]>`, escaped]) {
+    const show = await parseFeed(`<rss><channel><title>番組</title>
+      <description><![CDATA[<a href="https://example.org">紹介</a><br>本文]]></description>
+      <item><title>回</title><guid>1</guid><itunes:summary>${value}</itunes:summary>
+      <content:encoded>予備</content:encoded></item></channel></rss>`);
+    const [episode] = show.episodes;
+    assert.equal(episode.description, "🎧 紹介\n\n参考資料\n終");
+    assert.deepEqual(episode.links, [{ start: 7, end: 11, href: "https://example.org/?x=1&y=2" }]);
+    assert.equal(show.description, "紹介\n本文");
+    assert.doesNotMatch(indexPage(show).content, /example.org/);
+  }
+});
+
+async function renderDescription(html) {
+  const show = await parseFeed(feed.replace(/<!\[CDATA\[.*?\]\]>/, `<![CDATA[${html}]]>`));
+  return episodePage(show, show.episodes[0]).content;
+}
+
+test("本文の URL は対応する括弧とクエリを保ち、外の句読点を除く", async () => {
+  const html = await renderDescription("資料（https://example.org/a(b)?x=1&y=2#top）。<br>(http://example.org/b).、https://example.org/c！");
+  const first = "https://example.org/a(b)?x=1&amp;y=2#top";
+  assert.ok(html.includes(`資料（<a href="${first}">${first}</a>）。\n` +
+    '(<a href="http://example.org/b">http://example.org/b</a>).、<a href="https://example.org/c">https://example.org/c</a>！'));
+});
+
+test("既存リンクは属性を引き継がず、表示 URL と無効なリンクを再リンクしない", async () => {
+  const invalid = ["javascript:alert(1)", "data:text/html,abc", "/path", "//example.org",
+    "https://user:pass@example.org", "https:example.org", "https:///a", "http://[bad", "https://bad host"];
+  const html = await renderDescription(
+    '<a onclick="alert(1)" href="https://example.org/?x=1&amp;y=2" target="_blank">https://label.org</a>' +
+    invalid.map(url => `<a href='${url}'>https://invalid.org</a>`).join(" ") +
+    ' <a data-href="https://other.org">表示</a> https://user@example.org http://[bad');
+  assert.deepEqual(html.match(/<a href="https?:.*?<\/a>/g),
+    ['<a href="https://example.org/?x=1&amp;y=2">https://label.org</a>']);
+  assert.equal(html.match(/https:\/\/invalid.org/g).length, invalid.length);
+  assert.doesNotMatch(html, /onclick|target=|data-href|javascript:|data:text/);
+  assert.match(html, /表示 https:\/\/user@example.org http:\/\/\[bad/);
+});
