@@ -2034,3 +2034,102 @@ it("旧解析形式と旧描画形式で中断した公開は保存済みだけ�
   expect(request.mock.calls[1][1].headers.has("If-None-Match")).toBe(false);
   expect(await (await get("/" + ep1.path)).text()).toContain(`property="og:image" content="${epImg}"`);
 });
+
+it("RSS が 304 の定期更新で podcastLabel の変更・非表示・設定解除時にトップだけを再生成し、同じ表示は再利用し、不正値は公開版を維持する", async () => {
+  const stub = bindings.PUBLISHER.getByName("show");
+  const xml = `<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+    <title>ラベル番組</title><description>番組の紹介</description>
+    <itunes:image href="https://img.example.com/show.png"/>
+    <item><guid>ep-1</guid><title>第1回</title><description>本文1</description><enclosure url="https://audio.example.com/1.mp3"/></item>
+    <item><guid>ep-2</guid><title>第2回</title><description>本文2</description><enclosure url="https://audio.example.com/2.mp3"/></item>
+  </channel></rss>`;
+  const [ep1, ep2] = (await parseFeed(xml)).episodes;
+  let responder = () => new Response(xml, { headers: { ETag: '"label-v1"' } });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => responder());
+  const put = vi.spyOn(Object.getPrototypeOf(env.SITE), "put");
+  const publicPuts = () => put.mock.calls
+    .map(([key]) => key)
+    .filter((key) => key !== "current" && !key.endsWith("/manifest.json"))
+    .map((key) => key.slice(key.indexOf("/") + 1))
+    .sort();
+
+  const base = { title: "表示ラベル番組", siteUrl: "https://podcast.example.com" };
+  await configure(stub, base);
+  expect(await stub.publish(false)).toBe(200);
+  const initialHome = await (await get("/")).text();
+  const initialCss = await (await get("/style.css")).text();
+  const initialEp1 = await (await get("/" + ep1.path)).text();
+  const initialEp2 = await (await get("/" + ep2.path)).text();
+  expect(initialHome).toContain("<small>PODCAST</small>");
+
+  responder = () => new Response(null, { status: 304 });
+  const initialCurrent = await (await env.SITE.get("current")).text();
+  await configure(stub, { ...base, podcastLabel: "PODCAST" });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(204);
+  expect(put).not.toHaveBeenCalled();
+  expect(await (await env.SITE.get("current")).text()).toBe(initialCurrent);
+
+  await configure(stub, { ...base, podcastLabel: "  PODCAST  " });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(204);
+  expect(put).not.toHaveBeenCalled();
+  expect(await (await env.SITE.get("current")).text()).toBe(initialCurrent);
+
+  await configure(stub, { ...base, podcastLabel: "  Radio & <音声>  " });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(200);
+  expect(publicPuts()).toEqual(["index.html"]);
+  const customHome = await (await get("/")).text();
+  expect(customHome).toContain("<small>Radio &amp; &lt;音声&gt;</small>");
+  expect(customHome).not.toContain("<音声>");
+  expect(customHome.replace("<small>Radio &amp; &lt;音声&gt;</small>", "<small>PODCAST</small>")).toBe(initialHome);
+  expect(await (await get("/style.css")).text()).toBe(initialCss);
+  expect(await (await get("/" + ep1.path)).text()).toBe(initialEp1);
+  expect(await (await get("/" + ep2.path)).text()).toBe(initialEp2);
+
+  const customCurrent = await (await env.SITE.get("current")).text();
+  await configure(stub, { ...base, podcastLabel: "Radio & <音声>" });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(204);
+  expect(put).not.toHaveBeenCalled();
+  expect(await (await env.SITE.get("current")).text()).toBe(customCurrent);
+
+  await configure(stub, { ...base, podcastLabel: "" });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(200);
+  expect(publicPuts()).toEqual(["index.html"]);
+  const hiddenHome = await (await get("/")).text();
+  expect(hiddenHome).not.toMatch(/<small[\s>]|<\/small>/);
+  expect(hiddenHome).toBe(initialHome.replace("<small>PODCAST</small>", ""));
+  expect(await (await get("/style.css")).text()).toBe(initialCss);
+  expect(await (await get("/" + ep1.path)).text()).toBe(initialEp1);
+  expect(await (await get("/" + ep2.path)).text()).toBe(initialEp2);
+
+  const hiddenCurrent = await (await env.SITE.get("current")).text();
+  await configure(stub, { ...base, podcastLabel: "   " });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(204);
+  expect(put).not.toHaveBeenCalled();
+  expect(await (await env.SITE.get("current")).text()).toBe(hiddenCurrent);
+
+  await configure(stub, base);
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(200);
+  expect(publicPuts()).toEqual(["index.html"]);
+  expect(await (await get("/")).text()).toBe(initialHome);
+
+  const beforeInvalid = await (await env.SITE.get("current")).text();
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  for (const invalid of [null, true, false, 123, ["Radio"], { text: "Radio" }]) {
+    await configure(stub, { ...base, podcastLabel: invalid });
+    put.mockClear();
+    log.mockClear();
+    expect((await publish()).status).toBe(422);
+    await expect(tick()).rejects.toThrow("scheduled_publication_failed");
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("podcastLabel"));
+    expect(put).not.toHaveBeenCalled();
+    expect(await (await env.SITE.get("current")).text()).toBe(beforeInvalid);
+  }
+  expect(await (await get("/")).text()).toBe(initialHome);
+});

@@ -48,7 +48,9 @@ function cover(show) {
   return show.cover && h("img", { src: show.cover, alt: "", referrerpolicy: "no-referrer" });
 }
 
-function home(show, siteUrl) {
+export const defaultPodcastLabel = "PODCAST";
+
+function home(show, siteUrl, podcastLabel = defaultPodcastLabel) {
   return page({
     title: show.title,
     css: "style.css",
@@ -61,7 +63,7 @@ function home(show, siteUrl) {
     h("header", null,
       cover(show),
       h("div", null,
-        h("small", null, "PODCAST"),
+        podcastLabel && h("small", null, podcastLabel),
         h("h1", null, show.title),
         show.author && h("strong", null, show.author),
         h("p", null, show.description),
@@ -111,11 +113,11 @@ export function appearance(config, base, custom) {
     throw new Error("rssspool.json: オブジェクトを指定してください。");
   }
   for (const key of Object.keys(config)) {
-    if (key !== "title" && key !== "accentColor" && key !== "hiddenEpisodes" && key !== "siteUrl") {
+    if (key !== "title" && key !== "accentColor" && key !== "hiddenEpisodes" && key !== "siteUrl" && key !== "podcastLabel") {
       throw new Error(`rssspool.json: 未知の項目 ${key}`);
     }
   }
-  const { title, accentColor, hiddenEpisodes, siteUrl } = config;
+  const { title, accentColor, hiddenEpisodes, siteUrl, podcastLabel } = config;
   if (title !== undefined && (typeof title !== "string" || !title.trim())) {
     throw new Error("rssspool.json: title は空でない文字列にしてください。");
   }
@@ -132,6 +134,10 @@ export function appearance(config, base, custom) {
       }
     }
   }
+  if (podcastLabel !== undefined && typeof podcastLabel !== "string") {
+    throw new Error("rssspool.json: podcastLabel は文字列で指定してください。");
+  }
+  const normalizedPodcastLabel = podcastLabel === undefined ? defaultPodcastLabel : podcastLabel.trim();
   const normalizedSiteUrl = siteUrl === undefined ? undefined : normalizeSiteUrl(siteUrl);
   const accent = accentColor && `:root { --accent: ${accentColor}; }`;
   return {
@@ -139,6 +145,7 @@ export function appearance(config, base, custom) {
     css: [base, accent, custom.trim()].filter(Boolean).join("\n"),
     hiddenEpisodes: hiddenEpisodes ? [...new Set(hiddenEpisodes)].sort() : [],
     siteUrl: normalizedSiteUrl,
+    ...(normalizedPodcastLabel !== defaultPodcastLabel ? { podcastLabel: normalizedPodcastLabel } : {}),
   };
 }
 
@@ -148,9 +155,9 @@ export function visibleEpisodes(episodes, hiddenEpisodes = []) {
   return episodes.filter((episode) => !hidden.has(episode.path));
 }
 
-export function indexPage(show, { title, hiddenEpisodes, siteUrl } = {}) {
+export function indexPage(show, { title, hiddenEpisodes, siteUrl, podcastLabel } = {}) {
   const episodes = visibleEpisodes(show.episodes, hiddenEpisodes);
-  return { path: "index.html", content: home({ ...show, title: title ?? show.title, episodes }, siteUrl) };
+  return { path: "index.html", content: home({ ...show, title: title ?? show.title, episodes }, siteUrl, podcastLabel) };
 }
 
 export function episodePage(show, episode, { title, siteUrl } = {}) {

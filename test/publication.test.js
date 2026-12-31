@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   buildManifest,
   formatCurrent,
+  htmlFormat,
+  indexFingerprint,
   isOwnedKey,
   isPublicPath,
   isVersionId,
@@ -246,6 +248,137 @@ test("描画入力の指紋比較で変更ファイルだけを再生成対象�
   assert.equal(coverChanged.index.dirty, true);
   assert.equal(coverChanged.css.dirty, false);
   assert.deepEqual(coverChanged.dirtyEpisodes.map((item) => item.id), ["a", "b"]);
+
+  const step11Digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([
+    "index",
+    2,
+    htmlFormat,
+    show1.title,
+    null,
+    null,
+    "",
+    show1.description,
+    show1.episodes.map((episode) => [episode.path, episode.title, episode.date]),
+  ])));
+  const step11IndexFp = Array.from(new Uint8Array(step11Digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const defaultTheme = appearance({}, "body{}", "");
+  const explicitDefaultTheme = appearance({ podcastLabel: "  PODCAST  " }, "body{}", "");
+  assert.equal(await indexFingerprint(2, show1, show1.episodes, defaultTheme), step11IndexFp);
+  assert.equal(await indexFingerprint(2, show1, show1.episodes, explicitDefaultTheme), step11IndexFp);
+  assert.equal(JSON.stringify({ ...explicitDefaultTheme, htmlFormat }), JSON.stringify({ ...defaultTheme, htmlFormat }));
+
+  const labelBaseline = await planPublication({
+    version: v1,
+    format: 2,
+    info: show1,
+    episodes: show1.episodes,
+    theme: defaultTheme,
+    baseVersion: null,
+    publishedFiles: new Map(),
+  });
+  const labelFiles = new Map([
+    ["index.html", { owner_version: v1, fingerprint: labelBaseline.index.fingerprint }],
+    ["style.css", { owner_version: v1, fingerprint: labelBaseline.css.fingerprint }],
+    ...labelBaseline.dirtyEpisodes.map((item) => [item.path, { owner_version: v1, fingerprint: item.fingerprint }]),
+  ]);
+  const explicitDefaultPlan = await planPublication({
+    version: v2,
+    format: 2,
+    info: show1,
+    episodes: show1.episodes,
+    theme: explicitDefaultTheme,
+    baseVersion: v1,
+    publishedFiles: labelFiles,
+  });
+  assert.equal(explicitDefaultPlan.changed, false);
+
+  const customLabelTheme = appearance({ podcastLabel: "  Radio & <音声>  " }, "body{}", "");
+  const customLabelPlan = await planPublication({
+    version: v2,
+    format: 2,
+    info: show1,
+    episodes: show1.episodes,
+    theme: customLabelTheme,
+    baseVersion: v1,
+    publishedFiles: labelFiles,
+  });
+  assert.equal(customLabelPlan.changed, true);
+  assert.equal(customLabelPlan.index.dirty, true);
+  assert.equal(customLabelPlan.css.dirty, false);
+  assert.deepEqual(customLabelPlan.dirtyEpisodes, []);
+  const customLabelFiles = new Map([
+    ["index.html", { owner_version: v2, fingerprint: customLabelPlan.index.fingerprint }],
+    ["style.css", { owner_version: v1, fingerprint: labelBaseline.css.fingerprint }],
+    ...labelBaseline.dirtyEpisodes.map((item) => [item.path, { owner_version: v1, fingerprint: item.fingerprint }]),
+  ]);
+  const sameTrimmedLabelPlan = await planPublication({
+    version: v3,
+    format: 2,
+    info: show1,
+    episodes: show1.episodes,
+    theme: appearance({ podcastLabel: "Radio & <音声>" }, "body{}", ""),
+    baseVersion: v2,
+    publishedFiles: customLabelFiles,
+  });
+  assert.equal(sameTrimmedLabelPlan.changed, false);
+
+  const hiddenLabelPlan = await planPublication({
+    version: v3,
+    format: 2,
+    info: show1,
+    episodes: show1.episodes,
+    theme: appearance({ podcastLabel: "" }, "body{}", ""),
+    baseVersion: v2,
+    publishedFiles: customLabelFiles,
+  });
+  assert.equal(hiddenLabelPlan.changed, true);
+  assert.equal(hiddenLabelPlan.index.dirty, true);
+  assert.equal(hiddenLabelPlan.css.dirty, false);
+  assert.deepEqual(hiddenLabelPlan.dirtyEpisodes, []);
+  const hiddenLabelFiles = new Map([
+    ["index.html", { owner_version: v3, fingerprint: hiddenLabelPlan.index.fingerprint }],
+    ["style.css", { owner_version: v1, fingerprint: labelBaseline.css.fingerprint }],
+    ...labelBaseline.dirtyEpisodes.map((item) => [item.path, { owner_version: v1, fingerprint: item.fingerprint }]),
+  ]);
+  const blankLabelPlan = await planPublication({
+    version: v4,
+    format: 2,
+    info: show1,
+    episodes: show1.episodes,
+    theme: appearance({ podcastLabel: "   " }, "body{}", ""),
+    baseVersion: v3,
+    publishedFiles: hiddenLabelFiles,
+  });
+  assert.equal(blankLabelPlan.changed, false);
+
+  const restoredLabelPlan = await planPublication({
+    version: v4,
+    format: 2,
+    info: show1,
+    episodes: show1.episodes,
+    theme: defaultTheme,
+    baseVersion: v3,
+    publishedFiles: hiddenLabelFiles,
+  });
+  assert.equal(restoredLabelPlan.changed, true);
+  assert.equal(restoredLabelPlan.index.dirty, true);
+  assert.equal(restoredLabelPlan.css.dirty, false);
+  assert.deepEqual(restoredLabelPlan.dirtyEpisodes, []);
+  assert.equal(restoredLabelPlan.index.fingerprint, step11IndexFp);
+
+  const lowerLabelPlan = await planPublication({
+    version: v2,
+    format: 2,
+    info: show1,
+    episodes: show1.episodes,
+    theme: appearance({ podcastLabel: "podcast" }, "body{}", ""),
+    baseVersion: v1,
+    publishedFiles: labelFiles,
+  });
+  assert.equal(lowerLabelPlan.changed, true);
+  assert.equal(lowerLabelPlan.index.dirty, true);
+  assert.equal(lowerLabelPlan.css.dirty, false);
+  assert.deepEqual(lowerLabelPlan.dirtyEpisodes, []);
 });
 
 test("削除計画で共有・直前版・作業中・放棄版・所有不明キーを正しく分類する", () => {

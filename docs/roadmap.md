@@ -1,6 +1,6 @@
 # RssSpool ロードマップ
 
-現在地：Step 11 まで完了。Step 13 までの改善を経て、Step 14 で v1.0 の公開を判断する。
+現在地：Step 12 まで完了。Step 13 までの改善を経て、Step 14 で v1.0 の公開を判断する。
 
 ## Step 7 — 運用面の改善（完了）
 
@@ -32,9 +32,11 @@ OTF Talk の公開 RSS でも、第36回までの版（271 リンク）と第37�
 
 OTF Talk の公開 RSS（37 件）で生成前後の `<head>` を比較し、全 38 ページ（トップ＋37 回）で本文 `<body>` がバイト単位で不変、メタタグの重複・イベント属性が 0 件、説明が空白・改行を集約した最大 200 Unicode コードポイントであることを確認した。同 RSS では全 37 件の `itunes:image` が番組カバーと一致していたため、第 37 回の `itunes:image` だけを差し替えた複製 XML でも個別画像優先と本体不変を確認した。抽出したタグからローカルのカード表示例 HTML を作成して確認した（外部サービスへの投稿は行っていない）。実際の X 上でのカード表示および Cloudflare 実機デプロイは未確認。`npm test` 34 件、`npm run test:workers` 55 件、`openspec validate --all --strict` 6 件がすべて成功した。
 
-## Step 12 — トップの「PODCAST」ラベル（予定）
+## Step 12 — トップの「PODCAST」ラベル（完了）
 
-配信者が設定で好きな文言に変更したり、非表示にしたりできるようにする。
+2027-01-01 に[Step 12 の提案](../openspec/changes/customize-podcast-label/proposal.md)に沿って、`rssspool.json` の `podcastLabel` を共通設定（`appearance`）・トップ描画（`home` / `indexPage`）・一覧の描画入力指紋（`indexFingerprint`）へ実装した。省略と明示的な `"PODCAST"` は既定値に正規化してテーマ直列化と指紋入力に含めず Step 11 と互換にし、独自文言（前後空白除去・大文字小文字維持・JSX テキストエスケープ）と非表示（空文字・空白のみ、`small` 要素ごと除去）だけを反映して、HTTP 304 の定期更新でトップの HTML だけを再生成する。
+
+標準 CSS で幅 360 px の T3 ブラウザを用いて確認し、既定表示では `● PODCAST` が `#a53a18` で 1 行表示され、独自ラベル（`Radio & <音声>` を含む長文）では標準アクセント色 `#a53a18` と先頭の `●` を保って 3 行に折り返し（`accentColor: "#245abc"` 指定時は `#245abc`）、非表示（`""`）では `small` 要素・`●`・ラベル用の空行がすべて除去されて `h1` が先頭に配置されること、いずれも横スクロールが生じないこと（`scrollWidth: 360`）を確認した。`npm test` 35 件、`npm run test:workers` 56 件（ベンチマーク 2 件＋サイト 54 件）、`openspec validate --all --strict` 6 件がすべて成功した。Cloudflare 実機での検証は未実施。
 
 ## Step 13 — エピソード一覧のページネーション（予定）
 
