@@ -1,12 +1,37 @@
 import { descriptionParts } from "./description.js";
 import { jsx as h } from "hono/jsx";
 
-function page(title, css, ...children) {
+function summary(value) {
+  if (typeof value !== "string") return "";
+  return Array.from(value.replace(/\s+/g, " ").trim()).slice(0, 200).join("").trimEnd();
+}
+
+function canonicalUrl(siteUrl, path) {
+  if (!siteUrl) return;
+  return path === "index.html" ? `${siteUrl}/` : `${siteUrl}/${path}`;
+}
+
+export function episodeSocialImage(show, episode) {
+  return episode.image || show.cover;
+}
+
+function page({ title, css, type, siteName, description, image, url }, ...children) {
+  const excerpt = summary(description);
   const html = h("html", { lang: "ja" },
     h("head", null,
       h("meta", { charset: "utf-8" }),
       h("meta", { name: "viewport", content: "width=device-width, initial-scale=1" }),
       h("title", null, title),
+      h("meta", { property: "og:type", content: type }),
+      h("meta", { property: "og:site_name", content: siteName }),
+      h("meta", { property: "og:title", content: title }),
+      excerpt && h("meta", { property: "og:description", content: excerpt }),
+      image && h("meta", { property: "og:image", content: image }),
+      url && h("meta", { property: "og:url", content: url }),
+      h("meta", { name: "twitter:card", content: "summary" }),
+      h("meta", { name: "twitter:title", content: title }),
+      excerpt && h("meta", { name: "twitter:description", content: excerpt }),
+      image && h("meta", { name: "twitter:image", content: image }),
       h("link", { rel: "stylesheet", href: css })),
     h("body", null, h("main", null, ...children)));
   return `<!doctype html>${html}`;
@@ -23,8 +48,16 @@ function cover(show) {
   return show.cover && h("img", { src: show.cover, alt: "", referrerpolicy: "no-referrer" });
 }
 
-function home(show) {
-  return page(show.title, "style.css",
+function home(show, siteUrl) {
+  return page({
+    title: show.title,
+    css: "style.css",
+    type: "website",
+    siteName: show.title,
+    description: show.description,
+    image: show.cover,
+    url: canonicalUrl(siteUrl, "index.html"),
+  },
     h("header", null,
       cover(show),
       h("div", null,
@@ -39,8 +72,16 @@ function home(show) {
         date(episode), h("b", null, episode.title), h("i", { "aria-hidden": "true" }, "→"))))));
 }
 
-function detail(show, episode) {
-  return page(`${episode.title} | ${show.title}`, "../style.css",
+function detail(show, episode, siteUrl) {
+  return page({
+    title: `${episode.title} | ${show.title}`,
+    css: "../style.css",
+    type: "article",
+    siteName: show.title,
+    description: episode.description,
+    image: episodeSocialImage(show, episode),
+    url: canonicalUrl(siteUrl, episode.path),
+  },
     h("nav", null, h("a", { href: "../index.html" }, "←　", cover(show), show.title, " / 一覧")),
     h("article", null,
       date(episode),
@@ -54,16 +95,27 @@ function detail(show, episode) {
 
 export const episodePathPattern = /^episodes\/[a-f0-9]{32}\.html$/;
 
+function normalizeSiteUrl(value) {
+  if (typeof value !== "string" || !/^https:\/\/[^/]/i.test(value) || /[\s\\@?#\p{Cc}]/u.test(value) || !URL.canParse(value)) {
+    throw new Error("rssspool.json: siteUrl はパスやクエリを含まない https:// のオリジンで指定してください。");
+  }
+  const url = new URL(value);
+  if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash || url.origin === "null") {
+    throw new Error("rssspool.json: siteUrl はパスやクエリを含まない https:// のオリジンで指定してください。");
+  }
+  return url.origin;
+}
+
 export function appearance(config, base, custom) {
   if (!config || typeof config !== "object" || Array.isArray(config)) {
     throw new Error("rssspool.json: オブジェクトを指定してください。");
   }
   for (const key of Object.keys(config)) {
-    if (key !== "title" && key !== "accentColor" && key !== "hiddenEpisodes") {
+    if (key !== "title" && key !== "accentColor" && key !== "hiddenEpisodes" && key !== "siteUrl") {
       throw new Error(`rssspool.json: 未知の項目 ${key}`);
     }
   }
-  const { title, accentColor, hiddenEpisodes } = config;
+  const { title, accentColor, hiddenEpisodes, siteUrl } = config;
   if (title !== undefined && (typeof title !== "string" || !title.trim())) {
     throw new Error("rssspool.json: title は空でない文字列にしてください。");
   }
@@ -80,11 +132,13 @@ export function appearance(config, base, custom) {
       }
     }
   }
+  const normalizedSiteUrl = siteUrl === undefined ? undefined : normalizeSiteUrl(siteUrl);
   const accent = accentColor && `:root { --accent: ${accentColor}; }`;
   return {
     title,
     css: [base, accent, custom.trim()].filter(Boolean).join("\n"),
     hiddenEpisodes: hiddenEpisodes ? [...new Set(hiddenEpisodes)].sort() : [],
+    siteUrl: normalizedSiteUrl,
   };
 }
 
@@ -94,13 +148,13 @@ export function visibleEpisodes(episodes, hiddenEpisodes = []) {
   return episodes.filter((episode) => !hidden.has(episode.path));
 }
 
-export function indexPage(show, { title, hiddenEpisodes } = {}) {
+export function indexPage(show, { title, hiddenEpisodes, siteUrl } = {}) {
   const episodes = visibleEpisodes(show.episodes, hiddenEpisodes);
-  return { path: "index.html", content: home({ ...show, title: title ?? show.title, episodes }) };
+  return { path: "index.html", content: home({ ...show, title: title ?? show.title, episodes }, siteUrl) };
 }
 
-export function episodePage(show, episode, { title } = {}) {
-  return { path: episode.path, content: detail(title ? { ...show, title } : show, episode) };
+export function episodePage(show, episode, { title, siteUrl } = {}) {
+  return { path: episode.path, content: detail(title ? { ...show, title } : show, episode, siteUrl) };
 }
 
 export function* pages(show, theme = {}) {

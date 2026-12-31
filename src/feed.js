@@ -141,11 +141,13 @@ export async function parseFeedDocument(xml, now = Date.now()) {
     if (!id || !text(item.title)) throw new Error("各回には識別子とタイトルが必要です。");
     if (seen.has(id)) throw new Error("エピソードの識別子が重複しています。");
     seen.add(id);
+    const image = mediaUrl(item["itunes:image"]?.["@_href"]);
     episodes.push({
       id, audio, path: await episodePath(id),
       title: text(item.title),
       ...episodeDescription(description(item)),
       date: text(item.pubDate),
+      ...(image ? { image } : {}),
     });
   }
   return {

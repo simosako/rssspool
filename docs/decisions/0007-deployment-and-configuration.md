@@ -12,6 +12,8 @@ Step 0 の[結果](../step0-results.md)には手動操作と権限、利用枠�
 
 ## Decision
 
+Step 11 では `rssspool.json` に任意の `siteUrl`（パス・クエリ・フラグメント・認証情報を含まない HTTPS オリジン、末尾スラッシュは正規化）を追加し、ローカル生成と Worker で共通の検証を行う。既存サイトを止めないため必須にはせず、未設定時は `og:url` のみを省略して RSS URL や仮のホスト名で補わない。不正値では設定エラーとして前回の生成物・公開版を維持する。`siteUrl` の追加・変更・解除時は HTTP 304 でも公開対象の全 HTML を一括更新・除去し、`style.css` を再利用する。
+
 Step 7 では `rssspool.json` に `hiddenEpisodes`（公開ページパス `episodes/<小文字16進数32桁>.html` の配列）を追加し、ローカル生成と Worker で共通の検証・正規化（重複排除・ソート・未知パスの保持）を行う。GUID のない回でも音源 URL を設定ファイルに書かずに指定できる一方、旧実装（Step 6）は `hiddenEpisodes` を解釈できないため、非公開指定中の旧実装での再同期を禁止する切り戻し手順を README に明記した。
 
 Step 4 では `rssspool.json` に任意の表示名とアクセント色を記述し、`custom.css` でスタイルを追加する。JSON なら専用パーサーを追加せずローカルと Worker で同じ設定を検証できる。RSS URL は CLI 引数または Worker の `RSS_URL` で指定する。

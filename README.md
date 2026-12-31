@@ -25,6 +25,19 @@ npm run generate -- 'https://feeds.rebuild.fm/rebuildfm'
 
 旧版から更新すると、最初の同期で RSS を条件なしで再取得し、掲載外の回を含めてページを再生成します。RSS から外れた回では保存済みの本文に残る URL だけがリンクになります。旧版で失われた文言付きリンクの宛先は復元できません。
 
+## 共有時のプレビュー（Open Graph / X）
+
+トップと各回の静的 HTML の `<head>` に、Open Graph（`og:type`・`og:site_name`・`og:title`・`og:description`・`og:image`・`og:url`）と X の `summary` カード（`twitter:card`・`twitter:title`・`twitter:description`・`twitter:image`）を出力します。説明は空白と改行をまとめて先頭 200 Unicode コードポイントに収め、空の場合は説明タグを省略します。各回の説明にはその回の本文とリンクの表示文言を使い、空でも番組紹介文では補いません。
+
+共有画像（`og:image`・`twitter:image`）の優先順は次のとおりです。
+
+- **トップ**: 有効な番組カバーを使います。
+- **各回**: その回の RSS `<item>` 直下にある有効な `itunes:image`（認証情報を含まない HTTP・HTTPS の絶対 URL）を優先し、未指定・無効なら番組カバーに切り替えます。どちらも使えない場合は画像タグを省略します。ページ本体とナビゲーションのカバー画像は番組カバーのまま変わりません。
+
+旧版から更新すると、最初の同期で条件付き取得を外して RSS を再取得し、掲載中の各回の `itunes:image` を取り込みます。古い応答の除外は維持し、取得失敗や古い応答では移行完了にせず、採用できる本文を保存後に条件付き取得へ戻します。掲載外の公開回は保存済みの個別画像があれば保持し、なければ番組カバーに切り替えます。
+
+`siteUrl` を未設定にすると `og:url` だけを省略します（RSS URL や仮のホスト名では補いません）。完全な共有情報を出したい場合は、`rssspool.json` の `siteUrl` に実際の公開ドメインと一致する HTTPS オリジンを指定してください。なお、画像の到達性確認や R2 への画像複製は行わず、実際の X や SNS 上での表示は各サービスの取得結果とキャッシュに依存します。
+
 ## 番組名・外観・公開範囲を変更する
 
 リポジトリのルートにある `rssspool.json` を編集します。すべての項目は省略できます。
@@ -33,6 +46,7 @@ npm run generate -- 'https://feeds.rebuild.fm/rebuildfm'
 {
   "title": "夜のラジオ",
   "accentColor": "#245abc",
+  "siteUrl": "https://podcast.example.com",
   "hiddenEpisodes": [
     "episodes/0123456789abcdef0123456789abcdef.html"
   ]
@@ -41,7 +55,13 @@ npm run generate -- 'https://feeds.rebuild.fm/rebuildfm'
 
 `title` はサイトに表示する番組名です。省略すると RSS の番組名を使います。`accentColor` は「PODCAST」ラベルと、一覧・各回のリンクにマウスを重ねたときの色です。`#` に続けて十六進数を 6 桁指定します。
 
-番組名は各回のページタイトルと一覧へ戻るリンクにも使われます。表示名が変わると、公開対象の全回の HTML を再生成します。色や追加 CSS だけを変えた場合、定期更新では各回の HTML を再利用できます。
+`siteUrl` は公開サイトの HTTPS オリジンです（末尾スラッシュは自動で取り除きます）。パス、クエリ、フラグメント、認証情報、HTTP は指定できません。指定すると、トップの `og:url` が `https://podcast.example.com/`、各回の `og:url` が `https://podcast.example.com/episodes/<32桁>.html` になります。形式が不正な場合は設定エラーとなり、前回の生成物・公開版を維持します。
+
+再生成の範囲は次のとおりです。
+
+- 表示名（`title`）、番組カバー、公開先（`siteUrl`）の変更・解除、共有プレビューの初回適用では、公開対象の全 HTML（トップと公開中の各回）を再生成し、`style.css` は再利用します。
+- 色（`accentColor`）や追加 CSS だけを変えた場合、定期更新ではトップと各回の HTML を再利用します。
+- 移行後、1 つの回の説明だけ、または個別画像（`itunes:image`）の追加・変更・削除だけで共有情報が変わる場合は、その回の HTML だけを再生成します。
 
 `hiddenEpisodes` はサイトから非公開にする各回の相対パス（`episodes/` と小文字の 16 進数 32 桁と `.html`）の配列です。公開ページの URL から対象回のパスを取り出して指定します。省略または空配列では全回を公開対象にします。重複と順序は自動で正規化され、まだ配信されていない有効なパスを先に指定することもできます。形式が不正な場合は設定エラーとなり、前回の生成物・公開版を維持します。
 
@@ -113,7 +133,7 @@ HTTP 200 の「公開しました。」は完了、HTTP 202 の「公開処理�
 
 ### 外観・非公開設定を更新する
 
-`rssspool.json`（`title`・`accentColor`・`hiddenEpisodes`）と `custom.css` を編集したら、`npx wrangler deploy -c wrangler.site.local.jsonc` で再デプロイします。RSS が未変更（HTTP 304）でも次の定期更新または手動公開の完了時に反映されます。非公開にした回は公開完了後に一覧から外れ、直接アクセス（GET・HEAD）も HTTP 404 になります。解除する場合は `hiddenEpisodes` から対象パスを外して再デプロイします。標準の外観に戻すには `rssspool.json` を `{}` にし、`custom.css` の内容を空にして再デプロイします。両ファイルは残してください。
+`rssspool.json`（`title`・`accentColor`・`siteUrl`・`hiddenEpisodes`）と `custom.css` を編集したら、`npx wrangler deploy -c wrangler.site.local.jsonc` で再デプロイします。RSS が未変更（HTTP 304）でも次の定期更新または手動公開の完了時に反映されます。非公開にした回は公開完了後に一覧から外れ、直接アクセス（GET・HEAD）も HTTP 404 になります。解除する場合は `hiddenEpisodes` から対象パスを外して再デプロイします。標準の外観に戻すには `rssspool.json` を `{}` にし、`custom.css` の内容を空にして再デプロイします。両ファイルは残してください。
 
 ### 障害を調べる
 
@@ -126,7 +146,7 @@ Cloudflare ダッシュボードで対象 Worker の独自ドメイン、Cron �
 | 非公開回がまだ表示される | 次の公開切り替え完了までは旧版が残る。再デプロイ後に公開完了ログを確認 |
 | 手動公開が 401・503 | 公開用トークンの一致・Worker Secret `PUBLISH_TOKEN` の登録を確認 |
 | 409 | 処理中の公開が終わるまで待つ |
-| 422 | ログの `invalid_site_settings` で項目（`title`・`accentColor`・`hiddenEpisodes` 等）を特定し、設定を修正して再デプロイ |
+| 422 | ログの `invalid_site_settings` で項目（`title`・`accentColor`・`siteUrl`・`hiddenEpisodes` 等）を特定し、設定を修正して再デプロイ |
 | 502 | `npm run generate` で公開 RSS の取得・解析を試し、Worker の実行上限、DO と R2 の紐付け、利用量を確認 |
 
 `publisher_rpc_failed` があり、同じ時刻に `publication_failed` が見つからない場合は、Worker の `PUBLISHER` と `Publisher` 名前空間の紐付け、Cron の実行結果も確認します。502 だけでは RSS 取得の失敗とは判断できません。

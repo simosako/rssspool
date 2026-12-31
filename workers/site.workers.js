@@ -1207,7 +1207,7 @@ it("URL ごとの比較基準を保持し、旧データ・304・移転・日時
   await query(
     stub,
     "UPDATE feed SET validators = ?",
-    JSON.stringify({ url: env.RSS_URL, etag: '"v0"', modified: null, parserVersion: 2 })
+    JSON.stringify({ url: env.RSS_URL, etag: '"v0"', modified: null, parserVersion: 3 })
   );
 
   responder = () => new Response(null, { status: 304 });
@@ -1218,7 +1218,7 @@ it("URL ごとの比較基準を保持し、旧データ・304・移転・日時
     url: env.RSS_URL,
     etag: '"v0"',
     modified: null,
-    parserVersion: 2,
+    parserVersion: 3,
   });
 
   responder = () => new Response(buildDatedFeed({ lastBuildDate: t1 }), { headers: { ETag: '"v1"' } });
@@ -1645,4 +1645,392 @@ it("古い応答を受けても保存済みの内容で外観変更・非公開�
   responder = () => new Response(feedB, { headers: { ETag: '"b"' } });
   expect(await stub.publish(false)).toBe(200);
   expect(await (await get("/")).text()).toContain("第3回D");
+});
+
+it("共有情報の描画形式と siteUrl の変更・解除を 304 でも全公開 HTML に反映し、CSS を再利用して非公開回を除外する", async () => {
+  const stub = bindings.PUBLISHER.getByName("show");
+  const initialXml = `<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+    <title>共有番組</title><description>番組の紹介</description>
+    <itunes:image href="https://img.example.com/show.png"/>
+    <item><guid>ep-past</guid><title>掲載外回</title><description>過去回の本文</description><enclosure url="https://audio.example.com/past.mp3"/></item>
+    <item><guid>ep-hidden</guid><title>非公開回</title><description>非公開の本文</description><enclosure url="https://audio.example.com/hidden.mp3"/></item>
+  </channel></rss>`;
+  const currentXml = `<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+    <title>共有番組</title><description>番組の紹介</description>
+    <itunes:image href="https://img.example.com/show.png"/>
+    <item><guid>ep-live</guid><title>掲載中回</title><description>最新回の本文</description><enclosure url="https://audio.example.com/live.mp3"/></item>
+  </channel></rss>`;
+  const [pastEp, hiddenEp] = (await parseFeed(initialXml)).episodes;
+  const [liveEp] = (await parseFeed(currentXml)).episodes;
+
+  let responder = () => new Response(initialXml, { headers: { ETag: '"v1"' } });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => responder());
+  const put = vi.spyOn(Object.getPrototypeOf(env.SITE), "put");
+  const publicPuts = () => put.mock.calls
+    .map(([key]) => key)
+    .filter((key) => key !== "current" && !key.endsWith("/manifest.json"))
+    .map((key) => key.slice(key.indexOf("/") + 1))
+    .sort();
+
+  await runInDurableObject(stub, (publisher) => { publisher.htmlFormat = 1; });
+  await configure(stub, { hiddenEpisodes: [hiddenEp.path] });
+  expect(await stub.publish(false)).toBe(200);
+  responder = () => new Response(currentXml, { headers: { ETag: '"v2"' } });
+  expect(await stub.publish(false)).toBe(200);
+
+  responder = () => new Response(null, { status: 304 });
+  await runInDurableObject(stub, (publisher) => { publisher.htmlFormat = 2; });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(200);
+  expect(publicPuts()).toEqual(["index.html", liveEp.path, pastEp.path].sort());
+  expect((await get("/" + hiddenEp.path)).status).toBe(404);
+  expect((await head("/" + hiddenEp.path)).status).toBe(404);
+  expect(await (await get("/")).text()).not.toContain('property="og:url"');
+  expect(await (await get("/" + pastEp.path)).text()).toContain('property="og:title" content="掲載外回 | 共有番組"');
+
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(204);
+  expect(put).not.toHaveBeenCalled();
+
+  await configure(stub, { siteUrl: "https://podcast.example.com/", hiddenEpisodes: [hiddenEp.path] });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(200);
+  expect(publicPuts()).toEqual(["index.html", liveEp.path, pastEp.path].sort());
+  const home1 = await (await get("/")).text();
+  expect(home1).toContain('property="og:url" content="https://podcast.example.com/"');
+  expect(home1).toContain(`href="${liveEp.path}"`);
+  expect(home1).toContain(`href="${pastEp.path}"`);
+  expect(home1).not.toContain(hiddenEp.path);
+  expect(await (await get("/" + liveEp.path)).text()).toContain(`property="og:url" content="https://podcast.example.com/${liveEp.path}"`);
+  expect(await (await get("/" + pastEp.path)).text()).toContain(`property="og:url" content="https://podcast.example.com/${pastEp.path}"`);
+  expect(await (await get("/" + liveEp.path)).text()).toContain('href="../index.html"');
+  expect((await get("/" + hiddenEp.path)).status).toBe(404);
+
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(204);
+  expect(put).not.toHaveBeenCalled();
+
+  await configure(stub, { siteUrl: "https://radio.example.org", hiddenEpisodes: [hiddenEp.path] });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(200);
+  expect(publicPuts()).toEqual(["index.html", liveEp.path, pastEp.path].sort());
+  expect(await (await get("/")).text()).toContain('property="og:url" content="https://radio.example.org/"');
+  expect(await (await get("/" + pastEp.path)).text()).toContain(`property="og:url" content="https://radio.example.org/${pastEp.path}"`);
+
+  await configure(stub, { hiddenEpisodes: [hiddenEp.path] });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(200);
+  expect(publicPuts()).toEqual(["index.html", liveEp.path, pastEp.path].sort());
+  expect(await (await get("/")).text()).not.toContain('property="og:url"');
+  expect(await (await get("/" + liveEp.path)).text()).not.toContain('property="og:url"');
+  expect(await (await get("/" + pastEp.path)).text()).not.toContain('property="og:url"');
+
+  const beforeInvalid = await (await env.SITE.get("current")).text();
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  await configure(stub, { siteUrl: "http://radio.example.org" });
+  expect((await publish()).status).toBe(422);
+  await expect(tick()).rejects.toThrow("scheduled_publication_failed");
+  expect(log).toHaveBeenCalledWith(expect.stringContaining("siteUrl"));
+  expect(await (await env.SITE.get("current")).text()).toBe(beforeInvalid);
+});
+
+it("分割公開中に siteUrl が変わると旧公開版を保ったまま新設定で一貫した版を完成させる", async () => {
+  const stub = bindings.PUBLISHER.getByName("show");
+  const xml = buildDatedFeed({
+    title: "分割番組",
+    items: Array.from({ length: 25 }, (_, i) => ({
+      id: `split-${i + 1}`,
+      title: `第${i + 1}回`,
+      description: `本文${i + 1}`,
+      audio: `https://audio.example.com/${i + 1}.mp3`,
+    })),
+  });
+  const parsed = await parseFeed(xml);
+  vi.spyOn(globalThis, "fetch")
+    .mockImplementationOnce(async () => new Response(xml, { headers: { ETag: '"split1"' } }))
+    .mockImplementation(async () => new Response(null, { status: 304 }));
+
+  await configure(stub, { siteUrl: "https://first.example.com" });
+  await tick();
+  while (await runDurableObjectAlarm(stub)) {}
+  expect(await (await get("/")).text()).toContain('property="og:url" content="https://first.example.com/"');
+
+  await configure(stub, { siteUrl: "https://second.example.com" });
+  const accepted = await stub.publish(false);
+  expect(accepted.status).toBe(202);
+  expect(await (await get("/")).text()).toContain('property="og:url" content="https://first.example.com/"');
+
+  await configure(stub, { siteUrl: "https://third.example.com" });
+  while (await runDurableObjectAlarm(stub)) {}
+  expect(await (await get("/")).text()).toContain('property="og:url" content="https://third.example.com/"');
+  for (const episode of parsed.episodes) {
+    const html = await (await get("/" + episode.path)).text();
+    expect(html).toContain(`property="og:url" content="https://third.example.com/${episode.path}"`);
+    expect(html).not.toContain("second.example.com");
+  }
+});
+
+it("各回の画像 URL の追加・変更・削除、番組カバー変更、説明変更、未変更再利用、失敗時旧版維持を差分公開で処理する", async () => {
+  const stub = bindings.PUBLISHER.getByName("show");
+  const buildImageFeed = ({ cover = null, items }) => {
+    const coverTag = cover ? `<itunes:image href="${cover}"/>` : "";
+    const entries = items.map(({ id, title, desc, image }) => {
+      const imgTag = image ? `<itunes:image href="${image}"/>` : "";
+      return `<item><guid>${id}</guid><title>${title}</title><description>${desc}</description>${imgTag}<enclosure url="https://audio.example.com/${id}.mp3"/></item>`;
+    }).join("");
+    return `<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>画像番組</title><description>紹介</description>${coverTag}${entries}</channel></rss>`;
+  };
+  let state = {
+    cover: "https://img.example.com/show-v1.png",
+    items: [
+      { id: "ep1", title: "第1回", desc: "本文1", image: null },
+      { id: "ep2", title: "第2回", desc: "本文2", image: null },
+    ],
+  };
+  let responder = () => new Response(buildImageFeed(state), { headers: { ETag: '"v1"' } });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => responder());
+  const put = vi.spyOn(Object.getPrototypeOf(env.SITE), "put");
+  const publicPuts = () => put.mock.calls
+    .map(([key]) => key)
+    .filter((key) => key !== "current" && !key.endsWith("/manifest.json"))
+    .map((key) => key.slice(key.indexOf("/") + 1))
+    .sort();
+
+  const [ep1, ep2] = (await parseFeed(buildImageFeed(state))).episodes;
+  expect(await stub.publish(false)).toBe(200);
+  expect(await (await get("/" + ep1.path)).text()).toContain('property="og:image" content="https://img.example.com/show-v1.png"');
+
+  state = { ...state, items: [{ ...state.items[0], image: "https://img.example.com/ep1-v1.png" }, state.items[1]] };
+  responder = () => new Response(buildImageFeed(state), { headers: { ETag: '"v2"' } });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(200);
+  expect(publicPuts()).toEqual([ep1.path]);
+  const ep1Added = await (await get("/" + ep1.path)).text();
+  expect(ep1Added).toContain('property="og:image" content="https://img.example.com/ep1-v1.png"');
+  expect(ep1Added).toContain('name="twitter:image" content="https://img.example.com/ep1-v1.png"');
+  expect(ep1Added.slice(ep1Added.indexOf("<body>"))).toContain('src="https://img.example.com/show-v1.png"');
+  expect(ep1Added.slice(ep1Added.indexOf("<body>"))).not.toContain("ep1-v1.png");
+
+  state = { ...state, items: [{ ...state.items[0], image: "https://img.example.com/ep1-v2.png" }, state.items[1]] };
+  responder = () => new Response(buildImageFeed(state), { headers: { ETag: '"v3"' } });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(200);
+  expect(publicPuts()).toEqual([ep1.path]);
+  expect(await (await get("/" + ep1.path)).text()).toContain('property="og:image" content="https://img.example.com/ep1-v2.png"');
+
+  state = { ...state, items: [state.items[0], { ...state.items[1], desc: "本文2を更新" }] };
+  responder = () => new Response(buildImageFeed(state), { headers: { ETag: '"v4"' } });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(200);
+  expect(publicPuts()).toEqual([ep2.path]);
+  expect(await (await get("/" + ep2.path)).text()).toContain('property="og:description" content="本文2を更新"');
+
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(204);
+  expect(put).not.toHaveBeenCalled();
+  responder = () => new Response(null, { status: 304 });
+  expect(await stub.publish(false)).toBe(204);
+  expect(put).not.toHaveBeenCalled();
+
+  state = { ...state, items: [{ ...state.items[0], image: null }, state.items[1]] };
+  responder = () => new Response(buildImageFeed(state), { headers: { ETag: '"v5"' } });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(200);
+  expect(publicPuts()).toEqual([ep1.path]);
+  expect(await (await get("/" + ep1.path)).text()).toContain('property="og:image" content="https://img.example.com/show-v1.png"');
+  const savedEp1 = JSON.parse((await query(stub, "SELECT data FROM episodes WHERE id = 'ep1'"))[0].data);
+  expect("image" in savedEp1).toBe(false);
+
+  state = {
+    cover: "https://img.example.com/show-v2.png",
+    items: [state.items[0], { ...state.items[1], image: "https://img.example.com/ep2-v1.png" }],
+  };
+  responder = () => new Response(buildImageFeed(state), { headers: { ETag: '"v6"' } });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(200);
+  expect(publicPuts()).toEqual(["index.html", ep1.path, ep2.path].sort());
+  expect(await (await get("/")).text()).toContain('property="og:image" content="https://img.example.com/show-v2.png"');
+  expect(await (await get("/" + ep1.path)).text()).toContain('property="og:image" content="https://img.example.com/show-v2.png"');
+  const ep2AfterCover = await (await get("/" + ep2.path)).text();
+  expect(ep2AfterCover).toContain('property="og:image" content="https://img.example.com/ep2-v1.png"');
+  expect(ep2AfterCover.slice(ep2AfterCover.indexOf("<body>"))).toContain('src="https://img.example.com/show-v2.png"');
+
+  state = { cover: null, items: state.items };
+  responder = () => new Response(buildImageFeed(state), { headers: { ETag: '"v7"' } });
+  expect(await stub.publish(false)).toBe(200);
+  expect(await (await get("/" + ep1.path)).text()).not.toContain('property="og:image"');
+  expect(await (await get("/" + ep2.path)).text()).toContain('property="og:image" content="https://img.example.com/ep2-v1.png"');
+
+  state = { cover: null, items: [state.items[0], { ...state.items[1], image: null }] };
+  responder = () => new Response(buildImageFeed(state), { headers: { ETag: '"v8"' } });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(200);
+  expect(publicPuts()).toEqual([ep2.path]);
+  const ep2NoImage = await (await get("/" + ep2.path)).text();
+  expect(ep2NoImage).not.toContain('property="og:image"');
+  expect(ep2NoImage).not.toContain('name="twitter:image"');
+
+  const beforeFailure = await (await env.SITE.get("current")).text();
+  state = { cover: null, items: [{ ...state.items[0], image: "https://img.example.com/ep1-retry.png" }, state.items[1]] };
+  responder = () => new Response(buildImageFeed(state), { headers: { ETag: '"v9"' } });
+  put.mockRejectedValueOnce(new Error("r2 failed"));
+  expect(await stub.publish(false)).toBe(502);
+  expect(await (await env.SITE.get("current")).text()).toBe(beforeFailure);
+  expect(await (await get("/" + ep1.path)).text()).not.toContain("ep1-retry.png");
+
+  responder = () => new Response(null, { status: 304 });
+  expect(await stub.publish(false)).toBe(200);
+  expect(await (await get("/" + ep1.path)).text()).toContain('property="og:image" content="https://img.example.com/ep1-retry.png"');
+});
+
+it("解析形式の版更新時は無条件再取得し、失敗や古い応答では移行完了にせず、採用後に条件付き取得を再開する", async () => {
+  vi.spyOn(AbortSignal, "timeout").mockImplementation(() => new AbortController().signal);
+  const stub = bindings.PUBLISHER.getByName("show");
+  const tB = "Thu, 01 Jan 2026 02:00:00 GMT";
+  const tC = "Thu, 01 Jan 2026 03:00:00 GMT";
+  const showCover = "https://img.example.com/show.png";
+  const epLiveImage = "https://img.example.com/live.png";
+
+  const oldSavedXml = `<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+    <title>移行番組</title><lastBuildDate>${tC}</lastBuildDate>
+    <itunes:image href="${showCover}"/>
+    <item><guid>live</guid><title>掲載中回C</title><description>本文C</description><enclosure url="https://audio.example.com/live.mp3"/></item>
+    <item><guid>past</guid><title>掲載外回</title><description>過去本文</description><enclosure url="https://audio.example.com/past.mp3"/></item>
+  </channel></rss>`;
+  const staleXml = `<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+    <title>旧番組B</title><lastBuildDate>${tB}</lastBuildDate>
+    <itunes:image href="${showCover}"/>
+    <item><guid>live</guid><title>旧回B</title><itunes:image href="https://img.example.com/stale.png"/><enclosure url="https://audio.example.com/live.mp3"/></item>
+  </channel></rss>`;
+  const migratedXml = `<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+    <title>移行番組</title><lastBuildDate>${tC}</lastBuildDate>
+    <itunes:image href="${showCover}"/>
+    <item><guid>live</guid><title>掲載中回C</title><description>本文C</description><itunes:image href="${epLiveImage}"/><enclosure url="https://audio.example.com/live.mp3"/></item>
+  </channel></rss>`;
+  const [liveEp, pastEp] = (await parseFeed(oldSavedXml)).episodes;
+
+  let responder = () => new Response(oldSavedXml, { headers: { ETag: '"c"' } });
+  const request = vi.spyOn(globalThis, "fetch").mockImplementation(async () => responder());
+  const put = vi.spyOn(Object.getPrototypeOf(env.SITE), "put");
+  const publicPuts = () => put.mock.calls
+    .map(([key]) => key)
+    .filter((key) => key !== "current" && !key.endsWith("/manifest.json"))
+    .map((key) => key.slice(key.indexOf("/") + 1))
+    .sort();
+
+  await runInDurableObject(stub, (publisher) => { publisher.htmlFormat = 1; });
+  expect(await stub.publish(false)).toBe(200);
+  await query(
+    stub,
+    "UPDATE feed SET validators = ?",
+    JSON.stringify({ url: env.RSS_URL, etag: '"c"', modified: null, lastBuildDate: Date.parse(tC), parserVersion: 2 })
+  );
+  await evictDurableObject(stub);
+  const beforeUpgrade = await (await env.SITE.get("current")).text();
+
+  responder = () => new Response(null, { status: 500 });
+  expect(await stub.publish(false)).toBe(502);
+  expect(request.mock.calls.at(-1)[1].headers.has("If-None-Match")).toBe(false);
+  expect(await (await env.SITE.get("current")).text()).toBe(beforeUpgrade);
+  expect(JSON.parse((await query(stub, "SELECT validators FROM feed WHERE id = 1"))[0].validators).parserVersion).toBe(2);
+
+  responder = () => new Response(staleXml, { headers: { ETag: '"b"' } });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(200);
+  expect(request.mock.calls.at(-1)[1].headers.has("If-None-Match")).toBe(false);
+  expect(publicPuts()).toEqual(["index.html", liveEp.path, pastEp.path].sort());
+  expect(await (await get("/")).text()).toContain("<h1>移行番組</h1>");
+  expect(await (await get("/" + liveEp.path)).text()).toContain(`property="og:image" content="${showCover}"`);
+  expect(await (await get("/" + liveEp.path)).text()).not.toContain("stale.png");
+  expect(JSON.parse((await query(stub, "SELECT validators FROM feed WHERE id = 1"))[0].validators)).toMatchObject({
+    etag: '"c"',
+    lastBuildDate: Date.parse(tC),
+    parserVersion: 2,
+  });
+
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(204);
+  expect(request.mock.calls.at(-1)[1].headers.has("If-None-Match")).toBe(false);
+  expect(put).not.toHaveBeenCalled();
+  expect(JSON.parse((await query(stub, "SELECT validators FROM feed WHERE id = 1"))[0].validators).parserVersion).toBe(2);
+
+  responder = () => new Response(migratedXml, { headers: { ETag: '"c"' } });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(200);
+  expect(request.mock.calls.at(-1)[1].headers.has("If-None-Match")).toBe(false);
+  expect(publicPuts()).toEqual([liveEp.path]);
+  expect(await (await get("/" + liveEp.path)).text()).toContain(`property="og:image" content="${epLiveImage}"`);
+  expect(await (await get("/" + pastEp.path)).text()).toContain(`property="og:image" content="${showCover}"`);
+  expect(JSON.parse((await query(stub, "SELECT validators FROM feed WHERE id = 1"))[0].validators)).toMatchObject({
+    etag: '"c"',
+    lastBuildDate: Date.parse(tC),
+    parserVersion: 3,
+  });
+
+  responder = () => new Response(null, { status: 304 });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(204);
+  expect(request.mock.calls.at(-1)[1].headers.get("If-None-Match")).toBe('"c"');
+  expect(put).not.toHaveBeenCalled();
+});
+
+it("掲載外になった回の個別画像を保持し、設定変更や番組カバー変更後も共有画像に使い続ける", async () => {
+  const stub = bindings.PUBLISHER.getByName("show");
+  const coverV1 = "https://img.example.com/cover-v1.png";
+  const coverV2 = "https://img.example.com/cover-v2.png";
+  const pastImage = "https://img.example.com/past-ep.png";
+  const xml1 = `<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+    <title>過去画像番組</title><itunes:image href="${coverV1}"/>
+    <item><guid>past</guid><title>過去回</title><itunes:image href="${pastImage}"/><enclosure url="https://audio.example.com/past.mp3"/></item>
+  </channel></rss>`;
+  const xml2 = `<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+    <title>過去画像番組</title><itunes:image href="${coverV2}"/>
+    <item><guid>latest</guid><title>最新回</title><enclosure url="https://audio.example.com/latest.mp3"/></item>
+  </channel></rss>`;
+  const [pastEp] = (await parseFeed(xml1)).episodes;
+  const [latestEp] = (await parseFeed(xml2)).episodes;
+
+  let responder = () => new Response(xml1, { headers: { ETag: '"1"' } });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => responder());
+  expect(await stub.publish(false)).toBe(200);
+  expect(await (await get("/" + pastEp.path)).text()).toContain(`property="og:image" content="${pastImage}"`);
+
+  responder = () => new Response(xml2, { headers: { ETag: '"2"' } });
+  expect(await stub.publish(false)).toBe(200);
+  const pastAfterCover = await (await get("/" + pastEp.path)).text();
+  expect(pastAfterCover).toContain(`property="og:image" content="${pastImage}"`);
+  expect(pastAfterCover).toContain(`name="twitter:image" content="${pastImage}"`);
+  expect(pastAfterCover.slice(pastAfterCover.indexOf("<body>"))).toContain(`src="${coverV2}"`);
+  expect(await (await get("/" + latestEp.path)).text()).toContain(`property="og:image" content="${coverV2}"`);
+
+  responder = () => new Response(null, { status: 304 });
+  await configure(stub, { siteUrl: "https://archive.example.com" });
+  expect(await stub.publish(false)).toBe(200);
+  const pastAfterUrl = await (await get("/" + pastEp.path)).text();
+  expect(pastAfterUrl).toContain(`property="og:image" content="${pastImage}"`);
+  expect(pastAfterUrl).toContain(`property="og:url" content="https://archive.example.com/${pastEp.path}"`);
+});
+
+it("旧解析形式と旧描画形式で中断した公開は保存済みだけで再開せず無条件に RSS を再取得する", async () => {
+  vi.spyOn(AbortSignal, "timeout").mockImplementation(() => new AbortController().signal);
+  const stub = bindings.PUBLISHER.getByName("show");
+  const epImg = "https://img.example.com/resumed.png";
+  const xmlWithoutImg = `<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+    <title>中断番組</title>
+    <item><guid>ep1</guid><title>第1回</title><enclosure url="https://audio.example.com/1.mp3"/></item>
+  </channel></rss>`;
+  const xmlWithImg = xmlWithoutImg.replace("</item>", `<itunes:image href="${epImg}"/></item>`);
+  const [ep1] = (await parseFeed(xmlWithImg)).episodes;
+  const request = vi.spyOn(globalThis, "fetch")
+    .mockImplementationOnce(async () => new Response(xmlWithoutImg, { headers: { ETag: '"old"' } }))
+    .mockImplementationOnce(async () => new Response(xmlWithImg, { headers: { ETag: '"old"' } }));
+  await runInDurableObject(stub, (publisher) => { publisher.htmlFormat = 1; });
+  vi.spyOn(Object.getPrototypeOf(env.SITE), "put").mockRejectedValueOnce(new Error("failed"));
+  expect(await stub.publish(false)).toBe(502);
+  await query(stub, "UPDATE feed SET validators = ?", JSON.stringify({ url: env.RSS_URL, etag: '"old"', parserVersion: 2 }));
+  await evictDurableObject(stub);
+  expect(await stub.publish(false)).toBe(200);
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request.mock.calls[1][1].headers.has("If-None-Match")).toBe(false);
+  expect(await (await get("/" + ep1.path)).text()).toContain(`property="og:image" content="${epImg}"`);
 });

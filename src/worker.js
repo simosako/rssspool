@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { requestFeed, mergeEpisodes } from "./feed.js";
 import {
   formatCurrent,
+  htmlFormat,
   isOwnedKey,
   isPublicPath,
   parseCurrent,
@@ -15,7 +16,7 @@ import config from "../rssspool.json";
 import custom from "../custom.css";
 
 const batchSize = 20;
-const parserVersion = 2;
+const parserVersion = 3;
 
 function logPublication(event, job, stage, extra = {}) {
   const { version, position, total } = job ?? {};
@@ -35,6 +36,7 @@ export class Publisher extends DurableObject {
   config = config;
   custom = custom;
   format = 2;
+  htmlFormat = htmlFormat;
   url = this.env.RSS_URL;
   gcBatchSize = 500;
   gcChunkSize = 100;
@@ -152,6 +154,7 @@ export class Publisher extends DurableObject {
     const plan = await planPublication({
       version,
       format: this.format,
+      htmlFormat: this.htmlFormat,
       info,
       episodes: visible,
       theme,
@@ -441,11 +444,12 @@ export class Publisher extends DurableObject {
         logPublication("invalid_site_settings", job, "settings", { field });
         return 422;
       }
-      const hash = await digest(JSON.stringify(theme));
+      const hash = await digest(JSON.stringify({ ...theme, htmlFormat: this.htmlFormat }));
       let show;
       stage = "sync";
       const previous = job;
-      const needsReparse = job && job.format !== this.format &&
+      const jobOutdated = job && (job.format !== this.format || !crypto.subtle.timingSafeEqual(job.hash, hash));
+      const needsReparse = jobOutdated &&
         JSON.parse(sql.exec("SELECT validators FROM feed WHERE id = 1").one().validators).parserVersion !== parserVersion;
       if (!job || needsReparse || job.url !== this.url || job.phase === "obsolete") {
         if (job) {
@@ -475,7 +479,7 @@ export class Publisher extends DurableObject {
         logPublication("publication_restarted", job, job.phase, {
           previous: previous.version,
           reason: previous.url !== this.url || previous.phase === "obsolete" ? "source"
-            : previous.format !== this.format ? "format" : "appearance",
+            : previous.format !== this.format || needsReparse ? "format" : "appearance",
         });
       }
       stage = "save";
