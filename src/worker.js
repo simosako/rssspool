@@ -194,19 +194,24 @@ export class Publisher extends DurableObject {
     const validators = previous && JSON.parse(previous.validators);
     const url = this.url;
     const migrating = validators?.parserVersion !== parserVersion;
-    const result = await requestFeed(url, !force && !migrating && validators.url === url ? validators : undefined);
-    if (!result && !previous.pending && !styleChanged) return null;
+    const sameUrl = validators?.url === url;
+    const baselineDate = sameUrl && Number.isFinite(validators.lastBuildDate) ? validators.lastBuildDate : null;
+    const result = await requestFeed(url, !force && !migrating && sameUrl ? validators : undefined);
+    const stale = Boolean(result && baselineDate !== null && result.lastBuildDate !== null && result.lastBuildDate < baselineDate);
+    const accepted = stale ? null : result;
+    if (!accepted && !force && !previous.pending && !styleChanged) return null;
 
     const saved = new Map(sql.exec("SELECT id, data FROM episodes").toArray().map(row => [row.id, row.data]));
     const archive = previous ? JSON.parse(previous.data) : { order: [] };
     const history = archive.order.map(id => JSON.parse(saved.get(id)));
-    if (!result) {
+    if (!accepted) {
       const show = { ...archive.info, episodes: history };
-      const planned = await this.#planFromShow(show, theme, force);
+      const planned = await this.#planFromShow(show, theme, force && !stale);
       if (planned.noop) {
         storage.transactionSync(() => {
-          sql.exec("INSERT OR REPLACE INTO published_style VALUES (1, ?)", styleHash);
-          sql.exec("UPDATE feed SET pending = 0 WHERE id = 1");
+          sql.exec("DELETE FROM publication");
+          if (styleChanged) sql.exec("INSERT OR REPLACE INTO published_style VALUES (1, ?)", styleHash);
+          if (previous.pending) sql.exec("UPDATE feed SET pending = 0 WHERE id = 1");
         });
         return null;
       }
@@ -217,10 +222,15 @@ export class Publisher extends DurableObject {
       return { job, show };
     }
 
-    const { episodes, ...info } = result.show;
+    const { episodes, ...info } = accepted.show;
     const merged = mergeEpisodes(episodes, history);
     const data = JSON.stringify({ info, order: merged.map(({ id }) => id) });
-    const checks = JSON.stringify({ ...result.validators, parserVersion });
+    const nextBuildDate = accepted.lastBuildDate ?? baselineDate;
+    const checks = JSON.stringify({
+      ...accepted.validators,
+      ...(nextBuildDate !== null ? { lastBuildDate: nextBuildDate } : {}),
+      parserVersion,
+    });
     const changedEpisodes = [];
     for (const episode of episodes) {
       const value = JSON.stringify(episode);
@@ -544,7 +554,7 @@ async function publish(request, env) {
     }
     if (status === 409) return reply(409, "公開処理中です。");
     if (status === 422) return reply(422, "rssspool.json の設定が不正です。Worker のログを確認してください。");
-    if (status === 200) return reply(200, "公開しました。");
+    if (status === 200 || status === 204) return reply(200, "公開しました。");
   } catch {
     console.error(JSON.stringify({ event: "publisher_rpc_failed" }));
   }
