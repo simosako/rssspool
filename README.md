@@ -35,6 +35,8 @@ npm run generate -- 'https://feeds.rebuild.fm/rebuildfm'
 
 `title` はサイトに表示する番組名です。省略すると RSS の番組名を使います。`accentColor` は「PODCAST」ラベルと、一覧・各回のリンクにマウスを重ねたときの色です。`#` に続けて十六進数を 6 桁指定します。
 
+番組名は各回のページタイトルと一覧へ戻るリンクにも使われます。表示名が変わると、公開対象の全回の HTML を再生成します。色や追加 CSS だけを変えた場合、定期更新では各回の HTML を再利用できます。
+
 `hiddenEpisodes` はサイトから非公開にする各回の相対パス（`episodes/` と小文字の 16 進数 32 桁と `.html`）の配列です。公開ページの URL から対象回のパスを取り出して指定します。省略または空配列では全回を公開対象にします。重複と順序は自動で正規化され、まだ配信されていない有効なパスを先に指定することもできます。形式が不正な場合は設定エラーとなり、前回の生成物・公開版を維持します。
 
 非公開に指定しても SQLite に保存済みの過去回は削除されません。`hiddenEpisodes` からパスを外して再デプロイすると、次の公開完了時に同じ URL で再公開されます。非公開指定が反映されるのは次の正常な公開切り替え完了時であり、更新失敗時や公開完了までは前回の版が残ります。また、配信元サーバー上の音源ファイルは削除・停止されません。
@@ -99,6 +101,8 @@ HTTP 200 の「公開しました。」は完了、HTTP 202 の「公開処理�
 
 配信サービスで新しい回を公開し、RSS に載ったことを確認します。次の同期から始まった公開の完了後、一覧に新着があり、以前控えた各回の URL も開ければ成功です。配信元が移転した場合は同じ番組の `vars.RSS_URL` を変更し、下記と同じコマンドで再デプロイします。
 
+一覧は RSS の掲載順に並び、RSS から外れた保存済みの回は末尾に続きます。新着が先頭にないときは、一覧の末尾と各回の URL も確認してください。[実番組の検証](docs/step8-results.md#実配信元の更新と一覧順)では、新着が末尾に表示された後、次の定期更新で先頭に戻ることがありました。
+
 ### 外観・非公開設定を更新する
 
 `rssspool.json`（`title`・`accentColor`・`hiddenEpisodes`）と `custom.css` を編集したら、`npx wrangler deploy -c wrangler.site.local.jsonc` で再デプロイします。RSS が未変更（HTTP 304）でも次の定期更新または手動公開の完了時に反映されます。非公開にした回は公開完了後に一覧から外れ、直接アクセス（GET・HEAD）も HTTP 404 になります。解除する場合は `hiddenEpisodes` から対象パスを外して再デプロイします。標準の外観に戻すには `rssspool.json` を `{}` にし、`custom.css` の内容を空にして再デプロイします。両ファイルは残してください。
@@ -116,6 +120,10 @@ Cloudflare ダッシュボードで対象 Worker の独自ドメイン、Cron �
 | 409 | 処理中の公開が終わるまで待つ |
 | 422 | ログの `invalid_site_settings` で項目（`title`・`accentColor`・`hiddenEpisodes` 等）を特定し、設定を修正して再デプロイ |
 | 502 | `npm run generate` で公開 RSS の取得・解析を試し、Worker の実行上限、DO と R2 の紐付け、利用量を確認 |
+
+`publisher_rpc_failed` があり、同じ時刻に `publication_failed` が見つからない場合は、Worker の `PUBLISHER` と `Publisher` 名前空間の紐付け、Cron の実行結果も確認します。502 だけでは RSS 取得の失敗とは判断できません。
+
+DO のログに `Exceeded allowed rows written in Durable Objects free tier.` が出たら、アカウント全体の SQLite 書き込み行数を確認してください。[Step 8 の検証](docs/step8-results.md#日次境界後の初回公開)では日次境界（日本時間 9 時）直後の Cron も失敗し、9 時 15 分の Cron で自動復旧しました。再試行を繰り返す前に、次の定期実行で公開が完了したかを確認してください。
 
 受付後に止まったら `publication_failed` の `stage`（移行は migrate、取得・統合は sync、一覧は index、CSS は css、各回は episodes、対応表は manifest、予約は alarm、切り替えは switch）と確定件数を確認します。原因を解消し、次の Cron を待つか、上記の手動公開を1回実行してください。失敗した範囲は同じキーに再保存されます。
 
