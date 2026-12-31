@@ -45,6 +45,7 @@ npm run generate -- 'https://feeds.rebuild.fm/rebuildfm'
 ```json
 {
   "title": "夜のラジオ",
+  "podcastLabel": "RADIO",
   "accentColor": "#245abc",
   "siteUrl": "https://podcast.example.com",
   "hiddenEpisodes": [
@@ -53,13 +54,14 @@ npm run generate -- 'https://feeds.rebuild.fm/rebuildfm'
 }
 ```
 
-`title` はサイトに表示する番組名です。省略すると RSS の番組名を使います。`accentColor` は「PODCAST」ラベルと、一覧・各回のリンクにマウスを重ねたときの色です。`#` に続けて十六進数を 6 桁指定します。
+`title` はサイトに表示する番組名です。省略すると RSS の番組名を使います。`podcastLabel` はトップの番組名の上に表示するラベルです。省略すると「PODCAST」を表示し、前後の空白を取り除いた文字列（大文字小文字は維持）をテキストとして安全に表示します。空文字または空白だけの文字列を指定すると、ラベル要素と標準 CSS の「●」装飾・ラベル用の空行をまとめて非表示にします。省略から明示的な `"PODCAST"` に変えた場合や前後の空白だけを変えた場合は同じ表示とみなします。文字列以外を指定すると設定エラーとなり、前回の生成物・公開版を維持します。`accentColor` はトップのラベル（既定では「PODCAST」）と、一覧・各回のリンクにマウスを重ねたときの色です。`#` に続けて十六進数を 6 桁指定します。
 
 `siteUrl` は公開サイトの HTTPS オリジンです（末尾スラッシュは自動で取り除きます）。パス、クエリ、フラグメント、認証情報、HTTP は指定できません。指定すると、トップの `og:url` が `https://podcast.example.com/`、各回の `og:url` が `https://podcast.example.com/episodes/<32桁>.html` になります。形式が不正な場合は設定エラーとなり、前回の生成物・公開版を維持します。
 
 再生成の範囲は次のとおりです。
 
 - 表示名（`title`）、番組カバー、公開先（`siteUrl`）の変更・解除、共有プレビューの初回適用では、公開対象の全 HTML（トップと公開中の各回）を再生成し、`style.css` は再利用します。
+- ラベル（`podcastLabel`）の変更・非表示・設定解除（既定表示への復帰）では、トップの HTML（`index.html`）だけを再生成し、各回の HTML と `style.css` を再利用します。同じ表示になる変更では公開版を切り替えず、HTML と CSS を書き直しません。
 - 色（`accentColor`）や追加 CSS だけを変えた場合、定期更新ではトップと各回の HTML を再利用します。
 - 移行後、1 つの回の説明だけ、または個別画像（`itunes:image`）の追加・変更・削除だけで共有情報が変わる場合は、その回の HTML だけを再生成します。
 
@@ -133,7 +135,7 @@ HTTP 200 の「公開しました。」は完了、HTTP 202 の「公開処理�
 
 ### 外観・非公開設定を更新する
 
-`rssspool.json`（`title`・`accentColor`・`siteUrl`・`hiddenEpisodes`）と `custom.css` を編集したら、`npx wrangler deploy -c wrangler.site.local.jsonc` で再デプロイします。RSS が未変更（HTTP 304）でも次の定期更新または手動公開の完了時に反映されます。非公開にした回は公開完了後に一覧から外れ、直接アクセス（GET・HEAD）も HTTP 404 になります。解除する場合は `hiddenEpisodes` から対象パスを外して再デプロイします。標準の外観に戻すには `rssspool.json` を `{}` にし、`custom.css` の内容を空にして再デプロイします。両ファイルは残してください。
+`rssspool.json`（`title`・`podcastLabel`・`accentColor`・`siteUrl`・`hiddenEpisodes`）と `custom.css` を編集したら、`npx wrangler deploy -c wrangler.site.local.jsonc` で再デプロイします。RSS が未変更（HTTP 304）でも次の定期更新または手動公開の完了時に反映されます。非公開にした回は公開完了後に一覧から外れ、直接アクセス（GET・HEAD）も HTTP 404 になります。解除する場合は `hiddenEpisodes` から対象パスを外して再デプロイします。標準の外観に戻すには `rssspool.json` を `{}` にし、`custom.css` の内容を空にして再デプロイします。両ファイルは残してください。
 
 ### 障害を調べる
 
@@ -146,7 +148,7 @@ Cloudflare ダッシュボードで対象 Worker の独自ドメイン、Cron �
 | 非公開回がまだ表示される | 次の公開切り替え完了までは旧版が残る。再デプロイ後に公開完了ログを確認 |
 | 手動公開が 401・503 | 公開用トークンの一致・Worker Secret `PUBLISH_TOKEN` の登録を確認 |
 | 409 | 処理中の公開が終わるまで待つ |
-| 422 | ログの `invalid_site_settings` で項目（`title`・`accentColor`・`siteUrl`・`hiddenEpisodes` 等）を特定し、設定を修正して再デプロイ |
+| 422 | ログの `invalid_site_settings` で項目（`title`・`podcastLabel`・`accentColor`・`siteUrl`・`hiddenEpisodes` 等）を特定し、設定を修正して再デプロイ |
 | 502 | `npm run generate` で公開 RSS の取得・解析を試し、Worker の実行上限、DO と R2 の紐付け、利用量を確認 |
 
 `publisher_rpc_failed` があり、同じ時刻に `publication_failed` が見つからない場合は、Worker の `PUBLISHER` と `Publisher` 名前空間の紐付け、Cron の実行結果も確認します。502 だけでは RSS 取得の失敗とは判断できません。

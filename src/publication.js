@@ -1,4 +1,4 @@
-import { episodePathPattern, episodeSocialImage } from "./site.js";
+import { defaultPodcastLabel, episodePathPattern, episodeSocialImage } from "./site.js";
 
 export const htmlFormat = 2;
 
@@ -121,7 +121,7 @@ async function sha256Hex(value) {
 }
 
 export function indexFingerprint(format, info, episodes, theme, html = htmlFormat) {
-  return sha256Hex(JSON.stringify([
+  const input = [
     "index",
     format,
     html,
@@ -131,7 +131,11 @@ export function indexFingerprint(format, info, episodes, theme, html = htmlForma
     info.author ?? "",
     info.description ?? "",
     episodes.map((episode) => [episode.path, episode.title, episode.date]),
-  ]));
+  ];
+  if (theme.podcastLabel !== undefined && theme.podcastLabel !== defaultPodcastLabel) {
+    input.push(theme.podcastLabel);
+  }
+  return sha256Hex(JSON.stringify(input));
 }
 
 export function cssFingerprint(format, theme) {

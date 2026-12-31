@@ -83,10 +83,17 @@ test("表示設定の形式と項目名を検証する", () => {
     { siteUrl: " https://podcast.example.com " },
     { siteUrl: "https:///podcast.example.com" },
     { siteUrl: "https:podcast.example.com" },
-    { siteUrl: "https://podcast.example.com\\" }]) {
+    { siteUrl: "https://podcast.example.com\\" },
+    { podcastLabel: null },
+    { podcastLabel: true },
+    { podcastLabel: false },
+    { podcastLabel: 123 },
+    { podcastLabel: ["Radio"] },
+    { podcastLabel: { text: "Radio" } }]) {
     assert.throws(() => appearance(value, "", ""), /rssspool.json/);
   }
   assert.throws(() => appearance({ siteUrl: "http://podcast.example.com" }, "", ""), /siteUrl/);
+  assert.throws(() => appearance({ podcastLabel: 123 }, "", ""), /podcastLabel/);
   const pathA = "episodes/0123456789abcdef0123456789abcdef.html";
   const pathB = "episodes/fedcba9876543210fedcba9876543210.html";
   assert.deepEqual(appearance({}, "", "").hiddenEpisodes, []);
@@ -100,6 +107,13 @@ test("表示設定の形式と項目名を検証する", () => {
   assert.equal(appearance({ siteUrl: "https://podcast.example.com/" }, "", "").siteUrl, "https://podcast.example.com");
   assert.equal(appearance({ siteUrl: "https://PODCAST.EXAMPLE.COM:443/" }, "", "").siteUrl, "https://podcast.example.com");
   assert.equal(appearance({ siteUrl: "https://podcast.example.com:8443/" }, "", "").siteUrl, "https://podcast.example.com:8443");
+  assert.equal("podcastLabel" in appearance({}, "", ""), false);
+  assert.equal("podcastLabel" in appearance({ podcastLabel: "PODCAST" }, "", ""), false);
+  assert.equal("podcastLabel" in appearance({ podcastLabel: "  PODCAST\t\n" }, "", ""), false);
+  assert.equal(appearance({ podcastLabel: "podcast" }, "", "").podcastLabel, "podcast");
+  assert.equal(appearance({ podcastLabel: "  Radio & <音声>  " }, "", "").podcastLabel, "Radio & <音声>");
+  assert.equal(appearance({ podcastLabel: "" }, "", "").podcastLabel, "");
+  assert.equal(appearance({ podcastLabel: " \t\n " }, "", "").podcastLabel, "");
 });
 
 test("画像なしの日本語番組とタイトル変更後の URL", async () => {
@@ -182,6 +196,21 @@ test("CLI は再生成でき、取得・解析失敗時は前回の出力を保�
   assert.deepEqual(await snapshot(), before);
   await writeFile(settings, '{"siteUrl":"https://podcast.example.com/sub"}');
   await assert.rejects(run(), /siteUrl/);
+  assert.deepEqual(await snapshot(), before);
+  await writeFile(settings, '{"podcastLabel":null}');
+  await assert.rejects(run(), /podcastLabel/);
+  assert.deepEqual(await snapshot(), before);
+  await writeFile(settings, '{"podcastLabel":["Radio"]}');
+  await assert.rejects(run(), /podcastLabel/);
+  assert.deepEqual(await snapshot(), before);
+  await writeFile(settings, '{"podcastLabel":true}');
+  await assert.rejects(run(), /podcastLabel/);
+  assert.deepEqual(await snapshot(), before);
+  await writeFile(settings, '{"podcastLabel":42}');
+  await assert.rejects(run(), /podcastLabel/);
+  assert.deepEqual(await snapshot(), before);
+  await writeFile(settings, '{"podcastLabel":{}}');
+  await assert.rejects(run(), /podcastLabel/);
   assert.deepEqual(await snapshot(), before);
   await writeFile(settings, JSON.stringify({
     title: "夜のラジオ",
@@ -589,4 +618,50 @@ test("各回の itunes:image を検証し、共有画像だけ個別優先・番
   assert.ok(!onlyEp.content.slice(onlyEp.content.indexOf("<body>")).includes("<img"));
   assert.equal(parseHeadMeta(neitherEp.content).meta.has("og:image"), false);
   assert.equal(parseHeadMeta(neitherEp.content).meta.has("twitter:image"), false);
+});
+
+test("トップの podcastLabel を条件付きで描画し、他の表示内容と各回の HTML を変えない", async () => {
+  const xml = `<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+    <title>番組タイトル</title>
+    <description>番組の紹介文</description>
+    <itunes:image href="https://img.example.com/show.png"/>
+    <item>
+      <guid>ep-1</guid><title>第1回</title>
+      <description>本文</description>
+      <enclosure url="https://audio.example.com/1.mp3"/>
+    </item>
+  </channel></rss>`;
+  const show = await parseFeed(xml);
+  const base = { title: "表示番組", siteUrl: "https://podcast.example.com" };
+  const [defaultHome, defaultEp] = pages(show, appearance(base, "", ""));
+  assert.match(defaultHome.content, /<small>PODCAST<\/small>/);
+
+  const [explicitHome, explicitEp] = pages(show, appearance({ ...base, podcastLabel: "  PODCAST  " }, "", ""));
+  assert.equal(explicitHome.content, defaultHome.content);
+  assert.equal(explicitEp.content, defaultEp.content);
+
+  const [customHome, customEp] = pages(show, appearance({ ...base, podcastLabel: "  Radio & <音声>  " }, "", ""));
+  assert.match(customHome.content, /<small>Radio &amp; &lt;音声&gt;<\/small>/);
+  assert.doesNotMatch(customHome.content, /<音声>/);
+  assert.equal(customEp.content, defaultEp.content);
+  assert.equal(
+    customHome.content.replace(/<small>Radio &amp; &lt;音声&gt;<\/small>/, "<small>PODCAST</small>"),
+    defaultHome.content
+  );
+
+  const [lowerHome] = pages(show, appearance({ ...base, podcastLabel: "podcast" }, "", ""));
+  assert.match(lowerHome.content, /<small>podcast<\/small>/);
+
+  const [hiddenHome, hiddenEp] = pages(show, appearance({ ...base, podcastLabel: "" }, "", ""));
+  assert.doesNotMatch(hiddenHome.content, /<small[\s>]|<\/small>/);
+  assert.equal(hiddenEp.content, defaultEp.content);
+  assert.equal(hiddenHome.content, defaultHome.content.replace("<small>PODCAST</small>", ""));
+
+  const [blankHome, blankEp] = pages(show, appearance({ ...base, podcastLabel: " \t\n " }, "", ""));
+  assert.equal(blankHome.content, hiddenHome.content);
+  assert.equal(blankEp.content, defaultEp.content);
+
+  const [restoredHome, restoredEp] = pages(show, appearance(base, "", ""));
+  assert.equal(restoredHome.content, defaultHome.content);
+  assert.equal(restoredEp.content, defaultEp.content);
 });
