@@ -1,3 +1,4 @@
+import { descriptionParts } from "./description.js";
 import { jsx as h } from "hono/jsx";
 
 function page(title, css, ...children) {
@@ -47,7 +48,8 @@ function detail(show, episode) {
       episode.audio
         ? h("audio", { controls: true, preload: "none", src: episode.audio })
         : h("p", null, "再生できる音源がありません。"),
-      h("p", null, episode.description)));
+      h("p", null, Array.from(descriptionParts(episode), ({ text, href }) =>
+        href ? h("a", { href }, text) : text))));
 }
 
 export const episodePathPattern = /^episodes\/[a-f0-9]{32}\.html$/;
