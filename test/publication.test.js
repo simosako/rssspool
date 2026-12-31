@@ -161,6 +161,91 @@ test("描画入力の指紋比較で変更ファイルだけを再生成対象�
   assert.equal(formatChanged.index.dirty, true);
   assert.equal(formatChanged.css.dirty, true);
   assert.equal(formatChanged.dirtyEpisodes.length, 2);
+
+  const htmlFormatChanged = await planPublication({
+    version: v2,
+    format: 1,
+    htmlFormat: 3,
+    info: show1,
+    episodes: show1.episodes,
+    theme: theme1,
+    baseVersion: v1,
+    publishedFiles,
+  });
+  assert.equal(htmlFormatChanged.changed, true);
+  assert.equal(htmlFormatChanged.index.dirty, true);
+  assert.equal(htmlFormatChanged.css.dirty, false);
+  assert.equal(htmlFormatChanged.dirtyEpisodes.length, 2);
+
+  const siteUrlChanged = await planPublication({
+    version: v2,
+    format: 1,
+    info: show1,
+    episodes: show1.episodes,
+    theme: appearance({ siteUrl: "https://podcast.example.com/" }, "body{}", ""),
+    baseVersion: v1,
+    publishedFiles,
+  });
+  assert.equal(siteUrlChanged.changed, true);
+  assert.equal(siteUrlChanged.index.dirty, true);
+  assert.equal(siteUrlChanged.css.dirty, false);
+  assert.equal(siteUrlChanged.dirtyEpisodes.length, 2);
+
+  const epImageAdded = await planPublication({
+    version: v2,
+    format: 1,
+    info: show1,
+    episodes: [{ ...show1.episodes[0], image: "https://img.example.com/a.png" }, show1.episodes[1]],
+    theme: theme1,
+    baseVersion: v1,
+    publishedFiles,
+  });
+  assert.equal(epImageAdded.changed, true);
+  assert.equal(epImageAdded.index.dirty, false);
+  assert.equal(epImageAdded.css.dirty, false);
+  assert.deepEqual(epImageAdded.dirtyEpisodes.map((item) => item.id), ["a"]);
+
+  const showWithCover = await parseFeed(xml1.replace("<description>", '<itunes:image href="https://img.example.com/cover.png"/><description>'));
+  const coverPlan = await planPublication({
+    version: v1,
+    format: 1,
+    info: showWithCover,
+    episodes: [{ ...showWithCover.episodes[0], image: "https://img.example.com/a.png" }, showWithCover.episodes[1]],
+    theme: theme1,
+    baseVersion: null,
+    publishedFiles: new Map(),
+  });
+  const coverFiles = new Map([
+    ["index.html", { owner_version: v1, fingerprint: coverPlan.index.fingerprint }],
+    ["style.css", { owner_version: v1, fingerprint: coverPlan.css.fingerprint }],
+    ...coverPlan.dirtyEpisodes.map((item) => [item.path, { owner_version: v1, fingerprint: item.fingerprint }]),
+  ]);
+  const sameAsCover = await planPublication({
+    version: v2,
+    format: 1,
+    info: showWithCover,
+    episodes: [
+      { ...showWithCover.episodes[0], image: "https://img.example.com/a.png" },
+      { ...showWithCover.episodes[1], image: "https://img.example.com/cover.png" },
+    ],
+    theme: theme1,
+    baseVersion: v1,
+    publishedFiles: coverFiles,
+  });
+  assert.equal(sameAsCover.changed, false);
+
+  const coverChanged = await planPublication({
+    version: v2,
+    format: 1,
+    info: { ...showWithCover, cover: "https://img.example.com/cover-v2.png" },
+    episodes: [{ ...showWithCover.episodes[0], image: "https://img.example.com/a.png" }, showWithCover.episodes[1]],
+    theme: theme1,
+    baseVersion: v1,
+    publishedFiles: coverFiles,
+  });
+  assert.equal(coverChanged.index.dirty, true);
+  assert.equal(coverChanged.css.dirty, false);
+  assert.deepEqual(coverChanged.dirtyEpisodes.map((item) => item.id), ["a", "b"]);
 });
 
 test("削除計画で共有・直前版・作業中・放棄版・所有不明キーを正しく分類する", () => {

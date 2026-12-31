@@ -16,6 +16,8 @@ SQLite に保存した過去の回も含め、閲覧時にデータベースへ�
 
 ## Decision
 
+Step 11 では、トップと各回の静的 HTML の `<head>` に Open Graph（`og:type`・`og:site_name`・`og:title`・`og:description`・`og:image`・`og:url`）と X の `summary` カード（`twitter:card`・`twitter:title`・`twitter:description`・`twitter:image`）を重複なく JSX 属性として出力する。説明は空白と改行をまとめて最大 200 Unicode コードポイントとし、各回は保存済みのプレーンテキストを使って番組紹介文への代替は行わない。各回の共有画像は個別 `itunes:image`、番組カバーの順で選び、両方欠落時は画像タグを省略し、ページ本体とナビゲーションのカバー画像は番組カバーのままにする。`siteUrl` と共有情報の HTML 描画形式版（`htmlFormat`）を設定変更検知（`published_style`）と HTML の描画入力指紋に反映し、各回の指紋には共有画像 URL とナビゲーション用番組カバーの両方を含める。CSS の指紋と R2 の保存形式（`format: 2`）は変えず、初回適用・`siteUrl` 変更・番組カバー変更では `style.css` を再利用し、1 回の説明や個別画像だけの変更では対象回の HTML だけを再生成する。
+
 Step 9 では各回の本文に対するリンク範囲と宛先を描画入力指紋に含める。生 HTML の保存を避け、htmlparser2（MIT）でタグと属性を読み、entities（BSD-2-Clause）で宛先の文字参照を復号する。正規表現だけでは引用符内の記号を含む属性の区切りを誤りやすい。描画時に既存リンクの外側だけで URL を検出し、検証した宛先と文言から Hono JSX でリンクを作る。
 
 Step 7 では版ごとの対応表（`${version}/manifest.json`、版配列とパス別インデックスのコンパクト JSON）と `current`（`{"format":2,"version":"..."}`）を採用した。最後の公開成功版（`published_files`）と描画入力指紋（一覧・CSS・各回・描画形式）を比較して変更ファイルだけを最大 20 件ずつ生成・保存し、未変更ファイルは旧版の不変キーを再利用する。閲覧 Worker は要求パス単一を O(1) で解決し、非公開回や欠損時に直前版へ代替配信しない（切り替え競合で参照先が消えた場合のみ `current` を一度読み直す）。

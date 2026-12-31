@@ -1,4 +1,6 @@
-import { episodePathPattern } from "./site.js";
+import { episodePathPattern, episodeSocialImage } from "./site.js";
+
+export const htmlFormat = 2;
 
 const versionIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 
@@ -118,11 +120,13 @@ async function sha256Hex(value) {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-export function indexFingerprint(format, info, episodes, theme) {
+export function indexFingerprint(format, info, episodes, theme, html = htmlFormat) {
   return sha256Hex(JSON.stringify([
     "index",
     format,
+    html,
     theme.title ?? info.title,
+    theme.siteUrl ?? null,
     info.cover ?? null,
     info.author ?? "",
     info.description ?? "",
@@ -134,12 +138,15 @@ export function cssFingerprint(format, theme) {
   return sha256Hex(JSON.stringify(["css", format, theme.css]));
 }
 
-export function episodeFingerprint(format, info, episode, theme) {
+export function episodeFingerprint(format, info, episode, theme, html = htmlFormat) {
   return sha256Hex(JSON.stringify([
     "episode",
     format,
+    html,
     theme.title ?? info.title,
+    theme.siteUrl ?? null,
     info.cover ?? null,
+    episodeSocialImage(info, episode) ?? null,
     episode.path,
     episode.title,
     episode.date,
@@ -149,10 +156,10 @@ export function episodeFingerprint(format, info, episode, theme) {
   ]));
 }
 
-export async function planPublication({ version, format, info, episodes, theme, baseVersion, publishedFiles }) {
+export async function planPublication({ version, format, htmlFormat: html = htmlFormat, info, episodes, theme, baseVersion, publishedFiles }) {
   const canReuse = isVersionId(baseVersion) && publishedFiles instanceof Map;
   const [indexFp, cssFp] = await Promise.all([
-    indexFingerprint(format, info, episodes, theme),
+    indexFingerprint(format, info, episodes, theme, html),
     cssFingerprint(format, theme),
   ]);
   const reuseOwner = (path, fingerprint) => {
@@ -185,7 +192,7 @@ export async function planPublication({ version, format, info, episodes, theme, 
   for (let i = 0; i < episodes.length; i += chunkSize) {
     const slice = episodes.slice(i, i + chunkSize);
     const fingerprints = await Promise.all(
-      slice.map((episode) => episodeFingerprint(format, info, episode, theme))
+      slice.map((episode) => episodeFingerprint(format, info, episode, theme, html))
     );
     for (let j = 0; j < slice.length; j++) {
       const episode = slice[j];

@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { Parser } from "htmlparser2";
 import { mergeEpisodes, parseBuildDate, parseFeed, parseFeedDocument } from "../src/feed.js";
 import { appearance, episodePage, indexPage, pages } from "../src/site.js";
 
@@ -60,9 +61,32 @@ test("表示設定の形式と項目名を検証する", () => {
     { hiddenEpisodes: ["episodes/0123456789abcdef0123456789abcdef0.html"] },
     { hiddenEpisodes: ["../episodes/0123456789abcdef0123456789abcdef.html"] },
     { hiddenEpisodes: ["index.html"] },
-    { hiddenEpisodes: ["episodes/0123456789abcdef0123456789abcdef.html "] }]) {
+    { hiddenEpisodes: ["episodes/0123456789abcdef0123456789abcdef.html "] },
+    { siteUrl: null },
+    { siteUrl: 123 },
+    { siteUrl: ["https://podcast.example.com"] },
+    { siteUrl: "" },
+    { siteUrl: "   " },
+    { siteUrl: "http://podcast.example.com" },
+    { siteUrl: "https://user:pass@podcast.example.com" },
+    { siteUrl: "https://user@podcast.example.com" },
+    { siteUrl: "https://@podcast.example.com" },
+    { siteUrl: "https://podcast.example.com/show" },
+    { siteUrl: "https://podcast.example.com/show/" },
+    { siteUrl: "https://podcast.example.com//" },
+    { siteUrl: "https://podcast.example.com?a=1" },
+    { siteUrl: "https://podcast.example.com?" },
+    { siteUrl: "https://podcast.example.com#top" },
+    { siteUrl: "https://podcast.example.com#" },
+    { siteUrl: "https://podcast.example.com/?" },
+    { siteUrl: "https://podcast.example.com/#" },
+    { siteUrl: " https://podcast.example.com " },
+    { siteUrl: "https:///podcast.example.com" },
+    { siteUrl: "https:podcast.example.com" },
+    { siteUrl: "https://podcast.example.com\\" }]) {
     assert.throws(() => appearance(value, "", ""), /rssspool.json/);
   }
+  assert.throws(() => appearance({ siteUrl: "http://podcast.example.com" }, "", ""), /siteUrl/);
   const pathA = "episodes/0123456789abcdef0123456789abcdef.html";
   const pathB = "episodes/fedcba9876543210fedcba9876543210.html";
   assert.deepEqual(appearance({}, "", "").hiddenEpisodes, []);
@@ -71,6 +95,11 @@ test("表示設定の形式と項目名を検証する", () => {
     appearance({ hiddenEpisodes: [pathB, pathA, pathB] }, "", "").hiddenEpisodes,
     [pathA, pathB]
   );
+  assert.equal(appearance({}, "", "").siteUrl, undefined);
+  assert.equal(appearance({ siteUrl: "https://podcast.example.com" }, "", "").siteUrl, "https://podcast.example.com");
+  assert.equal(appearance({ siteUrl: "https://podcast.example.com/" }, "", "").siteUrl, "https://podcast.example.com");
+  assert.equal(appearance({ siteUrl: "https://PODCAST.EXAMPLE.COM:443/" }, "", "").siteUrl, "https://podcast.example.com");
+  assert.equal(appearance({ siteUrl: "https://podcast.example.com:8443/" }, "", "").siteUrl, "https://podcast.example.com:8443");
 });
 
 test("画像なしの日本語番組とタイトル変更後の URL", async () => {
@@ -147,6 +176,12 @@ test("CLI は再生成でき、取得・解析失敗時は前回の出力を保�
   assert.deepEqual(await snapshot(), before);
   await writeFile(settings, '{"hiddenEpisodes":["episodes/0123456789ABCDEF0123456789abcdef.html"]}');
   await assert.rejects(run(), /hiddenEpisodes/);
+  assert.deepEqual(await snapshot(), before);
+  await writeFile(settings, '{"siteUrl":"http://podcast.example.com"}');
+  await assert.rejects(run(), /siteUrl/);
+  assert.deepEqual(await snapshot(), before);
+  await writeFile(settings, '{"siteUrl":"https://podcast.example.com/sub"}');
+  await assert.rejects(run(), /siteUrl/);
   assert.deepEqual(await snapshot(), before);
   await writeFile(settings, JSON.stringify({
     title: "夜のラジオ",
@@ -269,7 +304,8 @@ test("既存リンクは属性を引き継がず、表示 URL と無効なリン
     ' <a data-href="https://other.org">表示</a> https://user@example.org http://[bad');
   assert.deepEqual(html.match(/<a href="https?:.*?<\/a>/g),
     ['<a href="https://example.org/?x=1&amp;y=2">https://label.org</a>']);
-  assert.equal(html.match(/https:\/\/invalid.org/g).length, invalid.length);
+  const body = html.slice(html.indexOf("<body>"));
+  assert.equal(body.match(/https:\/\/invalid.org/g).length, invalid.length);
   assert.doesNotMatch(html, /onclick|target=|data-href|javascript:|data:text/);
   assert.match(html, /表示 https:\/\/user@example.org http:\/\/\[bad/);
 });
@@ -334,4 +370,223 @@ test("channel/lastBuildDate を描画入力と分けて UTC ミリ秒に正規�
   assert.equal("lastBuildDate" in doc1.show, false);
   assert.deepEqual(doc1.show, doc2.show);
   assert.equal(doc1.show.episodes[0].date, "Thu, 31 Dec 2026 23:00:00 +0900");
+});
+
+function parseHeadMeta(html) {
+  const meta = new Map();
+  const counts = new Map();
+  const headTags = [];
+  const eventAttrs = [];
+  let inHead = false;
+  new Parser({
+    onopentag(name, attributes) {
+      if (name === "head") {
+        inHead = true;
+        return;
+      }
+      for (const attr of Object.keys(attributes)) {
+        if (attr.toLowerCase().startsWith("on")) eventAttrs.push(`${name}:${attr}`);
+      }
+      if (!inHead) return;
+      headTags.push(name);
+      if (name !== "meta") return;
+      const key = attributes.property || attributes.name;
+      if (!key) return;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+      meta.set(key, attributes.content);
+    },
+    onclosetag(name) {
+      if (name === "head") inHead = false;
+    },
+  }).end(html);
+  return { meta, counts, headTags, eventAttrs };
+}
+
+test("トップと各回の head に重複なく Open Graph と X 向けメタデータを出力する", async () => {
+  const longText = "🎧".repeat(210);
+  const xml = `<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+    <title>元番組</title>
+    <description><![CDATA[<p>番組の   紹介文</p><p>${longText}</p>]]></description>
+    <itunes:image href="https://img.example.com/show.png?w=600&amp;h=600"/>
+    <item>
+      <guid>ep-1</guid>
+      <title>第1回</title>
+      <description><![CDATA[<p>導入の   文章</p><p><a href="https://example.org/ref">参考資料</a>\n\t${longText}</p>]]></description>
+      <enclosure url="https://audio.example.com/1.mp3"/>
+    </item>
+  </channel></rss>`;
+  const show = await parseFeed(xml);
+  const theme = appearance({ title: "表示用の番組名", siteUrl: "https://podcast.example.com/" }, "", "");
+  const [home, episode] = pages(show, theme);
+
+  const homeHead = parseHeadMeta(home.content);
+  assert.deepEqual(homeHead.eventAttrs, []);
+  for (const [key, count] of homeHead.counts) assert.equal(count, 1, key);
+  assert.equal(homeHead.meta.get("og:type"), "website");
+  assert.equal(homeHead.meta.get("og:site_name"), "表示用の番組名");
+  assert.equal(homeHead.meta.get("og:title"), "表示用の番組名");
+  assert.equal(homeHead.meta.get("og:image"), "https://img.example.com/show.png?w=600&h=600");
+  assert.equal(homeHead.meta.get("og:url"), "https://podcast.example.com/");
+  assert.equal(homeHead.meta.get("twitter:card"), "summary");
+  assert.equal(homeHead.meta.get("twitter:title"), homeHead.meta.get("og:title"));
+  assert.equal(homeHead.meta.get("twitter:description"), homeHead.meta.get("og:description"));
+  assert.equal(homeHead.meta.get("twitter:image"), homeHead.meta.get("og:image"));
+  assert.equal(Array.from(homeHead.meta.get("og:description")).length, 200);
+  assert.ok(homeHead.meta.get("og:description").startsWith("番組の 紹介文 🎧"));
+  assert.doesNotMatch(homeHead.meta.get("og:description"), /\s{2,}|\n/);
+
+  const epHead = parseHeadMeta(episode.content);
+  assert.deepEqual(epHead.eventAttrs, []);
+  for (const [key, count] of epHead.counts) assert.equal(count, 1, key);
+  assert.equal(epHead.meta.get("og:type"), "article");
+  assert.equal(epHead.meta.get("og:site_name"), "表示用の番組名");
+  assert.equal(epHead.meta.get("og:title"), "第1回 | 表示用の番組名");
+  assert.equal(epHead.meta.get("og:image"), "https://img.example.com/show.png?w=600&h=600");
+  assert.equal(epHead.meta.get("og:url"), `https://podcast.example.com/${episode.path}`);
+  assert.equal(epHead.meta.get("twitter:card"), "summary");
+  assert.equal(epHead.meta.get("twitter:title"), epHead.meta.get("og:title"));
+  assert.equal(epHead.meta.get("twitter:description"), epHead.meta.get("og:description"));
+  assert.equal(epHead.meta.get("twitter:image"), epHead.meta.get("og:image"));
+  assert.equal(Array.from(epHead.meta.get("og:description")).length, 200);
+  assert.ok(epHead.meta.get("og:description").startsWith("導入の 文章 参考資料 🎧"));
+  assert.ok(!epHead.meta.get("og:description").includes("example.org/ref"));
+  assert.ok(episode.content.includes('<a href="https://example.org/ref">参考資料</a>'));
+  assert.ok(episode.content.includes('src="https://audio.example.com/1.mp3"'));
+
+  const [noUrlHome, noUrlEpisode] = pages(show, appearance({ title: "表示用の番組名" }, "", ""));
+  assert.equal(parseHeadMeta(noUrlHome.content).meta.has("og:url"), false);
+  assert.equal(parseHeadMeta(noUrlEpisode.content).meta.has("og:url"), false);
+});
+
+test("説明や画像が欠落し、タイトルに引用符やタグに見える文字があっても安全に出力する", async () => {
+  const dangerousTitle = 'A "quoted" <script>alert(1)</script> & \'x\' onload=alert(1)';
+  const xml = `<rss version="2.0"><channel>
+    <title><![CDATA[${dangerousTitle}]]></title>
+    <description>   </description>
+    <image><url>javascript:alert(1)</url></image>
+    <item>
+      <guid>ep-empty</guid>
+      <title><![CDATA[回 "1" <img src=x onerror=alert(1)>]]></title>
+      <description>   </description>
+      <enclosure url="https://audio.example.com/1.mp3"/>
+    </item>
+  </channel></rss>`;
+  const show = await parseFeed(xml);
+  const [home, episode] = pages(show, appearance({}, "", ""));
+  for (const [pageResult, expectedTitle] of [
+    [home, dangerousTitle],
+    [episode, `回 "1" <img src=x onerror=alert(1)> | ${dangerousTitle}`],
+  ]) {
+    const parsed = parseHeadMeta(pageResult.content);
+    assert.deepEqual(parsed.eventAttrs, []);
+    assert.deepEqual([...new Set(parsed.headTags)].sort(), ["link", "meta", "title"]);
+    assert.equal(parsed.meta.get("og:title"), expectedTitle);
+    assert.equal(parsed.meta.get("twitter:title"), expectedTitle);
+    assert.equal(parsed.meta.has("og:description"), false);
+    assert.equal(parsed.meta.has("twitter:description"), false);
+    assert.equal(parsed.meta.has("og:image"), false);
+    assert.equal(parsed.meta.has("twitter:image"), false);
+    assert.equal(parsed.meta.has("og:url"), false);
+  }
+  const epWithShowDesc = await parseFeed(`<rss version="2.0"><channel>
+    <title>番組</title><description>番組の紹介文</description>
+    <item><guid>ep-no-desc</guid><title>説明なしの回</title><enclosure url="https://audio.example.com/1.mp3"/></item>
+  </channel></rss>`);
+  const [, epNoDesc] = pages(epWithShowDesc);
+  assert.equal(parseHeadMeta(epNoDesc.content).meta.has("og:description"), false);
+  assert.equal(parseHeadMeta(epNoDesc.content).meta.has("twitter:description"), false);
+});
+
+test("各回の itunes:image を検証し、共有画像だけ個別優先・番組カバー代替・両方欠落時省略にする", async () => {
+  const showCover = "https://img.example.com/show.png";
+  const epImage = "https://img.example.com/ep1.jpg?size=600&v=1";
+  const httpEpImage = "http://img.example.com/ep2.png";
+  const invalidImages = [
+    'href="javascript:alert(1)"',
+    'href="data:image/png;base64,AAA"',
+    'href="/relative.png"',
+    'href="//cdn.example.com/ep.png"',
+    'href="https://user:pass@img.example.com/ep.png"',
+    'href="ftp://img.example.com/ep.png"',
+    "",
+  ];
+  const xmlWithCover = `<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+    <title>番組</title>
+    <itunes:image href="${showCover}"/>
+    <item>
+      <guid>ep-https</guid><title>個別HTTPS</title>
+      <itunes:image href="${epImage.replace("&", "&amp;")}"/>
+      <enclosure url="https://audio.example.com/1.mp3"/>
+    </item>
+    <item>
+      <guid>ep-http</guid><title>個別HTTP</title>
+      <itunes:image href="${httpEpImage}"/>
+      <enclosure url="https://audio.example.com/2.mp3"/>
+    </item>
+    <item>
+      <guid>ep-none</guid><title>個別なし</title>
+      <enclosure url="https://audio.example.com/3.mp3"/>
+    </item>
+    ${invalidImages.map((attrs, i) => `<item>
+      <guid>ep-bad-${i}</guid><title>不正${i}</title>
+      <itunes:image ${attrs}/>
+      <enclosure url="https://audio.example.com/bad-${i}.mp3"/>
+    </item>`).join("")}
+  </channel></rss>`;
+
+  const show = await parseFeed(xmlWithCover);
+  assert.equal(show.episodes[0].image, epImage);
+  assert.equal(show.episodes[1].image, httpEpImage);
+  assert.equal("image" in show.episodes[2], false);
+  for (let i = 0; i < invalidImages.length; i++) {
+    assert.equal("image" in show.episodes[3 + i], false);
+  }
+
+  const rendered = [...pages(show)];
+  const home = rendered[0];
+  const homeHead = parseHeadMeta(home.content);
+  assert.equal(homeHead.meta.get("og:image"), showCover);
+  assert.equal(homeHead.meta.get("twitter:image"), showCover);
+  assert.ok(!home.content.includes(epImage));
+
+  const ep0 = rendered[1];
+  const ep0Head = parseHeadMeta(ep0.content);
+  assert.equal(ep0Head.meta.get("og:image"), epImage);
+  assert.equal(ep0Head.meta.get("twitter:image"), epImage);
+  const ep0Body = ep0.content.slice(ep0.content.indexOf("<body>"));
+  assert.ok(ep0Body.includes(`src="${showCover}"`));
+  assert.ok(!ep0Body.includes(epImage));
+
+  const ep1Head = parseHeadMeta(rendered[2].content);
+  assert.equal(ep1Head.meta.get("og:image"), httpEpImage);
+  assert.equal(ep1Head.meta.get("twitter:image"), httpEpImage);
+
+  for (const fallbackPage of rendered.slice(3)) {
+    const head = parseHeadMeta(fallbackPage.content);
+    assert.equal(head.meta.get("og:image"), showCover);
+    assert.equal(head.meta.get("twitter:image"), showCover);
+  }
+
+  const xmlWithoutCover = `<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+    <title>番組</title>
+    <item>
+      <guid>ep-only</guid><title>個別のみ</title>
+      <itunes:image href="${epImage.replace("&", "&amp;")}"/>
+      <enclosure url="https://audio.example.com/1.mp3"/>
+    </item>
+    <item>
+      <guid>ep-neither</guid><title>画像なし</title>
+      <itunes:image href="https://user:pass@img.example.com/secret.png"/>
+      <enclosure url="https://audio.example.com/2.mp3"/>
+    </item>
+  </channel></rss>`;
+  const noCoverShow = await parseFeed(xmlWithoutCover);
+  const [noCoverHome, onlyEp, neitherEp] = pages(noCoverShow);
+  assert.equal(parseHeadMeta(noCoverHome.content).meta.has("og:image"), false);
+  assert.equal(parseHeadMeta(noCoverHome.content).meta.has("twitter:image"), false);
+  assert.equal(parseHeadMeta(onlyEp.content).meta.get("og:image"), epImage);
+  assert.equal(parseHeadMeta(onlyEp.content).meta.get("twitter:image"), epImage);
+  assert.ok(!onlyEp.content.slice(onlyEp.content.indexOf("<body>")).includes("<img"));
+  assert.equal(parseHeadMeta(neitherEp.content).meta.has("og:image"), false);
+  assert.equal(parseHeadMeta(neitherEp.content).meta.has("twitter:image"), false);
 });
