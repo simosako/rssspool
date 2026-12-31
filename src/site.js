@@ -50,7 +50,23 @@ function cover(show) {
 
 export const defaultPodcastLabel = "PODCAST";
 
-function home(show, siteUrl, podcastLabel = defaultPodcastLabel) {
+function entries(episodes) {
+  return h("ol", null, episodes.map((episode) =>
+    h("li", null, h("a", { href: episode.path },
+      date(episode), h("b", null, episode.title), h("i", { "aria-hidden": "true" }, "→")))));
+}
+
+function navigation(page, pages) {
+  const link = (target, label, rel) => h("a", { href: listPath(target), rel }, label);
+  return h("nav", { class: "pages", "aria-label": "ページ移動" },
+    page > 2 && link(1, "先頭", "first"),
+    page > 1 && link(page - 1, "前へ", "prev"),
+    h("span", { "aria-current": "page" }, `${page} / ${pages}`),
+    page < pages && link(page + 1, "次へ", "next"),
+    page < pages - 1 && link(pages, "末尾", "last"));
+}
+
+function home(show, { page: number, pages, total }, siteUrl, podcastLabel = defaultPodcastLabel) {
   return page({
     title: show.title,
     css: "style.css",
@@ -68,10 +84,25 @@ function home(show, siteUrl, podcastLabel = defaultPodcastLabel) {
         show.author && h("strong", null, show.author),
         h("p", null, show.description),
         show.episodes[0] && h("a", { class: "listen", href: show.episodes[0].path }, "▶　エピソードを聴く"))),
-    h("h2", null, "エピソード", h("span", null, show.episodes.length)),
-    h("ol", null, show.episodes.map((episode) =>
-      h("li", null, h("a", { href: episode.path },
-        date(episode), h("b", null, episode.title), h("i", { "aria-hidden": "true" }, "→"))))));
+    h("h2", null, "エピソード", h("span", null, total)),
+    pages > 1 && navigation(number, pages),
+    entries(show.episodes));
+}
+
+function archive(show, { page: number, pages }, siteUrl) {
+  return page({
+    title: `${show.title} (${number}/${pages})`,
+    css: "style.css",
+    type: "website",
+    siteName: show.title,
+    description: show.description,
+    image: show.cover,
+    url: canonicalUrl(siteUrl, listPath(number)),
+  },
+    h("nav", null, h("a", { href: "index.html" }, "←　", cover(show), show.title)),
+    h("h1", null, "エピソード"),
+    navigation(number, pages),
+    entries(show.episodes));
 }
 
 function detail(show, episode, siteUrl) {
@@ -96,6 +127,20 @@ function detail(show, episode, siteUrl) {
 }
 
 export const episodePathPattern = /^episodes\/[a-f0-9]{32}\.html$/;
+export const listPathPattern = /^page-(?:[2-9]|[1-9]\d+)\.html$/;
+
+export function listPath(page) {
+  return page === 1 ? "index.html" : `page-${page}.html`;
+}
+
+export function paginate(total, perPage) {
+  const size = perPage ?? Math.max(total, 1);
+  const pages = Math.max(1, Math.ceil(total / size));
+  return Array.from({ length: pages }, (_, index) => {
+    const start = index * size;
+    return { page: index + 1, pages, total, start, end: Math.min(start + size, total) };
+  });
+}
 
 function normalizeSiteUrl(value) {
   if (typeof value !== "string" || !/^https:\/\/[^/]/i.test(value) || /[\s\\@?#\p{Cc}]/u.test(value) || !URL.canParse(value)) {
@@ -113,11 +158,11 @@ export function appearance(config, base, custom) {
     throw new Error("rssspool.json: オブジェクトを指定してください。");
   }
   for (const key of Object.keys(config)) {
-    if (key !== "title" && key !== "accentColor" && key !== "hiddenEpisodes" && key !== "siteUrl" && key !== "podcastLabel") {
+    if (key !== "title" && key !== "accentColor" && key !== "hiddenEpisodes" && key !== "siteUrl" && key !== "podcastLabel" && key !== "episodesPerPage") {
       throw new Error(`rssspool.json: 未知の項目 ${key}`);
     }
   }
-  const { title, accentColor, hiddenEpisodes, siteUrl, podcastLabel } = config;
+  const { title, accentColor, hiddenEpisodes, siteUrl, podcastLabel, episodesPerPage } = config;
   if (title !== undefined && (typeof title !== "string" || !title.trim())) {
     throw new Error("rssspool.json: title は空でない文字列にしてください。");
   }
@@ -137,6 +182,9 @@ export function appearance(config, base, custom) {
   if (podcastLabel !== undefined && typeof podcastLabel !== "string") {
     throw new Error("rssspool.json: podcastLabel は文字列で指定してください。");
   }
+  if (episodesPerPage !== undefined && (!Number.isSafeInteger(episodesPerPage) || episodesPerPage <= 0)) {
+    throw new Error("rssspool.json: episodesPerPage は正の整数で指定してください。");
+  }
   const normalizedPodcastLabel = podcastLabel === undefined ? defaultPodcastLabel : podcastLabel.trim();
   const normalizedSiteUrl = siteUrl === undefined ? undefined : normalizeSiteUrl(siteUrl);
   const accent = accentColor && `:root { --accent: ${accentColor}; }`;
@@ -146,6 +194,7 @@ export function appearance(config, base, custom) {
     hiddenEpisodes: hiddenEpisodes ? [...new Set(hiddenEpisodes)].sort() : [],
     siteUrl: normalizedSiteUrl,
     ...(normalizedPodcastLabel !== defaultPodcastLabel ? { podcastLabel: normalizedPodcastLabel } : {}),
+    ...(episodesPerPage !== undefined ? { episodesPerPage } : {}),
   };
 }
 
@@ -155,9 +204,12 @@ export function visibleEpisodes(episodes, hiddenEpisodes = []) {
   return episodes.filter((episode) => !hidden.has(episode.path));
 }
 
-export function indexPage(show, { title, hiddenEpisodes, siteUrl, podcastLabel } = {}) {
-  const episodes = visibleEpisodes(show.episodes, hiddenEpisodes);
-  return { path: "index.html", content: home({ ...show, title: title ?? show.title, episodes }, siteUrl, podcastLabel) };
+export function listPage(show, list, { title, siteUrl, podcastLabel } = {}) {
+  const view = title ? { ...show, title } : show;
+  return {
+    path: listPath(list.page),
+    content: list.page === 1 ? home(view, list, siteUrl, podcastLabel) : archive(view, list, siteUrl),
+  };
 }
 
 export function episodePage(show, episode, { title, siteUrl } = {}) {
@@ -166,7 +218,8 @@ export function episodePage(show, episode, { title, siteUrl } = {}) {
 
 export function* pages(show, theme = {}) {
   const episodes = visibleEpisodes(show.episodes, theme.hiddenEpisodes);
-  const visible = { ...show, episodes };
-  yield indexPage(visible, theme);
+  for (const list of paginate(episodes.length, theme.episodesPerPage)) {
+    yield listPage({ ...show, episodes: episodes.slice(list.start, list.end) }, list, theme);
+  }
   for (const episode of episodes) yield episodePage(show, episode, theme);
 }
