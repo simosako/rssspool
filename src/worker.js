@@ -15,6 +15,7 @@ import config from "../rssspool.json";
 import custom from "../custom.css";
 
 const batchSize = 20;
+const parserVersion = 2;
 
 function logPublication(event, job, stage, extra = {}) {
   const { version, position, total } = job ?? {};
@@ -33,7 +34,7 @@ export class Publisher extends DurableObject {
   publishing = false;
   config = config;
   custom = custom;
-  format = 1;
+  format = 2;
   url = this.env.RSS_URL;
   gcBatchSize = 500;
   gcChunkSize = 100;
@@ -192,7 +193,8 @@ export class Publisher extends DurableObject {
     const styleChanged = !sql.exec("SELECT 1 FROM published_style WHERE id = 1 AND hash = ?", styleHash).toArray().length;
     const validators = previous && JSON.parse(previous.validators);
     const url = this.url;
-    const result = await requestFeed(url, !force && validators?.url === url ? validators : undefined);
+    const migrating = validators?.parserVersion !== parserVersion;
+    const result = await requestFeed(url, !force && !migrating && validators.url === url ? validators : undefined);
     if (!result && !previous.pending && !styleChanged) return null;
 
     const saved = new Map(sql.exec("SELECT id, data FROM episodes").toArray().map(row => [row.id, row.data]));
@@ -218,13 +220,13 @@ export class Publisher extends DurableObject {
     const { episodes, ...info } = result.show;
     const merged = mergeEpisodes(episodes, history);
     const data = JSON.stringify({ info, order: merged.map(({ id }) => id) });
-    const checks = JSON.stringify(result.validators);
+    const checks = JSON.stringify({ ...result.validators, parserVersion });
     const changedEpisodes = [];
     for (const episode of episodes) {
       const value = JSON.stringify(episode);
       if (saved.get(episode.id) !== value) changedEpisodes.push([episode.id, value]);
     }
-    const pending = force || styleChanged || Boolean(previous?.pending) || previous?.data !== data || changedEpisodes.length > 0;
+    const pending = force || migrating || styleChanged || Boolean(previous?.pending) || previous?.data !== data || changedEpisodes.length > 0;
     if (!pending) {
       if (checks !== previous.validators) {
         sql.exec("INSERT OR REPLACE INTO feed VALUES (1, ?, ?, 0)", data, checks);
@@ -433,7 +435,9 @@ export class Publisher extends DurableObject {
       let show;
       stage = "sync";
       const previous = job;
-      if (!job || job.url !== this.url || job.phase === "obsolete") {
+      const needsReparse = job && job.format !== this.format &&
+        JSON.parse(sql.exec("SELECT validators FROM feed WHERE id = 1").one().validators).parserVersion !== parserVersion;
+      if (!job || needsReparse || job.url !== this.url || job.phase === "obsolete") {
         if (job) {
           storage.transactionSync(() => {
             sql.exec("UPDATE publication SET phase = 'obsolete'");

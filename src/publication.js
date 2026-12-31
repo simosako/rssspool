@@ -145,6 +145,7 @@ export function episodeFingerprint(format, info, episode, theme) {
     episode.date,
     episode.audio ?? null,
     episode.description,
+    episode.links ?? [],
   ]));
 }
 

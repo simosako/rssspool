@@ -1108,3 +1108,68 @@ it("移行後に公開対象だけで旧形式を再構成して切り戻しで�
   expect(await (await get("/style.css")).text()).toBe(copied.get("style.css"));
   expect(await query(stub, "SELECT count(*) AS n FROM episodes")).toEqual([{ n: 3 }]);
 });
+
+function linkedFeed(href) {
+  return feed("今回").replace("</item>", `<description><![CDATA[<a href="${href}">参考資料</a>]]></description></item>`)
+    .replace("</channel>", "<item><guid>past</guid><title>過去回</title><description>資料 https://example.org/past</description></item></channel>");
+}
+
+it("旧解析形式の移行失敗時は旧版を保ち、再取得成功後は掲載外の本文もリンク化して条件付き取得に戻す", async () => {
+  vi.spyOn(AbortSignal, "timeout").mockImplementation(() => new AbortController().signal);
+  const stub = bindings.PUBLISHER.getByName("show");
+  const xml = linkedFeed("https://example.org/new");
+  const [current, past] = (await parseFeed(xml)).episodes;
+  const headers = { ETag: '"v1"' };
+  const request = vi.spyOn(globalThis, "fetch")
+    .mockImplementationOnce(async () => new Response(xml.replace(/<a .*?>参考資料<\/a>/, "参考資料"), { headers }))
+    .mockImplementationOnce(async () => new Response("invalid"))
+    .mockImplementationOnce(async () => new Response(xml.replace(/<item><guid>past.*?<\/item>/, ""), { headers }))
+    .mockImplementationOnce(async () => new Response(null, { status: 304 }));
+  await runInDurableObject(stub, publisher => { publisher.format = 1; });
+  expect(await stub.publish(false)).toBe(200);
+  await query(stub, "UPDATE feed SET validators = ?", JSON.stringify({ url: env.RSS_URL, etag: headers.ETag }));
+  await evictDurableObject(stub);
+  const before = await (await get("/" + current.path)).text();
+  expect(before).not.toContain("example.org/new");
+  expect(await stub.publish(false)).toBe(502);
+  expect(await (await get("/" + current.path)).text()).toBe(before);
+  expect(await stub.publish(false)).toBe(200);
+  for (const [, { headers }] of request.mock.calls.slice(1)) {
+    expect(headers.has("If-None-Match")).toBe(false);
+    expect(headers.has("If-Modified-Since")).toBe(false);
+  }
+  expect(await (await get("/" + current.path)).text()).toContain('<a href="https://example.org/new">参考資料</a>');
+  expect(await (await get("/" + past.path)).text()).toContain('資料 <a href="https://example.org/past">https://example.org/past</a>');
+  expect(await stub.publish(false)).toBe(204);
+  expect(request.mock.calls[3][1].headers.get("If-None-Match")).toBe(headers.ETag);
+});
+
+it("宛先だけの変更は同じパスの対象回だけを再生成する", async () => {
+  const stub = bindings.PUBLISHER.getByName("show");
+  const xml = linkedFeed("https://example.org/new");
+  const [episode] = (await parseFeed(xml)).episodes;
+  vi.spyOn(globalThis, "fetch")
+    .mockImplementationOnce(async () => new Response(xml.replace("/new", "/old")))
+    .mockImplementationOnce(async () => new Response(xml));
+  expect(await stub.publish(false)).toBe(200);
+  const put = vi.spyOn(Object.getPrototypeOf(env.SITE), "put");
+  expect(await stub.publish(false)).toBe(200);
+  expect(put.mock.calls.map(([key]) => key.replace(/^[^/]+\//, ""))).toEqual([episode.path, "manifest.json", "current"]);
+  expect(await (await get("/" + episode.path)).text()).toContain('<a href="https://example.org/new">参考資料</a>');
+});
+
+it("旧解析形式で中断した公開は保存済みの本文だけで再開せず RSS を再取得する", async () => {
+  const stub = bindings.PUBLISHER.getByName("show");
+  const xml = linkedFeed("https://example.org/new");
+  const request = vi.spyOn(globalThis, "fetch")
+    .mockImplementationOnce(async () => new Response(xml.replace(/<a .*?>参考資料<\/a>/, "参考資料")))
+    .mockImplementationOnce(async () => new Response(xml));
+  vi.spyOn(Object.getPrototypeOf(env.SITE), "put").mockRejectedValueOnce(new Error("failed"));
+  expect(await stub.publish(false)).toBe(502);
+  await query(stub, "UPDATE publication SET format = 1");
+  await query(stub, "UPDATE feed SET validators = ?", JSON.stringify({ url: env.RSS_URL, etag: '"old"' }));
+  expect(await stub.publish(false)).toBe(200);
+  expect(request).toHaveBeenCalledTimes(2);
+  const [episode] = (await parseFeed(xml)).episodes;
+  expect(await (await get("/" + episode.path)).text()).toContain('<a href="https://example.org/new">参考資料</a>');
+});

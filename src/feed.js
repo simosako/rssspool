@@ -1,3 +1,4 @@
+import { episodeDescription } from "./description.js";
 import { XMLParser, XMLValidator } from "fast-xml-parser";
 
 const parser = new XMLParser({
@@ -20,7 +21,11 @@ function mediaUrl(value) {
 }
 
 function description(entry) {
-  return (text(entry.description) || text(entry["itunes:summary"]) || text(entry["content:encoded"]))
+  return text(entry.description) || text(entry["itunes:summary"]) || text(entry["content:encoded"]);
+}
+
+function showDescription(entry) {
+  return description(entry)
     .replace(/<\/?(?:p|br|li|div)\b[^<>]*>/gi, "\n")
     .replace(/<\/?[a-z][^<>]*>/gi, "")
     .replace(/&nbsp;/g, " ")
@@ -54,13 +59,13 @@ export async function parseFeed(xml) {
     episodes.push({
       id, audio, path: await episodePath(id),
       title: text(item.title),
-      description: description(item),
+      ...episodeDescription(description(item)),
       date: text(item.pubDate),
     });
   }
   return {
     title, episodes,
-    description: description(channel),
+    description: showDescription(channel),
     author: text(channel["itunes:author"]),
     cover: mediaUrl(channel["itunes:image"]?.["@_href"]) || mediaUrl(text(channel.image?.url)),
   };
