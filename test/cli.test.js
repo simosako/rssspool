@@ -50,9 +50,17 @@ function createTtyInput(lines) {
   return Object.assign(Readable.from(lines), { isTTY: true });
 }
 
-async function runSubprocess(args, cwd) {
+async function runSubprocess(args, cwd, extraEnv = {}) {
+  const env = {
+    ...process.env,
+    LANG: "en_US.UTF-8",
+    LC_ALL: "",
+    LC_MESSAGES: "",
+    RSSSPOOL_LANG: "",
+    ...extraEnv,
+  };
   try {
-    const { stdout, stderr } = await execFileAsync(process.execPath, [cliPath, ...args], { cwd });
+    const { stdout, stderr } = await execFileAsync(process.execPath, [cliPath, ...args], { cwd, env });
     return { code: 0, stdout, stderr };
   } catch (error) {
     return { code: error.code ?? 1, stdout: error.stdout ?? "", stderr: error.stderr ?? "" };
@@ -215,6 +223,7 @@ test("rssspool init は非対話・対話の両方で独立プロジェクトを
   const stderr = createCapture();
   const code = await runCli(["init", "."], {
     cwd: emptyDir,
+    env: { LANG: "en_US.UTF-8" },
     stdin: createTtyInput(["  https://example.org/podcast.xml  \n"]),
     stdout: stdout.stream,
     stderr: stderr.stream,
@@ -433,6 +442,7 @@ test("npm pack の配布ファイルは必要最小限に限定され、ライ�
     "src/description.js",
     "src/feed.js",
     "src/generate.js",
+    "src/i18n.js",
     "src/publication.js",
     "src/site.js",
     "src/style.css",
@@ -458,4 +468,119 @@ test("npm pack の配布ファイルは必要最小限に限定され、ライ�
   ]) {
     assert.ok(!paths.some((entry) => forbidden.test(entry)), `unexpected packed file matching ${forbidden}`);
   }
+});
+
+test("CLI の操作言語はサイトから独立し、優先順位・前後指定・全案内・エラー翻訳・秘密保護を満たす", async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "rssspool-cli-i18n-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+
+  const server = createServer((_, response) => {
+    response.statusCode = 200;
+    response.end(sampleFeed);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const feedUrl = `http://127.0.0.1:${server.address().port}/feed.xml`;
+
+  const jaHelpBefore = await runSubprocess(["--lang", "ja", "--help"], cwd, { LANG: "en_US.UTF-8" });
+  assert.equal(jaHelpBefore.code, 0);
+  assert.match(jaHelpBefore.stdout, /使い方: rssspool/);
+
+  const jaHelpAfter = await runSubprocess(["preview", "--lang=ja", "--help"], cwd, { LANG: "en_US.UTF-8" });
+  assert.equal(jaHelpAfter.code, 0);
+  assert.match(jaHelpAfter.stdout, /静的サイトを生成/);
+
+  const priorityJa = await runSubprocess(["--lang", "ja", "help"], cwd, { RSSSPOOL_LANG: "en", LANG: "ja_JP.UTF-8" });
+  assert.match(priorityJa.stdout, /使い方:/);
+  const priorityEn = await runSubprocess(["help"], cwd, { RSSSPOOL_LANG: "en", LANG: "ja_JP.UTF-8" });
+  assert.match(priorityEn.stdout, /Usage:/);
+  const priorityOs = await runSubprocess(["help"], cwd, { LANG: "ja_JP.UTF-8" });
+  assert.match(priorityOs.stdout, /使い方:/);
+  const unsupportedEnv = await runSubprocess(["help"], cwd, { RSSSPOOL_LANG: "fr", LANG: "ja_JP.UTF-8" });
+  assert.match(unsupportedEnv.stdout, /使い方:/);
+  const unsupportedBoth = await runSubprocess(["help"], cwd, { RSSSPOOL_LANG: "fr", LANG: "de_DE.UTF-8" });
+  assert.match(unsupportedBoth.stdout, /Usage:/);
+
+  for (const [cmd, jaPattern, enPattern] of [
+    ["init", /独立した番組サイト/, /standalone podcast/],
+    ["preview", /静的サイトを生成/, /local static site/],
+    ["doctor", /読み取り専用で診断/, /read-only diagnostics/],
+    ["deploy", /公開計画を承認/, /Confirm deployment plan/],
+    ["sync", /手動更新を要求/, /manual publication/],
+  ]) {
+    const jaRes = await runSubprocess([cmd, "--help", "--lang", "ja"], cwd);
+    const enRes = await runSubprocess([cmd, "--help", "--lang", "en"], cwd);
+    assert.equal(jaRes.code, 0);
+    assert.equal(enRes.code, 0);
+    assert.match(jaRes.stdout, jaPattern);
+    assert.match(enRes.stdout, enPattern);
+  }
+
+  for (const args of [
+    ["--lang", "fr", "init", "should-not-exist", "--rss", feedUrl],
+    ["--lang=ja-JP", "init", "should-not-exist", "--rss", feedUrl],
+    ["--lang"],
+    ["--lang=https://alice:langsecret@example.com/feed.xml", "help"],
+  ]) {
+    const res = await runSubprocess(args, cwd, { LANG: "ja_JP.UTF-8" });
+    assert.notEqual(res.code, 0);
+    assert.match(res.stderr, /en.*ja/);
+    assert.ok(!res.stderr.includes("langsecret"));
+    assert.ok(!res.stdout.includes("langsecret"));
+  }
+  assert.ok(!(await readdir(cwd)).includes("should-not-exist"));
+
+  const initJa = await runSubprocess(["init", "en-show", "--rss", feedUrl, "--lang", "ja"], cwd, { LANG: "ja_JP.UTF-8" });
+  assert.equal(initJa.code, 0, initJa.stderr);
+  assert.match(initJa.stdout, /RssSpool プロジェクトを作成しました/);
+  const projectDir = join(cwd, "en-show");
+  assert.deepEqual(JSON.parse(await readFile(join(projectDir, "rssspool.json"), "utf8")), {});
+
+  const previewJa = await runSubprocess(["preview", "--lang", "ja"], projectDir);
+  assert.equal(previewJa.code, 0, previewJa.stderr);
+  assert.match(previewJa.stdout, /Sample Show（2 件）を生成しました/);
+  const snapshot = async () => {
+    const distDir = join(projectDir, "dist");
+    const epFiles = (await readdir(join(distDir, "episodes"))).sort();
+    return {
+      index: await readFile(join(distDir, "index.html"), "utf8"),
+      css: await readFile(join(distDir, "style.css"), "utf8"),
+      episodes: await Promise.all(epFiles.map((file) => readFile(join(distDir, "episodes", file), "utf8"))),
+    };
+  };
+  const afterJa = await snapshot();
+  assert.match(afterJa.index, /^<!doctype html><html lang="en">/);
+
+  const previewEn = await runSubprocess(["preview", "--lang", "en"], projectDir);
+  assert.equal(previewEn.code, 0, previewEn.stderr);
+  assert.match(previewEn.stdout, /Generated Sample Show \(2 episodes\)/);
+  assert.deepEqual(await snapshot(), afterJa);
+  assert.deepEqual(JSON.parse(await readFile(join(projectDir, "rssspool.json"), "utf8")), {});
+
+  await writeFile(join(projectDir, "rssspool.json"), '{"language":"ja-JP"}');
+  const badConfigJa = await runSubprocess(["preview", "--lang", "ja"], projectDir);
+  const badConfigEn = await runSubprocess(["preview", "--lang", "en"], projectDir);
+  assert.equal(badConfigJa.code, badConfigEn.code);
+  assert.notEqual(badConfigJa.code, 0);
+  assert.match(badConfigJa.stderr, /language.*"en".*"ja"/);
+  assert.match(badConfigEn.stderr, /language.*"en".*"ja"/);
+
+  const syncJa = await runSubprocess(["sync", "--lang", "ja"], projectDir);
+  const syncEn = await runSubprocess(["sync", "--lang", "en"], projectDir);
+  assert.equal(syncJa.code, syncEn.code);
+  assert.notEqual(syncJa.code, 0);
+  assert.match(syncJa.stderr, /公開先は記録されていません/);
+  assert.match(syncEn.stderr, /No deployed target/);
+
+  await writeFile(join(projectDir, "rssspool.json"), "{}");
+  const netJa = await runSubprocess(["preview", "--lang", "ja", "--rss", "http://127.0.0.1:1/test"], projectDir);
+  const netEn = await runSubprocess(["preview", "--lang", "en", "--rss", "http://127.0.0.1:1/test"], projectDir);
+  assert.equal(netJa.code, 1);
+  assert.equal(netEn.code, 1);
+  assert.match(netJa.stderr, /RSS フィードへの接続に失敗しました/);
+  assert.match(netJa.stderr, /URL/);
+  assert.ok(!netJa.stderr.includes("fetch failed"));
+  assert.match(netEn.stderr, /Failed to connect to the RSS feed URL/);
+  assert.match(netEn.stderr, /URL/);
+  assert.ok(!netEn.stderr.includes("fetch failed"));
 });

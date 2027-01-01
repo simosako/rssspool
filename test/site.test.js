@@ -115,12 +115,28 @@ test("表示設定の形式と項目名を検証する", () => {
     { episodesPerPage: null },
     { episodesPerPage: [] },
     { episodesPerPage: [25] },
-    { episodesPerPage: { count: 25 } }]) {
+    { episodesPerPage: { count: 25 } },
+    { language: null },
+    { language: "" },
+    { language: " " },
+    { language: "ja-JP" },
+    { language: "en-US" },
+    { language: "JA" },
+    { language: "EN" },
+    { language: "fr" },
+    { language: 123 },
+    { language: true },
+    { language: ["ja"] },
+    { language: { code: "ja" } }]) {
     assert.throws(() => appearance(value, "", ""), /rssspool.json/);
   }
   assert.throws(() => appearance({ siteUrl: "http://podcast.example.com" }, "", ""), /siteUrl/);
   assert.throws(() => appearance({ podcastLabel: 123 }, "", ""), /podcastLabel/);
   assert.throws(() => appearance({ episodesPerPage: "25" }, "", ""), /episodesPerPage/);
+  assert.throws(() => appearance({ language: "ja-JP" }, "", ""), /language/);
+  assert.equal("language" in appearance({}, "", ""), false);
+  assert.equal(appearance({ language: "en" }, "", "").language, "en");
+  assert.equal(appearance({ language: "ja" }, "", "").language, "ja");
   const pathA = "episodes/0123456789abcdef0123456789abcdef.html";
   const pathB = "episodes/fedcba9876543210fedcba9876543210.html";
   assert.deepEqual(appearance({}, "", "").hiddenEpisodes, []);
@@ -206,7 +222,7 @@ test("分割した一覧に移動・現在位置・総ページ数を出し、�
   const show = await parseFeed(xml);
   const [a, b, c, d, e, f] = show.episodes;
   const base = { siteUrl: "https://podcast.example.com", hiddenEpisodes: [a.path] };
-  const theme = appearance({ ...base, episodesPerPage: 2 }, "", "");
+  const theme = appearance({ ...base, episodesPerPage: 2, language: "ja" }, "", "");
   const output = [...pages(show, theme)];
   assert.deepEqual(output.map(({ path }) => path), ["index.html", "page-2.html", "page-3.html", b.path, c.path, d.path, e.path, f.path]);
   const [home, second, third] = output;
@@ -240,7 +256,7 @@ test("分割した一覧に移動・現在位置・総ページ数を出し、�
   assert.equal(secondHead.meta.get("twitter:image"), secondHead.meta.get("og:image"));
   assert.equal(parseHeadMeta(third.content).meta.get("og:url"), "https://podcast.example.com/page-3.html");
 
-  const [fullHome, fullEpisode] = pages(show, appearance(base, "", ""));
+  const [fullHome, fullEpisode] = pages(show, appearance({ ...base, language: "ja" }, "", ""));
   const header = (html) => html.slice(0, html.indexOf("<ol>")).replace(/<nav class="pages"[^>]*>.*<\/nav>/, "");
   assert.equal(header(home.content), fullHome.content.slice(0, fullHome.content.indexOf("<ol>")));
   const homeHead = parseHeadMeta(home.content);
@@ -256,10 +272,10 @@ test("分割した一覧に移動・現在位置・総ページ数を出し、�
 });
 
 test("ページ移動は同じ移動先をまとめてリンク数を一定にし、一覧が一つのときは要素を作らない", () => {
-  const render = (count, perPage, page) => {
+  const render = (count, perPage, page, language = "ja") => {
     const show = syntheticShow(count);
     const list = paginate(count, perPage)[page - 1];
-    return listPage({ ...show, episodes: show.episodes.slice(list.start, list.end) }, list).content;
+    return listPage({ ...show, episodes: show.episodes.slice(list.start, list.end) }, list, { language }).content;
   };
   const links = (html) => [...html.matchAll(/<a href="([^"]+)" rel="(\w+)">([^<]+)<\/a>/g)].map((match) => [match[1], match[2], match[3]]);
   const position = (html) => html.match(/<span aria-current="page">([^<]+)<\/span>/)?.[1];
@@ -293,9 +309,9 @@ test("ページ移動は同じ移動先をまとめてリンク数を一定に�
   const split = [...pages(four, hidden)];
   assert.deepEqual(split.map(({ path }) => path), ["index.html", "page-2.html", four.episodes[0].path, four.episodes[2].path, four.episodes[3].path]);
   assert.deepEqual(split.map(({ content }) => listedPaths(content)).slice(0, 2), [[four.episodes[0].path, four.episodes[2].path], [four.episodes[3].path]]);
-  assert.equal(split[0].content.match(/<h2>エピソード<span>(\d+)<\/span>/)[1], "3");
-  assert.deepEqual(links(split[0].content), [["page-2.html", "next", "次へ"]]);
-  assert.deepEqual(links(split[1].content), [["index.html", "prev", "前へ"]]);
+  assert.equal(split[0].content.match(/<h2>Episodes<span>(\d+)<\/span>/)[1], "3");
+  assert.deepEqual(links(split[0].content), [["page-2.html", "next", "Next"]]);
+  assert.deepEqual(links(split[1].content), [["index.html", "prev", "Previous"]]);
 
   const allHidden = [...pages(four, appearance({ episodesPerPage: 2, hiddenEpisodes: four.episodes.map(({ path }) => path) }, "", ""))];
   assert.deepEqual(allHidden.map(({ path }) => path), ["index.html"]);
@@ -321,7 +337,7 @@ test("危険な URL と不正な入力を除外する", async () => {
   const show = await parseFeed(unsafe);
   assert.equal(show.cover, undefined);
   assert.equal(show.episodes[0].audio, undefined);
-  await assert.rejects(parseFeed(feed.replace(item, item + item)), /重複/);
+  await assert.rejects(parseFeed(feed.replace(item, item + item)), /Duplicate/i);
   await assert.rejects(parseFeed(`<!DOCTYPE rss>${feed}`), /XML/);
 });
 
@@ -464,7 +480,7 @@ test("hiddenEpisodes で先頭回と全回を除外し、残存ファイルを�
   const hideFirstHtml = await readFile(`${output}/index.html`, "utf8");
   assert.ok(!hideFirstHtml.includes(first.path));
   assert.match(hideFirstHtml, new RegExp(`class="listen" href="${second.path}"`));
-  assert.match(hideFirstHtml, /<h2>エピソード<span>1<\/span><\/h2>/);
+  assert.match(hideFirstHtml, /<h2>Episodes<span>1<\/span><\/h2>/);
 
   await writeFile(settings, JSON.stringify({ hiddenEpisodes: [first.path, second.path] }));
   await run();
@@ -473,7 +489,7 @@ test("hiddenEpisodes で先頭回と全回を除外し、残存ファイルを�
   assert.match(hideAllHtml, /<h1>番組<\/h1>/);
   assert.ok(!hideAllHtml.includes('class="listen"'));
   assert.ok(!hideAllHtml.includes("episodes/"));
-  assert.match(hideAllHtml, /<h2>エピソード<span>0<\/span><\/h2>/);
+  assert.match(hideAllHtml, /<h2>Episodes<span>0<\/span><\/h2>/);
   assert.ok((await readFile(`${output}/style.css`, "utf8")).includes("box-sizing"));
 
   await writeFile(settings, JSON.stringify({ hiddenEpisodes: [] }));
@@ -510,9 +526,9 @@ test("episodesPerPage でローカル生成を分割して相対リンクで移�
   assert.deepEqual(await files(), [".rssspool", "episodes", "index.html", "page-2.html", "page-3.html", "style.css"]);
   const [home, second, third] = await Promise.all(["index.html", "page-2.html", "page-3.html"].map(read));
   assert.deepEqual([home, second, third].map(listedPaths), [[a.path, b.path], [c.path, d.path], [e.path]]);
-  assert.match(home, /href="page-2\.html" rel="next">次へ<\/a><a href="page-3\.html" rel="last">末尾/);
-  assert.match(second, /<a href="index\.html" rel="prev">前へ<\/a>.*<a href="page-3\.html" rel="next">次へ/s);
-  assert.match(third, /<a href="index\.html" rel="first">先頭<\/a>/);
+  assert.match(home, /href="page-2\.html" rel="next">Next<\/a><a href="page-3\.html" rel="last">Last/);
+  assert.match(second, /<a href="index\.html" rel="prev">Previous<\/a>.*<a href="page-3\.html" rel="next">Next/s);
+  assert.match(third, /<a href="index\.html" rel="first">First<\/a>/);
   for (const [path, html] of [["index.html", home], ["page-2.html", second], ["page-3.html", third], [c.path, await read(c.path)]]) {
     for (const [, href] of html.matchAll(/href="([^"]+)"/g)) {
       if (/^https?:/.test(href)) continue;
@@ -915,4 +931,135 @@ test("トップの podcastLabel を条件付きで描画し、他の表示内容
   const [restoredHome, restoredEp] = pages(show, appearance(base, "", ""));
   assert.equal(restoredHome.content, defaultHome.content);
   assert.equal(restoredEp.content, defaultEp.content);
+});
+
+test("サイト表示は英語・日本語を切り替え、原文・独自ラベル・共有情報・URL を保持する", async () => {
+  const xml = `<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+    <title>日本語の番組</title>
+    <language>JA-jp</language>
+    <description>番組の紹介文です。</description>
+    <itunes:author>出演者</itunes:author>
+    <itunes:image href="https://img.example.com/show.png"/>
+    <item>
+      <guid>ep-1</guid>
+      <title>第1回</title>
+      <description><![CDATA[本文と <a href="https://example.org/doc">参考資料</a>]]></description>
+      <enclosure url="https://audio.example.com/1.mp3"/>
+    </item>
+    <item>
+      <guid>ep-2</guid>
+      <title>音源なしの回</title>
+      <description>説明のみ。</description>
+    </item>
+    <item>
+      <guid>ep-3</guid>
+      <title>第3回</title>
+      <description>本文3。</description>
+      <enclosure url="https://audio.example.com/3.mp3"/>
+    </item>
+  </channel></rss>`;
+  const show = await parseFeed(xml);
+  assert.equal(show.language, "JA-jp");
+  const baseConfig = { episodesPerPage: 1, siteUrl: "https://podcast.example.com", podcastLabel: "  Radio & <音声>  " };
+
+  const enPages = [...pages(show, appearance({ ...baseConfig, language: "en" }, "", ""))];
+  const [enHome, enPage2, enPage3, enEp1, enEp2] = enPages;
+  for (const entry of enPages) {
+    assert.match(entry.content, /^<!doctype html><html lang="en">/);
+  }
+  assert.match(enHome.content, /<small>Radio &amp; &lt;音声&gt;<\/small>/);
+  assert.match(enHome.content, /<h1>日本語の番組<\/h1>/);
+  assert.match(enHome.content, /<strong>出演者<\/strong>/);
+  assert.match(enHome.content, /▶ Listen to episode/);
+  assert.match(enHome.content, /<h2>Episodes<span>3<\/span><\/h2>/);
+  assert.match(enHome.content, /aria-label="Pagination"/);
+  assert.match(enHome.content, /rel="next">Next<\/a><a href="page-3\.html" rel="last">Last<\/a>/);
+  assert.match(enPage2.content, /<h1>Episodes<\/h1>/);
+  assert.match(enPage2.content, /rel="prev">Previous<\/a><span aria-current="page">2 \/ 3<\/span><a href="page-3\.html" rel="next">Next<\/a>/);
+  assert.match(enPage3.content, /rel="first">First<\/a><a href="page-2\.html" rel="prev">Previous<\/a>/);
+  assert.match(enEp1.content, /日本語の番組 \/ Episodes<\/a>/);
+  assert.match(enEp1.content, /<h1>第1回<\/h1>/);
+  assert.match(enEp1.content, /<a href="https:\/\/example\.org\/doc">参考資料<\/a>/);
+  assert.match(enEp1.content, /property="og:title" content="第1回 \| 日本語の番組"/);
+  assert.match(enEp1.content, /property="og:url" content="https:\/\/podcast\.example\.com\/episodes\//);
+  assert.match(enEp2.content, /No playable audio is available\./);
+
+  const jaPages = [...pages(show, appearance(baseConfig, "", ""))];
+  const [jaHome, jaPage2, , jaEp1, jaEp2] = jaPages;
+  for (const entry of jaPages) {
+    assert.match(entry.content, /^<!doctype html><html lang="ja">/);
+  }
+  assert.match(jaHome.content, /<small>Radio &amp; &lt;音声&gt;<\/small>/);
+  assert.match(jaHome.content, /▶　エピソードを聴く/);
+  assert.match(jaHome.content, /<h2>エピソード<span>3<\/span><\/h2>/);
+  assert.match(jaHome.content, /aria-label="ページ移動"/);
+  assert.match(jaPage2.content, /<h1>エピソード<\/h1>/);
+  assert.match(jaEp1.content, /日本語の番組 \/ 一覧<\/a>/);
+  assert.match(jaEp2.content, /再生できる音源がありません。/);
+
+  assert.deepEqual(enPages.map((p) => p.path), jaPages.map((p) => p.path));
+
+  for (const lang of ["en", "ja"]) {
+    const defaultLabelHome = [...pages(show, appearance({ language: lang }, "", ""))][0].content;
+    const hiddenLabelHome = [...pages(show, appearance({ language: lang, podcastLabel: "" }, "", ""))][0].content;
+    assert.match(defaultLabelHome, /<small>PODCAST<\/small>/);
+    assert.doesNotMatch(hiddenLabelHome, /<small>/);
+  }
+
+  for (const tag of ["en-US", "fr", " ", "ja_JP", "ja-", "ja-1", "ja-x", "ja-JP-JP"]) {
+    const parsed = await parseFeed(xml.replace("JA-jp", tag));
+    const [home] = pages(parsed);
+    assert.match(home.content, /^<!doctype html><html lang="en">/, tag);
+  }
+});
+
+test("requestFeed はネットワーク障害・タイムアウト・本文読込失敗を構造化エラーに変換する", async (t) => {
+  const url = "https://example.org/feed.xml";
+
+  t.mock.method(globalThis, "fetch", async () => {
+    throw new TypeError("fetch failed", {
+      cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:1"), { code: "ECONNREFUSED" }),
+    });
+  });
+  await assert.rejects(
+    requestFeed(url),
+    (error) => error.code === "feed_network_error_code" && error.params.code === "ECONNREFUSED"
+  );
+
+  t.mock.restoreAll();
+  t.mock.method(globalThis, "fetch", async () => {
+    throw new TypeError("fetch failed");
+  });
+  await assert.rejects(requestFeed(url), (error) => error.code === "feed_network_error");
+
+  t.mock.restoreAll();
+  t.mock.method(globalThis, "fetch", async () => {
+    throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+  });
+  await assert.rejects(requestFeed(url), (error) => error.code === "feed_timeout");
+
+  t.mock.restoreAll();
+  t.mock.method(globalThis, "fetch", async () => ({
+    ok: true,
+    status: 200,
+    headers: new Headers(),
+    text: async () => {
+      throw Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
+    },
+  }));
+  await assert.rejects(
+    requestFeed(url),
+    (error) => error.code === "feed_read_error_code" && error.params.code === "ECONNRESET"
+  );
+
+  t.mock.restoreAll();
+  t.mock.method(globalThis, "fetch", async () => ({
+    ok: true,
+    status: 200,
+    headers: new Headers(),
+    text: async () => {
+      throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    },
+  }));
+  await assert.rejects(requestFeed(url), (error) => error.code === "feed_timeout");
 });

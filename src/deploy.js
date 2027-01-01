@@ -4,12 +4,22 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import {
+  CfCommandError,
   CfMissingError,
   classifyCfError,
   createCfClient,
   pinnedCfVersion,
   redactText,
 } from "./cloudflare.js";
+import {
+  AppError,
+  cliText,
+  defaultLanguage,
+  formatCfDetail,
+  formatCliError,
+  isTimeoutError,
+  safeErrorCode,
+} from "./i18n.js";
 import {
   buildWorkerBundle,
   durableObjectClassName,
@@ -56,9 +66,22 @@ async function writePrivateJsonAtomic(filePath, payload) {
   }
 }
 
+function networkErrorDetail(error, lang) {
+  if (isTimeoutError(error)) return cliText(lang, "error_timeout");
+  const code = safeErrorCode(error);
+  return code ? cliText(lang, "error_network_code", { code }) : cliText(lang, "error_network");
+}
+
+function errorDetail(error, lang, extraSecrets = []) {
+  if (error instanceof CfCommandError) {
+    return formatCfDetail(error, lang);
+  }
+  return formatCliError(error, lang, extraSecrets, redactText);
+}
+
 export function validateHostname(value) {
   if (typeof value !== "string") {
-    throw new Error("Invalid domain name. Provide a hostname such as podcast.example.com without protocol or path.");
+    throw new AppError("deploy_invalid_domain");
   }
   const trimmed = value.trim().toLowerCase();
   if (
@@ -72,14 +95,14 @@ export function validateHostname(value) {
     trimmed.includes("*") ||
     /[\s\\\p{Cc}]/u.test(trimmed)
   ) {
-    throw new Error("Invalid domain name. Provide a hostname such as podcast.example.com without protocol or path.");
+    throw new AppError("deploy_invalid_domain");
   }
   if (ipv4Pattern.test(trimmed) || trimmed.includes(":")) {
-    throw new Error("Domain name must be a valid DNS hostname, not an IP address.");
+    throw new AppError("deploy_domain_ip");
   }
   const labels = trimmed.split(".");
   if (labels.length < 2 || labels.some((label) => !hostnameLabelPattern.test(label))) {
-    throw new Error("Invalid domain name. Provide a valid DNS hostname such as podcast.example.com.");
+    throw new AppError("deploy_domain_dns");
   }
   return trimmed;
 }
@@ -128,10 +151,10 @@ export async function readDeployState(cwd = process.cwd()) {
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return { status: "incomplete", state: null, path: filePath, reason: "Invalid JSON in deployment state file." };
+    return { status: "incomplete", state: null, path: filePath, reasonCode: "deploy_state_invalid_json" };
   }
   if (!isValidDeployState(parsed)) {
-    return { status: "incomplete", state: null, path: filePath, reason: "Deployment state file is missing required resource identifiers." };
+    return { status: "incomplete", state: null, path: filePath, reasonCode: "deploy_state_missing_fields" };
   }
   return { status: "valid", state: parsed, path: filePath };
 }
@@ -174,14 +197,14 @@ export function getSecretStoreDir(env = process.env) {
 
 function getSecretFilePath(projectId, env = process.env) {
   if (!uuidPattern.test(projectId)) {
-    throw new Error("Invalid project identifier for secret storage.");
+    throw new AppError("deploy_invalid_project_id");
   }
   return join(getSecretStoreDir(env), `${projectId}.json`);
 }
 
 function getTrustedTargetFilePath(projectId, env = process.env) {
   if (!uuidPattern.test(projectId)) {
-    throw new Error("Invalid project identifier for trusted target storage.");
+    throw new AppError("deploy_invalid_project_id");
   }
   return join(getSecretStoreDir(env), "targets", `${projectId}.json`);
 }
@@ -295,10 +318,10 @@ function validateEnvPublishToken(env) {
   const value = env.RSSSPOOL_PUBLISH_TOKEN;
   if (value === undefined || value === "") return null;
   if (/[\s\p{Cc}]/u.test(value) || value.length < 16) {
-    throw new Error("RSSSPOOL_PUBLISH_TOKEN must be at least 16 characters without whitespace.");
+    throw new AppError("deploy_invalid_publish_token_length");
   }
   if (env.CLOUDFLARE_API_TOKEN && value === env.CLOUDFLARE_API_TOKEN) {
-    throw new Error("RSSSPOOL_PUBLISH_TOKEN must be separate from CLOUDFLARE_API_TOKEN. Do not reuse your Cloudflare API token for publishing.");
+    throw new AppError("deploy_publish_token_reuse");
   }
   return value;
 }
@@ -350,7 +373,7 @@ function isDnsRecordAttributedToVerifiedCustomDomain(record, verifiedCustomDomai
   return originWorkerId === verifiedCustomDomain.id;
 }
 
-function createPrompter(stdin, stdout) {
+function createPrompter(stdin, stdout, lang = defaultLanguage) {
   let rl = null;
   let closed = false;
   let aborted = false;
@@ -360,17 +383,17 @@ function createPrompter(stdin, stdout) {
   function rejectWaiters() {
     while (waiters.length > 0) {
       const waiter = waiters.shift();
-      waiter.reject(new Error("Operation cancelled."));
+      waiter.reject(new AppError("deploy_operation_cancelled"));
     }
   }
 
   function ensureOpen() {
     if (aborted) {
-      throw new Error("Operation cancelled.");
+      throw new AppError("deploy_operation_cancelled");
     }
     if (!rl) {
       if (!stdin?.isTTY || stdin.readableEnded || stdin.destroyed) {
-        throw new Error("Operation cancelled.");
+        throw new AppError("deploy_operation_cancelled");
       }
       rl = createInterface({ input: stdin, output: stdout, terminal: false });
       rl.on("line", (line) => {
@@ -397,14 +420,14 @@ function createPrompter(stdin, stdout) {
     async question(prompt) {
       ensureOpen();
       if (aborted) {
-        throw new Error("Operation cancelled.");
+        throw new AppError("deploy_operation_cancelled");
       }
       stdout.write(prompt);
       if (queuedLines.length > 0) {
         return queuedLines.shift();
       }
       if (closed) {
-        throw new Error("Operation cancelled.");
+        throw new AppError("deploy_operation_cancelled");
       }
       return new Promise((resolvePromise, rejectPromise) => {
         waiters.push({ resolve: resolvePromise, reject: rejectPromise });
@@ -419,10 +442,10 @@ function createPrompter(stdin, stdout) {
       items.forEach((item, index) => {
         writeLine(stdout, `  ${index + 1}. ${formatItem(item)}`);
       });
-      const answer = (await this.question(`Select [1-${items.length}]: `)).trim();
+      const answer = (await this.question(cliText(lang, "deploy_select_prompt", { max: items.length }))).trim();
       const index = Number(answer);
       if (!Number.isInteger(index) || index < 1 || index > items.length) {
-        throw new Error("Invalid selection.");
+        throw new AppError("deploy_invalid_selection");
       }
       return items[index - 1];
     },
@@ -442,11 +465,11 @@ function createPrompter(stdin, stdout) {
   };
 }
 
-function checkProjectHygiene(rawConfig) {
+function checkProjectHygiene(rawConfig, lang) {
   const warnings = [];
   for (const key of Object.keys(rawConfig ?? {})) {
     if (secretKeyPattern.test(key)) {
-      warnings.push(`rssspool.json contains a suspicious key "${key}". Never store secrets in rssspool.json.`);
+      warnings.push(cliText(lang, "check_hygiene_secret_key", { key }));
     }
   }
   return warnings;
@@ -464,6 +487,7 @@ async function verifyTargetResources({
   checks,
   issues,
   warnings,
+  lang = defaultLanguage,
 }) {
   const remote = {
     dnsRecords: [],
@@ -499,12 +523,12 @@ async function verifyTargetResources({
         Array.isArray(otherDomains) &&
         otherDomains.some((d) => typeof d?.hostname === "string" && d.hostname.toLowerCase() === hostname)
       ) {
-        const message = `Custom domain conflict: "${hostname}" is attached to another Worker "${candidate.name ?? candidate.id}".`;
+        const message = cliText(lang, "worker_domain_conflict", { hostname, worker: candidate.name ?? candidate.id });
         checks.push({ name: "worker-domain-conflict", ok: false, detail: message });
         issues.push({
           code: "target_conflict",
           message,
-          remediation: "Choose an unused subdomain or detach the custom domain from the other Worker manually.",
+          remediation: cliText(lang, "worker_domain_conflict_rem"),
         });
       }
     }
@@ -520,14 +544,14 @@ async function verifyTargetResources({
 
       if (!hasRecordedWorkerProof) {
         const interruptedDeployHint = isOwnedState && stateRecord.state.stage === "deploy_worker"
-          ? ` A previous deploy stopped at stage "deploy_worker" before the Worker ID could be verified.`
+          ? cliText(lang, "worker_conflict_hint")
           : "";
-        const message = `Worker conflict: "${workerName}" already exists in account "${accountId}" and its immutable ID cannot be verified against this project's deployment record.${interruptedDeployHint}`;
+        const message = cliText(lang, "worker_conflict", { workerName, accountId, hint: interruptedDeployHint });
         checks.push({ name: "worker-conflict", ok: false, detail: message });
         issues.push({
           code: "target_conflict",
           message,
-          remediation: `Inspect Worker "${workerName}" in the Cloudflare Dashboard. If it is a leftover from an interrupted first deploy, remove it manually (or choose a different subdomain) before retrying.`,
+          remediation: cliText(lang, "worker_conflict_rem", { workerName }),
         });
       } else {
         const domainCheck = findMatchingWorkerCustomDomain(
@@ -538,15 +562,15 @@ async function verifyTargetResources({
         );
         if (domainCheck.status !== "verified") {
           const reason = domainCheck.status === "unverifiable"
-            ? `Worker "${workerName}" response did not include verifiable custom domain references.`
+            ? cliText(lang, "worker_domain_unverifiable", { workerName })
             : domainCheck.status === "id_mismatch"
-              ? `Custom domain "${hostname}" on Worker "${workerName}" has a different domain ID than recorded.`
-              : `Worker "${workerName}" is not attached to custom domain "${hostname}" in zone "${zoneId}".`;
+              ? cliText(lang, "worker_domain_id_mismatch", { hostname, workerName })
+              : cliText(lang, "worker_domain_missing", { workerName, hostname, zoneId });
           checks.push({ name: "worker-domain", ok: false, detail: reason });
           issues.push({
             code: "target_conflict",
-            message: `Custom domain verification failed: ${reason}`,
-            remediation: "Inspect the Worker's custom domains in the Cloudflare Dashboard before redeploying.",
+            message: cliText(lang, "worker_domain_failed", { reason }),
+            remediation: cliText(lang, "worker_domain_failed_rem"),
           });
         } else {
           verifiedOwnedWorker = existingWorker;
@@ -555,32 +579,32 @@ async function verifyTargetResources({
           checks.push({
             name: "worker-conflict",
             ok: true,
-            detail: `Verified ownership of Worker "${workerName}" (${existingWorker.id}) and custom domain "${hostname}"`,
+            detail: cliText(lang, "worker_verified_ok", { workerName, id: existingWorker.id, hostname }),
           });
         }
       }
     } else if (isOwnedState && stateRecord.state.workerDeployed) {
-      const message = `Recorded Worker "${workerName}" was not found in account "${accountId}".`;
+      const message = cliText(lang, "worker_recorded_missing", { workerName, accountId });
       checks.push({ name: "worker-conflict", ok: false, detail: message });
       issues.push({
         code: "target_conflict",
         message,
-        remediation: "Inspect your Cloudflare account manually before recreating or moving resources to avoid losing episode history.",
+        remediation: cliText(lang, "worker_recorded_missing_rem"),
       });
     } else {
       workerInspectionOk = true;
-      checks.push({ name: "worker-conflict", ok: true, detail: `Worker name "${workerName}" is available` });
+      checks.push({ name: "worker-conflict", ok: true, detail: cliText(lang, "worker_available_ok", { workerName }) });
     }
   } catch (error) {
     const kind = classifyCfError(error);
     const message = kind === "forbidden"
-      ? "Missing permission to inspect Workers (Workers Scripts:Read/Edit required)."
-      : `Failed to inspect Worker "${workerName}": ${redactText(error.message)}`;
+      ? cliText(lang, "worker_forbidden")
+      : cliText(lang, "worker_failed", { workerName, detail: errorDetail(error, lang) });
     checks.push({ name: "worker-conflict", ok: false, detail: message });
     issues.push({
       code: kind === "forbidden" ? "forbidden" : "worker_error",
       message,
-      remediation: "Grant Workers Scripts:Edit (or Read for doctor) permission and retry.",
+      remediation: cliText(lang, "worker_rem"),
     });
   }
 
@@ -593,33 +617,43 @@ async function verifyTargetResources({
         : records;
       if (conflicting.length > 0) {
         const summary = conflicting.map((r) => `${r.type ?? "RECORD"} ${r.name ?? hostname}`).join(", ");
-        const message = `DNS conflict for "${hostname}": existing record(s) found (${summary}) that cannot be attributed to verified custom domain "${remote.customDomain?.id ?? "unknown"}" on Worker "${workerName}".`;
+        const message = cliText(lang, "dns_conflict", {
+          hostname,
+          summary,
+          domainId: remote.customDomain?.id ?? "unknown",
+          workerName,
+        });
         checks.push({ name: "dns-conflict", ok: false, detail: message });
         issues.push({
           code: "target_conflict",
           message,
-          remediation: "Choose an unused subdomain or inspect the existing DNS records manually. RssSpool will not overwrite unverified DNS records.",
+          remediation: cliText(lang, "dns_conflict_rem"),
         });
       } else {
         checks.push({
           name: "dns-conflict",
           ok: true,
-          detail: `Existing DNS record(s) for ${hostname} match verified custom domain (${remote.customDomain.id}) on Worker "${workerName}" (${verifiedOwnedWorker.id})`,
+          detail: cliText(lang, "dns_verified_ok", {
+            hostname,
+            domainId: remote.customDomain.id,
+            workerName,
+            workerId: verifiedOwnedWorker.id,
+          }),
         });
       }
     } else {
-      checks.push({ name: "dns-conflict", ok: true, detail: `No conflicting DNS records found for ${hostname}` });
+      checks.push({ name: "dns-conflict", ok: true, detail: cliText(lang, "dns_available_ok", { hostname }) });
     }
   } catch (error) {
     const kind = classifyCfError(error);
     const message = kind === "forbidden"
-      ? "Missing permission to inspect DNS records (DNS:Read required)."
-      : `Failed to inspect DNS records for ${hostname}: ${redactText(error.message)}`;
+      ? cliText(lang, "dns_forbidden")
+      : cliText(lang, "dns_failed", { hostname, detail: errorDetail(error, lang) });
     checks.push({ name: "dns-conflict", ok: false, detail: message });
     issues.push({
       code: kind === "forbidden" ? "forbidden" : "dns_error",
       message,
-      remediation: "Grant DNS:Read permission for the target zone and retry.",
+      remediation: cliText(lang, "dns_rem"),
     });
   }
 
@@ -638,12 +672,12 @@ async function verifyTargetResources({
           existingBucket.creation_date === stateRecord.state.r2CreationDate;
 
         if (!hasImmutableR2Proof) {
-          const message = `R2 bucket conflict: "${bucketName}" already exists and its creation_date cannot be verified against this project's deployment record.`;
+          const message = cliText(lang, "r2_conflict", { bucketName });
           checks.push({ name: "r2-conflict", ok: false, detail: message });
           issues.push({
             code: "target_conflict",
             message,
-            remediation: "Inspect the existing R2 bucket manually. RssSpool will not adopt an existing bucket by name alone or when creation_date is missing.",
+            remediation: cliText(lang, "r2_conflict_rem"),
           });
         } else {
           try {
@@ -653,48 +687,48 @@ async function verifyTargetResources({
             ]);
             if (managed.enabled === true || customDomains.length > 0) {
               remote.r2Public = true;
-              const message = `R2 bucket "${bucketName}" has public access enabled (r2.dev or custom domain). RssSpool requires a private R2 bucket.`;
+              const message = cliText(lang, "r2_public", { bucketName });
               checks.push({ name: "r2-privacy", ok: false, detail: message });
               issues.push({
                 code: "r2_not_private",
                 message,
-                remediation: "Disable public r2.dev and R2 custom domain access on the bucket in the Cloudflare Dashboard.",
+                remediation: cliText(lang, "r2_public_rem"),
               });
             } else {
-              checks.push({ name: "r2-conflict", ok: true, detail: `Verified private R2 bucket "${bucketName}"` });
+              checks.push({ name: "r2-conflict", ok: true, detail: cliText(lang, "r2_verified_ok", { bucketName }) });
             }
           } catch (privacyError) {
             const kind = classifyCfError(privacyError);
             const message = kind === "forbidden"
-              ? `Cannot verify R2 bucket "${bucketName}" privacy due to missing permissions.`
-              : `Cannot verify R2 bucket "${bucketName}" privacy (${redactText(privacyError.message)}).`;
+              ? cliText(lang, "r2_privacy_forbidden", { bucketName })
+              : cliText(lang, "r2_privacy_failed", { bucketName, detail: errorDetail(privacyError, lang) });
             checks.push({ name: "r2-privacy", ok: false, detail: message });
             issues.push({
               code: kind === "forbidden" ? "forbidden" : "r2_privacy_unverified",
               message,
-              remediation: "Grant Workers R2 Storage:Read/Edit permissions and confirm r2.dev and custom domains are disabled on the bucket before retrying.",
+              remediation: cliText(lang, "r2_privacy_rem"),
             });
           }
         }
       } else if (isOwnedState && stateRecord.state.r2Created && stateRecord.state.workerDeployed) {
-        const message = `Recorded R2 bucket "${bucketName}" was not found in account "${accountId}".`;
+        const message = cliText(lang, "r2_recorded_missing", { bucketName, accountId });
         checks.push({ name: "r2-conflict", ok: false, detail: message });
         issues.push({
           code: "target_conflict",
           message,
-          remediation: "Inspect your Cloudflare R2 buckets manually before redeploying.",
+          remediation: cliText(lang, "r2_recorded_missing_rem"),
         });
       } else {
-        checks.push({ name: "r2-conflict", ok: true, detail: `R2 bucket name "${bucketName}" is available` });
+        checks.push({ name: "r2-conflict", ok: true, detail: cliText(lang, "r2_available_ok", { bucketName }) });
       }
     } catch (error) {
       const kind = classifyCfError(error);
-      const message = `Failed to inspect R2 bucket "${bucketName}": ${redactText(error.message)}`;
+      const message = cliText(lang, "r2_inspect_failed", { bucketName, detail: errorDetail(error, lang) });
       checks.push({ name: "r2-conflict", ok: false, detail: message });
       issues.push({
         code: kind === "forbidden" ? "forbidden" : "r2_error",
         message,
-        remediation: "Verify R2 permissions and retry.",
+        remediation: cliText(lang, "r2_inspect_rem"),
       });
     }
   }
@@ -705,33 +739,33 @@ async function verifyTargetResources({
     remote.doNamespaces = matchedDo;
     if (matchedDo.length > 0) {
       if (!verifiedOwnedWorker) {
-        const message = `Durable Object namespace conflict: namespace already exists for Worker "${workerName}" without verified Worker ownership.`;
+        const message = cliText(lang, "do_conflict", { workerName });
         checks.push({ name: "do-conflict", ok: false, detail: message });
         issues.push({
           code: "target_conflict",
           message,
-          remediation: "Inspect existing Durable Object namespaces manually. RssSpool will not adopt legacy or external Durable Objects.",
+          remediation: cliText(lang, "do_conflict_rem"),
         });
       } else if (matchedDo.some((ns) => ns.class === durableObjectClassName && ns.use_sqlite === false)) {
-        const message = `Durable Object "${durableObjectClassName}" for "${workerName}" does not use SQLite storage.`;
+        const message = cliText(lang, "do_non_sqlite", { className: durableObjectClassName, workerName });
         checks.push({ name: "do-conflict", ok: false, detail: message });
         issues.push({
           code: "target_conflict",
           message,
-          remediation: "v1.0 requires a fresh SQLite-backed Publisher Durable Object. Migration from pre-v1.0 legacy DOs is not supported.",
+          remediation: cliText(lang, "do_non_sqlite_rem"),
         });
       } else {
-        checks.push({ name: "do-conflict", ok: true, detail: `Verified SQLite Durable Object "${durableObjectClassName}" for "${workerName}"` });
+        checks.push({ name: "do-conflict", ok: true, detail: cliText(lang, "do_verified_ok", { className: durableObjectClassName, workerName }) });
       }
     } else {
-      checks.push({ name: "do-conflict", ok: true, detail: `No conflicting Durable Object namespaces found for "${workerName}"` });
+      checks.push({ name: "do-conflict", ok: true, detail: cliText(lang, "do_available_ok", { workerName }) });
     }
   } catch (error) {
     const kind = classifyCfError(error);
     if (kind === "forbidden") {
-      warnings.push("Durable Object namespace list permission unavailable; skipped pre-check.");
+      warnings.push(cliText(lang, "do_warn_forbidden"));
     } else {
-      warnings.push(`Could not list Durable Object namespaces: ${redactText(error.message)}`);
+      warnings.push(cliText(lang, "do_warn_failed", { detail: errorDetail(error, lang) }));
     }
   }
 
@@ -747,71 +781,80 @@ async function inspectPreflight({
   allowLogin,
   prompter,
   stdout,
+  lang = defaultLanguage,
 }) {
   const checks = [];
   const issues = [];
   const warnings = [];
   const unverified = [
-    "Write permissions for creating/updating R2 buckets, Workers, Durable Objects, Secrets, and Custom Domains (verified only when deploying).",
-    "Remaining Cloudflare Free plan quota and billing status (check in the Cloudflare Dashboard).",
-    "Live HTTPS reachability and TLS certificate issuance for the custom domain.",
+    cliText(lang, "doctor_unverified_write"),
+    cliText(lang, "doctor_unverified_quota"),
+    cliText(lang, "doctor_unverified_tls"),
   ];
 
   let projectInputs = null;
   try {
     projectInputs = await loadValidatedProjectInputs(cwd);
-    checks.push({ name: "project-config", ok: true, detail: "Validated rssspool.feed.json, rssspool.json, and custom.css" });
-    warnings.push(...checkProjectHygiene(projectInputs.rawConfig));
+    checks.push({ name: "project-config", ok: true, detail: cliText(lang, "check_config_ok") });
+    warnings.push(...checkProjectHygiene(projectInputs.rawConfig, lang));
   } catch (error) {
-    const message = redactText(error.message, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN]);
+    const message = errorDetail(error, lang, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN]);
     checks.push({ name: "project-config", ok: false, detail: message });
     issues.push({
       code: "invalid_config",
       message,
-      remediation: "Fix rssspool.feed.json, rssspool.json, or custom.css, then re-run.",
+      remediation: cliText(lang, "check_config_rem"),
     });
   }
 
   let cfInfo = null;
   try {
     cfInfo = await cf.checkInstalled();
-    checks.push({ name: "local-cf", ok: true, detail: `Local cf v${cfInfo.version} found in node_modules` });
+    checks.push({ name: "local-cf", ok: true, detail: cliText(lang, "check_cf_ok", { version: cfInfo.version }) });
   } catch (error) {
-    const message = error instanceof CfMissingError ? error.message : redactText(error.message);
+    const message = error instanceof CfMissingError
+      ? formatCliError(error, lang, [], redactText)
+      : errorDetail(error, lang);
     checks.push({ name: "local-cf", ok: false, detail: message });
     issues.push({
       code: "missing_cf",
       message,
-      remediation: `Run "npm install" in this project directory to install cf@${pinnedCfVersion}.`,
+      remediation: cliText(lang, "check_cf_rem", { version: pinnedCfVersion }),
     });
   }
 
   const stateRecord = await readDeployState(cwd);
   if (stateRecord.status === "incomplete") {
-    checks.push({ name: "deploy-state", ok: false, detail: stateRecord.reason });
+    const reason = cliText(lang, stateRecord.reasonCode);
+    checks.push({ name: "deploy-state", ok: false, detail: reason });
     issues.push({
       code: "incomplete_state",
-      message: `Existing deployment record (${stateDirectoryName}/${stateFileName}) is incomplete: ${stateRecord.reason}`,
-      remediation: "Inspect your Cloudflare account manually to confirm existing resources. RssSpool will not automatically adopt or delete resources without a complete record.",
+      message: cliText(lang, "check_state_incomplete", { path: `${stateDirectoryName}/${stateFileName}`, reason }),
+      remediation: cliText(lang, "check_state_incomplete_rem"),
     });
   } else if (stateRecord.status === "valid") {
     checks.push({
       name: "deploy-state",
       ok: true,
-      detail: `Recorded deployment for ${stateRecord.state.hostname} (worker: ${stateRecord.state.workerName}, bucket: ${stateRecord.state.bucketName}, stage: ${stateRecord.state.stage})`,
+      detail: cliText(lang, "check_state_valid", {
+        hostname: stateRecord.state.hostname,
+        workerName: stateRecord.state.workerName,
+        bucketName: stateRecord.state.bucketName,
+        stage: stateRecord.state.stage,
+      }),
     });
     const trusted = await readTrustedTarget(stateRecord.state.projectId, env);
     if (trusted && !trustedTargetMatchesState(trusted, stateRecord.state)) {
-      const message = "Project deployment state does not match the out-of-project trusted target record.";
+      const message = cliText(lang, "check_trusted_mismatch");
       checks.push({ name: "trusted-target", ok: false, detail: message });
       issues.push({
         code: "target_conflict",
         message,
-        remediation: "Inspect .rssspool-state/deploy.json for tampering or unexpected edits before proceeding.",
+        remediation: cliText(lang, "check_trusted_mismatch_rem"),
       });
     }
   } else {
-    checks.push({ name: "deploy-state", ok: true, detail: "No prior deployment recorded (fresh setup)" });
+    checks.push({ name: "deploy-state", ok: true, detail: cliText(lang, "check_state_missing") });
   }
 
   let requestedHostname = null;
@@ -819,22 +862,29 @@ async function inspectPreflight({
     try {
       requestedHostname = validateHostname(domainOption);
     } catch (error) {
-      checks.push({ name: "domain-format", ok: false, detail: error.message });
+      const message = formatCliError(error, lang, [], redactText);
+      checks.push({ name: "domain-format", ok: false, detail: message });
       issues.push({
         code: "invalid_domain",
-        message: error.message,
-        remediation: "Pass a valid hostname such as --domain podcast.example.com.",
+        message,
+        remediation: cliText(lang, "check_domain_rem"),
       });
     }
   }
 
   if (stateRecord.status === "valid" && requestedHostname && requestedHostname !== stateRecord.state.hostname) {
-    const message = `Target domain mismatch: project is recorded for "${stateRecord.state.hostname}", but "${requestedHostname}" was requested.`;
+    const message = cliText(lang, "check_domain_mismatch", {
+      recorded: stateRecord.state.hostname,
+      requested: requestedHostname,
+    });
     checks.push({ name: "domain-match", ok: false, detail: message });
     issues.push({
       code: "target_conflict",
       message,
-      remediation: `Use the recorded domain "${stateRecord.state.hostname}" or initialize a separate project directory for "${requestedHostname}".`,
+      remediation: cliText(lang, "check_domain_mismatch_rem", {
+        recorded: stateRecord.state.hostname,
+        requested: requestedHostname,
+      }),
     });
   }
 
@@ -842,11 +892,12 @@ async function inspectPreflight({
   try {
     envPublishToken = validateEnvPublishToken(env);
   } catch (error) {
-    checks.push({ name: "publish-token-env", ok: false, detail: error.message });
+    const message = formatCliError(error, lang, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN], redactText);
+    checks.push({ name: "publish-token-env", ok: false, detail: message });
     issues.push({
       code: "invalid_publish_token",
-      message: error.message,
-      remediation: "Set RSSSPOOL_PUBLISH_TOKEN to a dedicated random secret separate from CLOUDFLARE_API_TOKEN.",
+      message,
+      remediation: cliText(lang, "check_publish_token_rem"),
     });
   }
 
@@ -882,13 +933,13 @@ async function inspectPreflight({
 
   const isAuthenticated = Boolean(whoami?.authenticated && whoami?.tokenValid !== false);
   if (!isAuthenticated && allowLogin && interactive && !hasApiTokenEnv) {
-    writeLine(stdout, "Cloudflare authentication is required before deploying.");
-    const proceedLogin = await prompter.confirm("Open Cloudflare browser authentication (cf auth login)? [y/N]: ");
+    writeLine(stdout, cliText(lang, "auth_required"));
+    const proceedLogin = await prompter.confirm(cliText(lang, "auth_login_prompt"));
     if (!proceedLogin) {
       issues.push({
         code: "login_cancelled",
-        message: "Cloudflare login was cancelled before making any changes.",
-        remediation: "Run `npm run deploy` again to authenticate, or set CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID.",
+        message: cliText(lang, "auth_login_cancelled"),
+        remediation: cliText(lang, "auth_login_cancelled_rem"),
       });
     } else {
       prompter.pause();
@@ -900,8 +951,8 @@ async function inspectPreflight({
       } catch (error) {
         issues.push({
           code: "login_failed",
-          message: `Cloudflare authentication failed: ${redactText(error.message)}`,
-          remediation: "Retry `npm run deploy` or configure CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID.",
+          message: cliText(lang, "auth_login_failed", { detail: errorDetail(error, lang) }),
+          remediation: cliText(lang, "auth_login_failed_rem"),
         });
       } finally {
         prompter.resume();
@@ -912,14 +963,14 @@ async function inspectPreflight({
   const authenticated = Boolean(whoami?.authenticated && whoami?.tokenValid !== false);
   if (!authenticated) {
     const reason = whoami?.tokenValid === false
-      ? "Cloudflare credentials are disabled or expired."
-      : "Not authenticated with Cloudflare.";
+      ? cliText(lang, "auth_expired")
+      : cliText(lang, "auth_missing");
     checks.push({ name: "auth", ok: false, detail: reason });
     if (!issues.some((issue) => issue.code === "login_cancelled" || issue.code === "login_failed")) {
       issues.push({
         code: "unauthenticated",
         message: reason,
-        remediation: "Run `npm run deploy` interactively to sign in via browser, or set CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID for non-interactive use.",
+        remediation: cliText(lang, "auth_missing_rem"),
       });
     }
     return {
@@ -942,8 +993,8 @@ async function inspectPreflight({
     };
   }
 
-  const authSource = hasApiTokenEnv ? "CLOUDFLARE_API_TOKEN" : "cf OAuth profile";
-  checks.push({ name: "auth", ok: true, detail: `Authenticated via ${authSource}` });
+  const authSource = hasApiTokenEnv ? cliText(lang, "auth_source_token") : cliText(lang, "auth_source_oauth");
+  checks.push({ name: "auth", ok: true, detail: cliText(lang, "auth_ok", { source: authSource }) });
 
   let accounts = Array.isArray(whoami.accounts) ? whoami.accounts : [];
   let accountListError = null;
@@ -960,12 +1011,13 @@ async function inspectPreflight({
     const missingVars = [];
     if (!hasApiTokenEnv) missingVars.push("CLOUDFLARE_API_TOKEN");
     if (!envAccountId) missingVars.push("CLOUDFLARE_ACCOUNT_ID");
-    const message = `Non-interactive deploy requires ${missingVars.join(" and ")} in the environment.`;
+    const separator = lang === "ja" ? "、" : " and ";
+    const message = cliText(lang, "account_non_interactive_missing", { vars: missingVars.join(separator) });
     checks.push({ name: "account", ok: false, detail: message });
     issues.push({
       code: "missing_non_interactive_auth",
       message,
-      remediation: "Set CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID, pass --domain <hostname> and --yes, then retry.",
+      remediation: cliText(lang, "account_non_interactive_missing_rem"),
     });
     return {
       ok: false,
@@ -988,12 +1040,15 @@ async function inspectPreflight({
   }
 
   if (stateRecord.status === "valid" && envAccountId && envAccountId !== stateRecord.state.accountId) {
-    const message = `Account mismatch: project is recorded for account "${stateRecord.state.accountId}", but CLOUDFLARE_ACCOUNT_ID is "${envAccountId}".`;
+    const message = cliText(lang, "account_mismatch", {
+      recorded: stateRecord.state.accountId,
+      requested: envAccountId,
+    });
     checks.push({ name: "account", ok: false, detail: message });
     issues.push({
       code: "account_mismatch",
       message,
-      remediation: `Set CLOUDFLARE_ACCOUNT_ID=${stateRecord.state.accountId} or use a separate project directory.`,
+      remediation: cliText(lang, "account_mismatch_rem", { recorded: stateRecord.state.accountId }),
     });
   }
 
@@ -1003,53 +1058,53 @@ async function inspectPreflight({
     const matched = accounts.find((entry) => entry.id === targetAccountId);
     if (matched) {
       selectedAccount = { id: matched.id, name: matched.name ?? matched.id };
-      checks.push({ name: "account", ok: true, detail: `Account: ${selectedAccount.name} (${selectedAccount.id})` });
+      checks.push({ name: "account", ok: true, detail: cliText(lang, "account_ok", selectedAccount) });
     } else if (accounts.length > 0) {
-      const message = `Account "${targetAccountId}" is not accessible with the current credentials.`;
+      const message = cliText(lang, "account_not_found", { id: targetAccountId });
       checks.push({ name: "account", ok: false, detail: message });
       issues.push({
         code: "account_not_found",
         message,
-        remediation: "Verify CLOUDFLARE_ACCOUNT_ID and ensure your token or login has access to that account.",
+        remediation: cliText(lang, "account_not_found_rem"),
       });
     } else if (accountListError && classifyCfError(accountListError) === "forbidden") {
       selectedAccount = { id: targetAccountId, name: stateRecord.state?.accountName ?? targetAccountId };
-      checks.push({ name: "account", ok: true, detail: `Account: ${selectedAccount.id} (Account Settings:Read unavailable; continuing with explicit account ID)` });
-      warnings.push("Account listing permission (Account Settings:Read) is unavailable; account name could not be verified.");
+      checks.push({ name: "account", ok: true, detail: cliText(lang, "account_ok_no_list", { id: selectedAccount.id }) });
+      warnings.push(cliText(lang, "account_warn_no_list"));
     } else {
       selectedAccount = { id: targetAccountId, name: stateRecord.state?.accountName ?? targetAccountId };
-      checks.push({ name: "account", ok: true, detail: `Account: ${selectedAccount.id}` });
+      checks.push({ name: "account", ok: true, detail: cliText(lang, "account_ok_id", { id: selectedAccount.id }) });
     }
   } else if (accounts.length === 1) {
     selectedAccount = { id: accounts[0].id, name: accounts[0].name ?? accounts[0].id };
-    checks.push({ name: "account", ok: true, detail: `Account: ${selectedAccount.name} (${selectedAccount.id})` });
+    checks.push({ name: "account", ok: true, detail: cliText(lang, "account_ok", selectedAccount) });
   } else if (accounts.length > 1) {
     if (interactive && allowLogin) {
       const chosen = await prompter.choose(
-        "Available Cloudflare accounts:",
+        cliText(lang, "account_choose"),
         accounts,
         (acc) => `${acc.name ?? acc.id} (${acc.id})`
       );
       selectedAccount = { id: chosen.id, name: chosen.name ?? chosen.id };
-      checks.push({ name: "account", ok: true, detail: `Account: ${selectedAccount.name} (${selectedAccount.id})` });
+      checks.push({ name: "account", ok: true, detail: cliText(lang, "account_ok", selectedAccount) });
     } else {
-      const message = `Multiple Cloudflare accounts are accessible (${accounts.length}). Specify CLOUDFLARE_ACCOUNT_ID.`;
+      const message = cliText(lang, "account_ambiguous", { count: accounts.length });
       checks.push({ name: "account", ok: false, detail: message });
       issues.push({
         code: "ambiguous_account",
         message,
-        remediation: "Set CLOUDFLARE_ACCOUNT_ID to the target account ID.",
+        remediation: cliText(lang, "account_ambiguous_rem"),
       });
     }
   } else {
     const message = accountListError
-      ? `Unable to list Cloudflare accounts: ${redactText(accountListError.message)}`
-      : "No accessible Cloudflare accounts were found.";
+      ? cliText(lang, "account_list_failed", { detail: errorDetail(accountListError, lang) })
+      : cliText(lang, "account_none");
     checks.push({ name: "account", ok: false, detail: message });
     issues.push({
       code: accountListError && classifyCfError(accountListError) === "forbidden" ? "forbidden" : "no_accounts",
       message,
-      remediation: "Set CLOUDFLARE_ACCOUNT_ID or grant Account Settings:Read permission to your credentials.",
+      remediation: cliText(lang, "account_none_rem"),
     });
   }
 
@@ -1079,49 +1134,49 @@ async function inspectPreflight({
   try {
     zones = await cf.listZones(selectedAccount.id);
     activeZones = zones.filter((zone) => !zone.status || zone.status === "active");
-    checks.push({ name: "zones", ok: true, detail: `Found ${activeZones.length} active zone(s) in account` });
+    checks.push({ name: "zones", ok: true, detail: cliText(lang, "zones_ok", { count: activeZones.length }) });
   } catch (error) {
     const kind = classifyCfError(error);
     const message = kind === "forbidden"
-      ? "Missing permission to list zones (Zone:Read required)."
-      : `Failed to list zones: ${redactText(error.message)}`;
+      ? cliText(lang, "zones_forbidden")
+      : cliText(lang, "zones_failed", { detail: errorDetail(error, lang) });
     checks.push({ name: "zones", ok: false, detail: message });
     issues.push({
       code: kind === "forbidden" ? "forbidden" : "zones_error",
       message,
-      remediation: "Grant Zone:Read permission on the target zone (or re-authenticate with cf auth login).",
+      remediation: cliText(lang, "zones_rem"),
     });
   }
 
   let r2Buckets = null;
   try {
     r2Buckets = await cf.listR2Buckets(selectedAccount.id);
-    checks.push({ name: "r2", ok: true, detail: `R2 is available (${r2Buckets.length} bucket(s) visible)` });
+    checks.push({ name: "r2", ok: true, detail: cliText(lang, "r2_ok", { count: r2Buckets.length }) });
   } catch (error) {
     const kind = classifyCfError(error);
     if (kind === "r2_not_enabled") {
-      const message = "Cloudflare R2 is not enabled on this account.";
+      const message = cliText(lang, "r2_not_enabled");
       checks.push({ name: "r2", ok: false, detail: message });
       issues.push({
         code: "r2_not_enabled",
         message,
-        remediation: "Enable R2 manually in the Cloudflare Dashboard (R2 Object Storage) before deploying. RssSpool will not change billing or plans automatically.",
+        remediation: cliText(lang, "r2_not_enabled_rem"),
       });
     } else if (kind === "forbidden") {
-      const message = "Missing permission to inspect R2 buckets (Workers R2 Storage:Read/Edit required).";
+      const message = cliText(lang, "r2_forbidden");
       checks.push({ name: "r2", ok: false, detail: message });
       issues.push({
         code: "forbidden",
         message,
-        remediation: "Grant Workers R2 Storage:Edit (or Read for doctor) permission to your API token.",
+        remediation: cliText(lang, "r2_forbidden_rem"),
       });
     } else {
-      const message = `Failed to check R2 availability: ${redactText(error.message)}`;
+      const message = cliText(lang, "r2_failed", { detail: errorDetail(error, lang) });
       checks.push({ name: "r2", ok: false, detail: message });
       issues.push({
         code: "r2_error",
         message,
-        remediation: "Verify network connectivity and R2 status in the Cloudflare Dashboard.",
+        remediation: cliText(lang, "r2_failed_rem"),
       });
     }
   }
@@ -1132,13 +1187,13 @@ async function inspectPreflight({
   if (!hostname && interactive && allowLogin && activeZones.length > 0 && stateRecord.status !== "incomplete") {
     const chosenZone = activeZones.length === 1
       ? activeZones[0]
-      : await prompter.choose("Available Cloudflare zones:", activeZones, (zone) => `${zone.name} (${zone.id})`);
-    const input = (await prompter.question(`Subdomain or hostname under ${chosenZone.name} (e.g. podcast): `)).trim().toLowerCase();
+      : await prompter.choose(cliText(lang, "zones_choose"), activeZones, (zone) => `${zone.name} (${zone.id})`);
+    const input = (await prompter.question(cliText(lang, "zones_prompt_subdomain", { zone: chosenZone.name }))).trim().toLowerCase();
     if (!input) {
       issues.push({
         code: "missing_domain",
-        message: "A target hostname is required.",
-        remediation: "Enter a subdomain such as podcast or pass --domain podcast.example.com.",
+        message: cliText(lang, "domain_required"),
+        remediation: cliText(lang, "domain_required_rem"),
       });
     } else {
       const candidate = input.includes(".") ? input : `${input}.${chosenZone.name.toLowerCase()}`;
@@ -1147,8 +1202,8 @@ async function inspectPreflight({
       } catch (error) {
         issues.push({
           code: "invalid_domain",
-          message: error.message,
-          remediation: `Provide a valid unused subdomain under ${chosenZone.name}.`,
+          message: formatCliError(error, lang, [], redactText),
+          remediation: cliText(lang, "domain_invalid_zone_rem", { zone: chosenZone.name }),
         });
       }
     }
@@ -1159,38 +1214,42 @@ async function inspectPreflight({
     if (!matchedZone) {
       const inactiveMatch = findMatchingZone(hostname, zones);
       const message = inactiveMatch
-        ? `Zone "${inactiveMatch.name}" is not active (status: ${inactiveMatch.status}).`
-        : `Domain "${hostname}" does not belong to any active Cloudflare zone in account "${selectedAccount.id}".`;
+        ? cliText(lang, "zone_inactive", { zone: inactiveMatch.name, status: inactiveMatch.status })
+        : cliText(lang, "zone_out_of_scope", { hostname, accountId: selectedAccount.id });
       checks.push({ name: "zone-match", ok: false, detail: message });
       issues.push({
         code: "zone_out_of_scope",
         message,
-        remediation: "Choose a hostname under an active zone managed in this Cloudflare account.",
+        remediation: cliText(lang, "zone_out_of_scope_rem"),
       });
     } else if (stateRecord.status === "valid" && stateRecord.state.zoneId !== matchedZone.id) {
-      const message = `Zone mismatch: project is recorded for zone "${stateRecord.state.zoneId}", but "${hostname}" resolved to zone "${matchedZone.id}".`;
+      const message = cliText(lang, "zone_mismatch", {
+        recorded: stateRecord.state.zoneId,
+        hostname,
+        resolved: matchedZone.id,
+      });
       checks.push({ name: "zone-match", ok: false, detail: message });
       issues.push({
         code: "target_conflict",
         message,
-        remediation: "Inspect the zone ownership manually before proceeding.",
+        remediation: cliText(lang, "zone_mismatch_rem"),
       });
     } else {
-      checks.push({ name: "zone-match", ok: true, detail: `Domain ${hostname} matched active zone ${matchedZone.name} (${matchedZone.id})` });
+      checks.push({ name: "zone-match", ok: true, detail: cliText(lang, "zone_match_ok", { hostname, zone: matchedZone.name, id: matchedZone.id }) });
     }
     if (projectInputs?.rawConfig?.siteUrl && projectInputs.rawConfig.siteUrl !== `https://${hostname}`) {
-      warnings.push(`rssspool.json siteUrl is "${projectInputs.rawConfig.siteUrl}", which differs from "https://${hostname}".`);
+      warnings.push(cliText(lang, "warn_site_url_mismatch", { siteUrl: projectInputs.rawConfig.siteUrl, hostname }));
     }
   } else if (allowLogin) {
-    const message = "Target domain is required. Pass --domain <hostname> in non-interactive mode.";
+    const message = cliText(lang, "domain_required_noninteractive");
     checks.push({ name: "domain", ok: false, detail: message });
     issues.push({
       code: "missing_domain",
       message,
-      remediation: "Pass --domain podcast.example.com (under an active zone in your Cloudflare account).",
+      remediation: cliText(lang, "domain_required_noninteractive_rem"),
     });
   } else {
-    unverified.unshift("Target domain and DNS/Worker/bucket collision checks (pass --domain <hostname> or deploy first to verify).");
+    unverified.unshift(cliText(lang, "doctor_unverified_domain"));
   }
 
   let workerName = null;
@@ -1220,6 +1279,7 @@ async function inspectPreflight({
       checks,
       issues,
       warnings,
+      lang,
     });
   }
 
@@ -1232,18 +1292,16 @@ async function inspectPreflight({
           name: "publish-token",
           ok: true,
           detail: envPublishToken
-            ? "Publish token available via RSSSPOOL_PUBLISH_TOKEN"
-            : "Publish token available in user-private secret store",
+            ? cliText(lang, "publish_token_env_ok")
+            : cliText(lang, "publish_token_store_ok"),
         });
       } else {
         checks.push({
           name: "publish-token",
           ok: false,
-          detail: "Publish token is missing locally for this deployed site.",
+          detail: cliText(lang, "publish_token_missing_check"),
         });
-        warnings.push(
-          'Local PUBLISH_TOKEN is missing. Provide RSSSPOOL_PUBLISH_TOKEN or run "npm run deploy -- --rotate-publish-token" to register a new token.'
-        );
+        warnings.push(cliText(lang, "publish_token_missing_warn"));
       }
     }
   }
@@ -1269,7 +1327,7 @@ async function inspectPreflight({
   };
 }
 
-async function reverifyBeforeWrite({ cf, report }) {
+async function reverifyBeforeWrite({ cf, report, lang = defaultLanguage }) {
   const recheckChecks = [];
   const recheckIssues = [];
   const recheckWarnings = [];
@@ -1286,6 +1344,7 @@ async function reverifyBeforeWrite({ cf, report }) {
     checks: recheckChecks,
     issues: recheckIssues,
     warnings: recheckWarnings,
+    lang,
   });
 
   if (recheckIssues.length > 0) {
@@ -1299,8 +1358,8 @@ async function reverifyBeforeWrite({ cf, report }) {
       ok: false,
       issues: [{
         code: "state_drift",
-        message: `R2 bucket "${report.bucketName}" state changed between approval and deployment.`,
-        remediation: "Re-run `npm run doctor` and inspect your Cloudflare account before retrying.",
+        message: cliText(lang, "state_drift_r2", { bucketName: report.bucketName }),
+        remediation: cliText(lang, "state_drift_rem"),
       }],
       remote: liveRemote,
     };
@@ -1316,8 +1375,8 @@ async function reverifyBeforeWrite({ cf, report }) {
       ok: false,
       issues: [{
         code: "state_drift",
-        message: `Worker "${report.workerName}" state changed between approval and deployment.`,
-        remediation: "Re-run `npm run doctor` and inspect your Cloudflare account before retrying.",
+        message: cliText(lang, "state_drift_worker", { workerName: report.workerName }),
+        remediation: cliText(lang, "state_drift_rem"),
       }],
       remote: liveRemote,
     };
@@ -1326,32 +1385,32 @@ async function reverifyBeforeWrite({ cf, report }) {
   return { ok: true, issues: [], remote: liveRemote };
 }
 
-function printPreflightReport(report, stdout, stderr) {
-  writeLine(stdout, "RssSpool Cloudflare Diagnostics");
+function printPreflightReport(report, stdout, stderr, lang = defaultLanguage) {
+  writeLine(stdout, cliText(lang, "doctor_heading"));
   writeLine(stdout, "");
-  writeLine(stdout, "Verified checks:");
+  writeLine(stdout, cliText(lang, "doctor_verified"));
   for (const check of report.checks) {
     const marker = check.ok ? "OK  " : "FAIL";
     writeLine(stdout, `  [${marker}] ${check.detail}`);
   }
   if (report.warnings.length > 0) {
     writeLine(stdout, "");
-    writeLine(stdout, "Warnings:");
+    writeLine(stdout, cliText(lang, "doctor_warnings"));
     for (const warning of report.warnings) {
       writeLine(stdout, `  - ${warning}`);
     }
   }
   writeLine(stdout, "");
-  writeLine(stdout, "Not verified by read-only check:");
+  writeLine(stdout, cliText(lang, "doctor_unverified"));
   for (const item of report.unverified) {
     writeLine(stdout, `  - ${item}`);
   }
   if (report.issues.length > 0) {
     writeLine(stderr, "");
-    writeLine(stderr, "Action required:");
+    writeLine(stderr, cliText(lang, "doctor_action_required"));
     for (const issue of report.issues) {
       writeLine(stderr, `  - ${issue.message}`);
-      writeLine(stderr, `    Next step: ${issue.remediation}`);
+      writeLine(stderr, `    ${cliText(lang, "doctor_next_step", { remediation: issue.remediation })}`);
     }
   }
 }
@@ -1360,6 +1419,7 @@ export async function runDoctor({
   cwd = process.cwd(),
   env = process.env,
   domain,
+  lang = defaultLanguage,
   stdin = process.stdin,
   stdout = process.stdout,
   stderr = process.stderr,
@@ -1375,8 +1435,9 @@ export async function runDoctor({
     allowLogin: false,
     prompter: null,
     stdout,
+    lang,
   });
-  printPreflightReport(report, stdout, stderr);
+  printPreflightReport(report, stdout, stderr, lang);
   return report.ok ? 0 : 1;
 }
 
@@ -1389,6 +1450,7 @@ export async function waitForBuildPropagation({
   token,
   apiToken,
   expectedBuildId,
+  lang = defaultLanguage,
   fetchImpl = globalThis.fetch,
   timeoutMs = defaultReadinessTimeoutMs,
   intervalMs = defaultReadinessIntervalMs,
@@ -1399,22 +1461,22 @@ export async function waitForBuildPropagation({
 } = {}) {
   const normalizedHost = validateHostname(hostname);
   if (!isNonEmptyString(token)) {
-    writeLine(stderr, "Manual publish token is missing. Refusing to send an unauthenticated readiness request.");
+    writeLine(stderr, cliText(lang, "ready_missing_token"));
     return { ok: false, code: 1, reason: "missing_token" };
   }
   if (apiToken && token === apiToken) {
-    writeLine(stderr, "Refusing to use CLOUDFLARE_API_TOKEN as the manual publish token.");
+    writeLine(stderr, cliText(lang, "ready_token_confusion"));
     return { ok: false, code: 1, reason: "token_confusion" };
   }
   if (!isNonEmptyString(expectedBuildId)) {
-    writeLine(stderr, "Build identifier is missing for propagation check.");
+    writeLine(stderr, cliText(lang, "ready_missing_build_id"));
     return { ok: false, code: 1, reason: "missing_build_id" };
   }
 
   const endpoint = `https://${normalizedHost}/publish`;
   const deadline = nowImpl() + Math.max(0, timeoutMs);
   let lastReason = "propagation_timeout";
-  let lastDetail = "The deployed Worker and Publisher Durable Object did not report the new build within the timeout.";
+  let lastDetail = cliText(lang, "ready_timeout_default");
   let notifiedWaiting = false;
 
   while (true) {
@@ -1427,17 +1489,17 @@ export async function waitForBuildPropagation({
         redirect: "manual",
       });
     } catch (error) {
-      const safeError = redactText(error?.message ?? "Network error", [token, apiToken]);
+      const safeError = networkErrorDetail(error, lang);
       lastReason = "network_error";
-      lastDetail = `Readiness check to ${endpoint} did not complete (${safeError}). If this is the first deploy, TLS certificate propagation may still be in progress.`;
+      lastDetail = cliText(lang, "ready_network_error", { endpoint, detail: safeError });
       const remaining = deadline - nowImpl();
       if (remaining <= 0) {
         writeLine(stderr, lastDetail);
-        writeLine(stderr, `Next step: Verify https://${normalizedHost}/ and Worker logs, then run "npm run sync" once the domain responds.`);
+        writeLine(stderr, cliText(lang, "ready_network_rem", { hostname: normalizedHost }));
         return { ok: false, code: 1, reason: "network_error" };
       }
       if (!notifiedWaiting) {
-        writeLine(stdout, `Waiting for https://${normalizedHost}/ to serve the new build...`);
+        writeLine(stdout, cliText(lang, "ready_waiting_tls", { hostname: normalizedHost }));
         notifiedWaiting = true;
       }
       await sleepImpl(Math.min(intervalMs, remaining));
@@ -1445,14 +1507,14 @@ export async function waitForBuildPropagation({
     }
 
     if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
-      writeLine(stderr, `Readiness check to ${endpoint} received a redirect (HTTP ${response.status || "3xx"}) and was refused to protect PUBLISH_TOKEN.`);
-      writeLine(stderr, "Next step: Verify your custom domain DNS and Cloudflare SSL/TLS redirect rules, then retry.");
+      writeLine(stderr, cliText(lang, "ready_redirect", { endpoint, status: response.status || "3xx" }));
+      writeLine(stderr, cliText(lang, "ready_redirect_rem"));
       return { ok: false, code: 1, reason: "redirect_refused" };
     }
 
     if (response.status === 403) {
-      writeLine(stderr, "Readiness check was rejected (HTTP 403).");
-      writeLine(stderr, `Next step: Check access rules on https://${normalizedHost}/ and retry with "npm run sync".`);
+      writeLine(stderr, cliText(lang, "ready_forbidden"));
+      writeLine(stderr, cliText(lang, "ready_forbidden_rem", { hostname: normalizedHost }));
       return { ok: false, code: 1, reason: "auth_rejected" };
     }
 
@@ -1470,33 +1532,33 @@ export async function waitForBuildPropagation({
       }
       lastReason = "stale_build";
       if (!workerReady && !publisherReady) {
-        lastDetail = "Both Worker and Publisher Durable Object are still serving an older build.";
+        lastDetail = cliText(lang, "ready_stale_both");
       } else if (!workerReady) {
-        lastDetail = "The edge Worker is still serving an older build.";
+        lastDetail = cliText(lang, "ready_stale_worker");
       } else {
-        lastDetail = "The Publisher Durable Object is still running an older build.";
+        lastDetail = cliText(lang, "ready_stale_publisher");
       }
     } else if (response.status === 401 || response.status === 503) {
       lastReason = "auth_propagating";
-      lastDetail = `Authentication on ${endpoint} returned HTTP ${response.status} while the updated secret or Worker is still propagating.`;
+      lastDetail = cliText(lang, "ready_auth_propagating", { endpoint, status: response.status });
     } else if (response.status === 404) {
       lastReason = "old_worker";
-      lastDetail = "An older Worker build without readiness support is still responding.";
+      lastDetail = cliText(lang, "ready_old_worker");
     } else {
       lastReason = "transient_http";
-      lastDetail = `Readiness check returned HTTP ${response.status} while waiting for the new build to propagate.`;
+      lastDetail = cliText(lang, "ready_transient_http", { status: response.status });
     }
 
     const remaining = deadline - nowImpl();
     if (remaining <= 0) {
-      writeLine(stderr, `New build did not finish propagating within the wait limit: ${lastDetail}`);
-      writeLine(stderr, "Publication was not triggered against the older build.");
-      writeLine(stderr, 'Next step: Wait briefly for Cloudflare propagation to finish, then run "npm run sync".');
+      writeLine(stderr, cliText(lang, "ready_timeout", { detail: lastDetail }));
+      writeLine(stderr, cliText(lang, "ready_not_triggered"));
+      writeLine(stderr, cliText(lang, "ready_timeout_rem"));
       return { ok: false, code: 1, reason: lastReason };
     }
 
     if (!notifiedWaiting) {
-      writeLine(stdout, `Waiting for the new Worker and Publisher Durable Object build to propagate on https://${normalizedHost}/...`);
+      writeLine(stdout, cliText(lang, "ready_waiting_build", { hostname: normalizedHost }));
       notifiedWaiting = true;
     }
     await sleepImpl(Math.min(intervalMs, remaining));
@@ -1508,19 +1570,20 @@ export async function executePublishRequest({
   token,
   apiToken,
   expectedBuildId = null,
+  lang = defaultLanguage,
   fetchImpl = globalThis.fetch,
   stdout = process.stdout,
   stderr = process.stderr,
 } = {}) {
   const normalizedHost = validateHostname(hostname);
   if (!isNonEmptyString(token)) {
-    writeLine(stderr, "Manual publish token is missing. Refusing to send an unauthenticated publish request.");
-    writeLine(stderr, 'Next step: Set RSSSPOOL_PUBLISH_TOKEN or run "npm run deploy -- --rotate-publish-token" after verifying your target.');
+    writeLine(stderr, cliText(lang, "publish_missing_token"));
+    writeLine(stderr, cliText(lang, "publish_missing_token_rem"));
     return { ok: false, code: 1, reason: "missing_token" };
   }
   if (apiToken && token === apiToken) {
-    writeLine(stderr, "Refusing to use CLOUDFLARE_API_TOKEN as the manual publish token.");
-    writeLine(stderr, "Next step: Use a separate PUBLISH_TOKEN via user-private secret storage or RSSSPOOL_PUBLISH_TOKEN.");
+    writeLine(stderr, cliText(lang, "publish_token_confusion"));
+    writeLine(stderr, cliText(lang, "publish_token_confusion_rem"));
     return { ok: false, code: 1, reason: "token_confusion" };
   }
 
@@ -1538,16 +1601,16 @@ export async function executePublishRequest({
       redirect: "manual",
     });
   } catch (error) {
-    const safeError = redactText(error?.message ?? "Network error", [token, apiToken]);
-    writeLine(stderr, `Publish request to ${endpoint} did not complete (${safeError}).`);
-    writeLine(stderr, "The publication result is unknown. If this is the first deploy, TLS certificate propagation may still be in progress.");
-    writeLine(stderr, `Next step: Verify https://${normalizedHost}/ and Worker logs, then run "npm run sync" once the domain responds.`);
+    const safeError = networkErrorDetail(error, lang);
+    writeLine(stderr, cliText(lang, "publish_network_error", { endpoint, detail: safeError }));
+    writeLine(stderr, cliText(lang, "publish_network_unknown"));
+    writeLine(stderr, cliText(lang, "publish_network_rem", { hostname: normalizedHost }));
     return { ok: false, code: 1, reason: "network_error" };
   }
 
   if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
-    writeLine(stderr, `Publish request to ${endpoint} received a redirect (HTTP ${response.status || "3xx"}) and was refused to protect PUBLISH_TOKEN.`);
-    writeLine(stderr, "Next step: Verify your custom domain DNS and Cloudflare SSL/TLS redirect rules, then retry.");
+    writeLine(stderr, cliText(lang, "publish_redirect", { endpoint, status: response.status || "3xx" }));
+    writeLine(stderr, cliText(lang, "publish_redirect_rem"));
     return { ok: false, code: 1, reason: "redirect_refused" };
   }
 
@@ -1559,8 +1622,8 @@ export async function executePublishRequest({
   }
 
   if (response.status === 412) {
-    writeLine(stderr, "Publish request reached an older Worker or Publisher Durable Object build (HTTP 412) and was rejected without running publication.");
-    writeLine(stderr, 'Next step: Wait briefly for Cloudflare propagation to complete, then run "npm run sync".');
+    writeLine(stderr, cliText(lang, "publish_build_mismatch_412"));
+    writeLine(stderr, cliText(lang, "publish_build_mismatch_rem"));
     return { ok: false, code: 1, status: 412, reason: "build_mismatch" };
   }
 
@@ -1568,15 +1631,15 @@ export async function executePublishRequest({
     if (isNonEmptyString(expectedBuildId)) {
       const echoedBuildId = response.headers?.get?.("x-rssspool-build-id");
       if (echoedBuildId !== expectedBuildId) {
-        writeLine(stderr, "Publish response did not confirm the newly deployed build identifier. An older Worker may still be serving.");
-        writeLine(stderr, 'Next step: Wait briefly for Cloudflare propagation to complete, then run "npm run sync" to publish the new changes.');
+        writeLine(stderr, cliText(lang, "publish_build_mismatch_header"));
+        writeLine(stderr, cliText(lang, "publish_build_mismatch_rem"));
         return { ok: false, code: 1, status: response.status, reason: "build_mismatch" };
       }
     }
   }
 
   if (response.status === 200) {
-    writeLine(stdout, `Publication complete: https://${normalizedHost}/`);
+    writeLine(stdout, cliText(lang, "publish_complete", { hostname: normalizedHost }));
     return { ok: true, code: 0, status: 200 };
   }
 
@@ -1584,53 +1647,51 @@ export async function executePublishRequest({
     const idMatch = bodyText.match(/(?:照合用 ID|correlation id|version)\s*[:：]\s*([0-9a-f-]{8,})/i)
       ?? bodyText.match(/\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i);
     const correlationId = idMatch ? idMatch[1] : null;
-    writeLine(stdout, "Publication accepted and running in the background.");
+    writeLine(stdout, cliText(lang, "publish_accepted"));
     if (correlationId) {
-      writeLine(stdout, `Correlation ID: ${correlationId}`);
+      writeLine(stdout, cliText(lang, "publish_correlation_id", { id: correlationId }));
     }
-    writeLine(stdout, `Check https://${normalizedHost}/ and Cloudflare Worker logs to confirm completion.`);
+    writeLine(stdout, cliText(lang, "publish_check_logs", { hostname: normalizedHost }));
     return { ok: true, code: 0, status: 202, correlationId };
   }
 
   if (response.status === 409) {
-    writeLine(stderr, "Another publication is already in progress (HTTP 409). The active job was not replaced.");
-    writeLine(stderr, `Next step: Wait for the current job to finish and check https://${normalizedHost}/ and Worker logs before running "npm run sync".`);
+    writeLine(stderr, cliText(lang, "publish_conflict_409"));
+    writeLine(stderr, cliText(lang, "publish_conflict_409_rem", { hostname: normalizedHost }));
     return { ok: false, code: 1, status: 409, reason: "conflict" };
   }
 
   if (response.status === 401 || response.status === 403 || response.status === 503) {
-    writeLine(stderr, `Publish authentication failed (HTTP ${response.status}).`);
-    writeLine(stderr, 'After a recent deployment, wait for propagation and retry "npm run sync". If authentication still fails, verify the publish token before rotating it with "npm run deploy -- --rotate-publish-token".');
+    writeLine(stderr, cliText(lang, "publish_auth_failed", { status: response.status }));
+    writeLine(stderr, cliText(lang, "publish_auth_failed_rem"));
     return { ok: false, code: 1, status: response.status, reason: "auth_rejected" };
   }
 
   if (response.status === 422) {
-    writeLine(stderr, "Published Worker rejected rssspool.json settings (HTTP 422). Previous published site was preserved.");
-    writeLine(stderr, 'Next step: Fix rssspool.json, verify with "npm run preview", and redeploy with "npm run deploy".');
+    writeLine(stderr, cliText(lang, "publish_invalid_settings"));
+    writeLine(stderr, cliText(lang, "publish_invalid_settings_rem"));
     return { ok: false, code: 1, status: 422, reason: "invalid_settings" };
   }
 
-  writeLine(stderr, `Publish request failed with HTTP ${response.status}. Previous published site was preserved.`);
-  writeLine(stderr, 'Next step: Inspect Worker logs in the Cloudflare Dashboard, then run "npm run sync".');
+  writeLine(stderr, cliText(lang, "publish_http_error", { status: response.status }));
+  writeLine(stderr, cliText(lang, "publish_http_error_rem"));
   return { ok: false, code: 1, status: response.status, reason: "http_error" };
 }
 
-function formatDeployPlan({ account, zone, hostname, workerName, bucketName, r2Action, workerAction, secretAction }) {
+function formatDeployPlan({ account, zone, hostname, workerName, bucketName, r2Action, workerAction, secretAction, lang }) {
   return [
-    "Deployment plan:",
-    `  Account:        ${account.name} (${account.id})`,
-    `  Domain:         https://${hostname} (zone: ${zone.name})`,
-    `  R2 bucket:      ${bucketName} (${r2Action}, private)`,
-    `  Worker:         ${workerName} (${workerAction}; workers.dev and preview URLs disabled)`,
-    `  Durable Object: ${durableObjectClassName} (SQLite, instance "${durableObjectInstanceName}")`,
-    `  Cron schedule:  ${workerCronSchedule}`,
-    `  Worker secret:  PUBLISH_TOKEN (${secretAction})`,
+    cliText(lang, "deploy_plan_heading"),
+    cliText(lang, "deploy_plan_account", { name: account.name, id: account.id }),
+    cliText(lang, "deploy_plan_domain", { hostname, zone: zone.name }),
+    cliText(lang, "deploy_plan_r2", { bucketName, action: r2Action }),
+    cliText(lang, "deploy_plan_worker", { workerName, action: workerAction }),
+    cliText(lang, "deploy_plan_do", { className: durableObjectClassName, instanceName: durableObjectInstanceName }),
+    cliText(lang, "deploy_plan_cron", { schedule: workerCronSchedule }),
+    cliText(lang, "deploy_plan_secret", { action: secretAction }),
     "",
-    "Cost and billing notice:",
-    "  RssSpool targets the Cloudflare Free plan, but R2 must be enabled in your Cloudflare account",
-    "  and usage beyond Free tier allowances (Workers requests, Durable Objects duration/SQLite rows,",
-    "  and R2 storage/operations) can incur charges. RssSpool will not modify your plan or billing.",
-    `  Pricing references: ${pricingUrls.join(" , ")}`,
+    cliText(lang, "deploy_cost_heading"),
+    cliText(lang, "deploy_cost_body"),
+    cliText(lang, "deploy_cost_refs", { urls: pricingUrls.join(" , ") }),
   ].join("\n");
 }
 
@@ -1654,6 +1715,7 @@ export async function runDeploy({
   dryRun = false,
   rotatePublishToken = false,
   version = "1.0.0",
+  lang = defaultLanguage,
   stdin = process.stdin,
   stdout = process.stdout,
   stderr = process.stderr,
@@ -1672,13 +1734,13 @@ export async function runDeploy({
     try {
       projectInputs = await loadValidatedProjectInputs(cwd);
     } catch (error) {
-      writeLine(stderr, redactText(error.message, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN]));
+      writeLine(stderr, errorDetail(error, lang, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN]));
       return 1;
     }
     try {
       await cf.checkInstalled();
     } catch (error) {
-      writeLine(stderr, error.message);
+      writeLine(stderr, errorDetail(error, lang));
       return 1;
     }
     const stateRecord = await readDeployState(cwd);
@@ -1686,7 +1748,7 @@ export async function runDeploy({
     try {
       hostname = domain ? validateHostname(domain) : stateRecord.state?.hostname ?? "podcast.example.com";
     } catch (error) {
-      writeLine(stderr, error.message);
+      writeLine(stderr, formatCliError(error, lang, [], redactText));
       return 1;
     }
     const names = stateRecord.status === "valid"
@@ -1707,18 +1769,20 @@ export async function runDeploy({
     try {
       await cf.deployPrebuilt({ buildDir: bundle.buildDir, accountId: null, dryRun: true });
       await cf.checkTriggersDryRun({ buildDir: bundle.buildDir, accountId: null });
-      writeLine(stdout, `Dry-run build and cf validation succeeded for ${hostname} (worker: ${names.workerName}, bucket: ${names.bucketName}).`);
-      writeLine(stdout, "No Cloudflare resources were created or modified.");
+      writeLine(stdout, cliText(lang, "deploy_dry_run_ok", { hostname, workerName: names.workerName, bucketName: names.bucketName }));
+      writeLine(stdout, cliText(lang, "deploy_dry_run_noop"));
       return 0;
     } catch (error) {
-      writeLine(stderr, `Dry-run failed: ${redactText(error.message, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN])}`);
+      writeLine(stderr, cliText(lang, "deploy_dry_run_failed", {
+        detail: errorDetail(error, lang, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN]),
+      }));
       return 1;
     } finally {
       await bundle.cleanup();
     }
   }
 
-  const prompter = interactive ? createPrompter(stdin, stdout) : null;
+  const prompter = interactive ? createPrompter(stdin, stdout, lang) : null;
   let report;
   try {
     report = await inspectPreflight({
@@ -1730,16 +1794,17 @@ export async function runDeploy({
       allowLogin: true,
       prompter,
       stdout,
+      lang,
     });
   } catch (error) {
     prompter?.close();
-    writeLine(stderr, redactText(error.message, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN]));
+    writeLine(stderr, errorDetail(error, lang, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN]));
     return 1;
   }
 
   if (!report.ok) {
     prompter?.close();
-    printPreflightReport(report, stdout, stderr);
+    printPreflightReport(report, stdout, stderr, lang);
     return 1;
   }
 
@@ -1749,18 +1814,18 @@ export async function runDeploy({
 
   if (!needsSecretRegistration && !existingToken) {
     prompter?.close();
-    writeLine(stderr, "Local PUBLISH_TOKEN is missing for this deployed site.");
-    writeLine(stderr, 'Next step: Set RSSSPOOL_PUBLISH_TOKEN or re-run with "npm run deploy -- --rotate-publish-token" to register a new token.');
+    writeLine(stderr, cliText(lang, "publish_token_missing_check"));
+    writeLine(stderr, cliText(lang, "doctor_next_step", { remediation: cliText(lang, "publish_token_missing_rem") }));
     return 1;
   }
 
-  const r2Action = report.remote.bucket ? "reuse verified bucket" : "create";
-  const workerAction = report.remote.worker ? "update verified worker" : "create";
+  const r2Action = cliText(lang, report.remote.bucket ? "deploy_action_r2_reuse" : "deploy_action_r2_create");
+  const workerAction = cliText(lang, report.remote.worker ? "deploy_action_worker_update" : "deploy_action_worker_create");
   const secretAction = !needsSecretRegistration
-    ? "preserve existing"
+    ? cliText(lang, "deploy_action_secret_preserve")
     : rotatePublishToken
-      ? report.envPublishToken ? "rotate from RSSSPOOL_PUBLISH_TOKEN" : "rotate with new random secret"
-      : report.envPublishToken ? "register from RSSSPOOL_PUBLISH_TOKEN" : "generate and register";
+      ? cliText(lang, report.envPublishToken ? "deploy_action_secret_rotate_env" : "deploy_action_secret_rotate_new")
+      : cliText(lang, report.envPublishToken ? "deploy_action_secret_register_env" : "deploy_action_secret_register_new");
 
   writeLine(stdout, "");
   writeLine(stdout, formatDeployPlan({
@@ -1772,26 +1837,27 @@ export async function runDeploy({
     r2Action,
     workerAction,
     secretAction,
+    lang,
   }));
   writeLine(stdout, "");
 
   if (!yes) {
     if (!interactive) {
       prompter?.close();
-      writeLine(stderr, "Deployment requires explicit approval. Re-run with --yes in non-interactive mode.");
+      writeLine(stderr, cliText(lang, "deploy_requires_yes"));
       return 1;
     }
     let approved = false;
     try {
-      approved = await prompter.confirm("Proceed with deployment? [y/N]: ");
+      approved = await prompter.confirm(cliText(lang, "deploy_confirm_prompt"));
     } catch (error) {
-      writeLine(stderr, error.message);
+      writeLine(stderr, formatCliError(error, lang, [], redactText));
       return 1;
     } finally {
       prompter?.close();
     }
     if (!approved) {
-      writeLine(stderr, "Deployment cancelled. No Cloudflare resources were created or modified.");
+      writeLine(stderr, cliText(lang, "deploy_cancelled"));
       return 1;
     }
   } else {
@@ -1800,18 +1866,20 @@ export async function runDeploy({
 
   let preWriteCheck;
   try {
-    preWriteCheck = await reverifyBeforeWrite({ cf, report });
+    preWriteCheck = await reverifyBeforeWrite({ cf, report, lang });
   } catch (error) {
-    writeLine(stderr, `Pre-write verification failed: ${redactText(error.message, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN])}`);
-    writeLine(stderr, "No Cloudflare resources were created or modified.");
+    writeLine(stderr, cliText(lang, "deploy_prewrite_failed", {
+      detail: errorDetail(error, lang, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN]),
+    }));
+    writeLine(stderr, cliText(lang, "deploy_dry_run_noop"));
     return 1;
   }
 
   if (!preWriteCheck.ok) {
-    writeLine(stderr, "Target state changed or failed verification before writing. Aborting without modifying Cloudflare resources:");
+    writeLine(stderr, cliText(lang, "deploy_prewrite_abort"));
     for (const issue of preWriteCheck.issues) {
       writeLine(stderr, `  - ${issue.message}`);
-      writeLine(stderr, `    Next step: ${issue.remediation}`);
+      writeLine(stderr, `    ${cliText(lang, "doctor_next_step", { remediation: issue.remediation })}`);
     }
     return 1;
   }
@@ -1840,7 +1908,7 @@ export async function runDeploy({
     const items = [];
     if (state.r2Created) items.push(`R2 bucket: ${state.bucketName}`);
     if (state.workerDeployed) items.push(`Worker: ${state.workerName} (https://${state.hostname})`);
-    return items.length ? items.join(", ") : "none";
+    return items.length ? items.join(", ") : cliText(lang, "deploy_resources_none");
   };
 
   let stage = "build_worker";
@@ -1872,7 +1940,7 @@ export async function runDeploy({
         createdBucket = await cf.getR2Bucket(state.accountId, state.bucketName);
       }
       if (!isNonEmptyString(createdBucket?.creation_date)) {
-        throw new Error(`Created R2 bucket "${state.bucketName}" did not return creation_date; cannot establish verified bucket ownership.`);
+        throw new AppError("deploy_r2_no_creation_date", { bucketName: state.bucketName });
       }
       state = await writeDeployState(cwd, {
         ...state,
@@ -1909,11 +1977,11 @@ export async function runDeploy({
     stage = "verify_worker";
     const remoteWorker = await cf.getWorker(state.accountId, state.workerName);
     if (!remoteWorker || !isNonEmptyString(remoteWorker.id)) {
-      throw new Error(`Could not confirm immutable Worker ID for "${state.workerName}" after deployment.`);
+      throw new AppError("deploy_worker_no_id", { workerName: state.workerName });
     }
     const postDomainCheck = findMatchingWorkerCustomDomain(remoteWorker, state.hostname, state.zoneId, null);
     if (postDomainCheck.status !== "verified") {
-      throw new Error(`Could not confirm custom domain "${state.hostname}" attachment on Worker "${state.workerName}" after deployment.`);
+      throw new AppError("deploy_worker_no_domain", { hostname: state.hostname, workerName: state.workerName });
     }
 
     state = await writeDeployState(cwd, {
@@ -1932,26 +2000,27 @@ export async function runDeploy({
     }
     await writeTrustedTarget(state, env);
   } catch (error) {
-    const safeMessage = redactText(error.message, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN, publishToken]);
-    writeLine(stderr, `Deployment failed at stage "${stage}": ${safeMessage}`);
-    writeLine(stderr, `Created/verified resources: ${createdSummary()}`);
+    const safeMessage = errorDetail(error, lang, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN, publishToken]);
+    writeLine(stderr, cliText(lang, "deploy_failed_stage", { stage, detail: safeMessage }));
+    writeLine(stderr, cliText(lang, "deploy_resources_summary", { summary: createdSummary() }));
     if (rotatePublishToken && stage !== "verify_worker") {
-      writeLine(stderr, "The previous local PUBLISH_TOKEN was preserved unchanged.");
+      writeLine(stderr, cliText(lang, "deploy_rotate_preserved"));
     }
-    writeLine(stderr, "Any previously published site remains unchanged.");
-    writeLine(stderr, 'Next step: Resolve the issue above and re-run "npm run deploy" (or inspect your Cloudflare Dashboard if the failure occurred during Worker upload).');
+    writeLine(stderr, cliText(lang, "deploy_previous_preserved"));
+    writeLine(stderr, cliText(lang, "deploy_failed_rem"));
     return 1;
   } finally {
     if (tempSecrets) await tempSecrets.cleanup();
     if (bundle) await bundle.cleanup();
   }
 
-  writeLine(stdout, `Worker deployed to https://${state.hostname}. Verifying new build propagation...`);
+  writeLine(stdout, cliText(lang, "deploy_verifying_propagation", { hostname: state.hostname }));
   const readiness = await waitForBuildPropagation({
     hostname: state.hostname,
     token: publishToken,
     apiToken: env.CLOUDFLARE_API_TOKEN,
     expectedBuildId: deployedBuildId,
+    lang,
     fetchImpl,
     timeoutMs: readinessTimeoutMs,
     intervalMs: readinessIntervalMs,
@@ -1962,16 +2031,17 @@ export async function runDeploy({
   });
 
   if (!readiness.ok) {
-    writeLine(stderr, `Deployed resources: ${createdSummary()}`);
+    writeLine(stderr, cliText(lang, "deploy_resources_deployed", { summary: createdSummary() }));
     return 1;
   }
 
-  writeLine(stdout, `New build verified on https://${state.hostname}. Requesting site publication...`);
+  writeLine(stdout, cliText(lang, "deploy_requesting_publish", { hostname: state.hostname }));
   const publishResult = await executePublishRequest({
     hostname: state.hostname,
     token: publishToken,
     apiToken: env.CLOUDFLARE_API_TOKEN,
     expectedBuildId: deployedBuildId,
+    lang,
     fetchImpl,
     stdout,
     stderr,
@@ -1985,7 +2055,7 @@ export async function runDeploy({
     return 0;
   }
 
-  writeLine(stderr, `Deployed resources: ${createdSummary()}`);
+  writeLine(stderr, cliText(lang, "deploy_resources_deployed", { summary: createdSummary() }));
   return 1;
 }
 
@@ -1993,27 +2063,28 @@ export async function runSync({
   cwd = process.cwd(),
   env = process.env,
   domain,
+  lang = defaultLanguage,
   stdout = process.stdout,
   stderr = process.stderr,
   fetchImpl = globalThis.fetch,
 } = {}) {
   const stateRecord = await readDeployState(cwd);
   if (stateRecord.status === "missing") {
-    writeLine(stderr, "No deployed target is recorded for this project. Refusing to send credentials to an unconfirmed destination.");
-    writeLine(stderr, 'Next step: Deploy first with "npm run deploy".');
+    writeLine(stderr, cliText(lang, "sync_no_target"));
+    writeLine(stderr, cliText(lang, "sync_no_target_rem"));
     return 1;
   }
   if (stateRecord.status === "incomplete" || !stateRecord.state.workerDeployed) {
-    writeLine(stderr, "Deployment record is incomplete or Worker deployment has not completed. Refusing to send publish credentials.");
-    writeLine(stderr, 'Next step: Run "npm run doctor" and complete deployment with "npm run deploy".');
+    writeLine(stderr, cliText(lang, "sync_incomplete_state"));
+    writeLine(stderr, cliText(lang, "sync_incomplete_state_rem"));
     return 1;
   }
 
   const state = stateRecord.state;
   const trusted = await readTrustedTarget(state.projectId, env);
   if (trusted && !trustedTargetMatchesState(trusted, state)) {
-    writeLine(stderr, "Project deployment state does not match the out-of-project trusted target record. Refusing to send PUBLISH_TOKEN.");
-    writeLine(stderr, "Next step: Inspect .rssspool-state/deploy.json for unauthorized edits before running sync.");
+    writeLine(stderr, cliText(lang, "sync_trusted_mismatch"));
+    writeLine(stderr, cliText(lang, "sync_trusted_mismatch_rem"));
     return 1;
   }
 
@@ -2022,12 +2093,12 @@ export async function runSync({
     try {
       requested = validateHostname(domain);
     } catch (error) {
-      writeLine(stderr, error.message);
+      writeLine(stderr, formatCliError(error, lang, [], redactText));
       return 1;
     }
     if (requested !== state.hostname) {
-      writeLine(stderr, `Destination mismatch: project is deployed to "${state.hostname}", not "${requested}". Refusing to send PUBLISH_TOKEN.`);
-      writeLine(stderr, "Next step: Run \"npm run sync\" without changing the domain, or deploy the new domain in its own project.");
+      writeLine(stderr, cliText(lang, "sync_domain_mismatch", { recorded: state.hostname, requested }));
+      writeLine(stderr, cliText(lang, "sync_domain_mismatch_rem"));
       return 1;
     }
   }
@@ -2036,22 +2107,22 @@ export async function runSync({
   try {
     envToken = validateEnvPublishToken(env);
   } catch (error) {
-    writeLine(stderr, error.message);
+    writeLine(stderr, formatCliError(error, lang, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN], redactText));
     return 1;
   }
 
   if (envToken) {
     if (!trusted && !requested) {
-      writeLine(stderr, "Using RSSSPOOL_PUBLISH_TOKEN without an out-of-project trusted target record requires an explicit --domain <hostname> to prevent sending the token to a tampered project state.");
-      writeLine(stderr, `Next step: Run "npm run sync -- --domain ${state.hostname}" after confirming the destination.`);
+      writeLine(stderr, cliText(lang, "sync_env_token_requires_domain"));
+      writeLine(stderr, cliText(lang, "sync_env_token_requires_domain_rem", { hostname: state.hostname }));
       return 1;
     }
   }
 
   const token = envToken ?? await readLocalPublishSecret(state, env);
   if (!token) {
-    writeLine(stderr, "Manual publish token is not available locally. Refusing to publish without authentication or silently rotate the secret.");
-    writeLine(stderr, 'Next step: Set RSSSPOOL_PUBLISH_TOKEN (with --domain <hostname> in CI) or run "npm run deploy -- --rotate-publish-token" after verifying your target.');
+    writeLine(stderr, cliText(lang, "sync_missing_local_token"));
+    writeLine(stderr, cliText(lang, "sync_missing_local_token_rem"));
     return 1;
   }
 
@@ -2059,6 +2130,7 @@ export async function runSync({
     hostname: state.hostname,
     token,
     apiToken: env.CLOUDFLARE_API_TOKEN,
+    lang,
     fetchImpl,
     stdout,
     stderr,

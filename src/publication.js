@@ -1,6 +1,7 @@
+import { resolveSiteLanguage } from "./i18n.js";
 import { defaultPodcastLabel, episodePathPattern, episodeSocialImage, listPath, listPathPattern, paginate, visibleEpisodes } from "./site.js";
 
-export const htmlFormat = 2;
+export const htmlFormat = 3;
 
 const versionIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 
@@ -126,6 +127,7 @@ export function indexFingerprint(format, info, episodes, theme, html = htmlForma
     "index",
     format,
     html,
+    resolveSiteLanguage(theme.language, info.language),
     theme.title ?? info.title,
     theme.siteUrl ?? null,
     info.cover ?? null,
@@ -150,6 +152,7 @@ export function listFingerprint(format, info, episodes, theme, list, html = html
     "list",
     format,
     html,
+    resolveSiteLanguage(theme.language, info.language),
     theme.title ?? info.title,
     theme.siteUrl ?? null,
     info.cover ?? null,
@@ -172,6 +175,7 @@ export function episodeFingerprint(format, info, episode, theme, html = htmlForm
     "episode",
     format,
     html,
+    resolveSiteLanguage(theme.language, info.language),
     theme.title ?? info.title,
     theme.siteUrl ?? null,
     info.cover ?? null,
