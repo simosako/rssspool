@@ -5,6 +5,7 @@ export const episodeUrlVariables = ["id", "year", "month", "day", "episode", "se
 export const listPathPattern = /^page-(?:[2-9]|[1-9]\d+)\.html$/;
 export const hiddenKeyPattern = /^[0-9a-f]{32}$/;
 export const legacyHiddenPathPattern = /^episodes\/([0-9a-f]{32})\.html$/;
+export const legacyEpisodePathPattern = /^episodes\/[0-9a-f]{32}\.html$/;
 
 export function listPath(page) {
   return page === 1 ? "index.html" : `page-${page}.html`;
@@ -20,6 +21,7 @@ const maxSegmentBytes = 255;
 const maxPathBytes = 1024;
 const pathPlaceholder = "\uE000";
 const reservedEpisodePaths = new Set([
+  ".rssspool",
   "index.html",
   "style.css",
   "manifest.json",
@@ -169,7 +171,8 @@ export function normalizeHiddenEntries(values) {
 const listNamespacePattern = /^page-\d+\.html$/;
 
 export function isReservedEpisodePath(path) {
-  return reservedEpisodePaths.has(path) || path.startsWith("publish/") || listNamespacePattern.test(path);
+  const root = path.split("/", 1)[0];
+  return reservedEpisodePaths.has(root) || listNamespacePattern.test(root);
 }
 
 export function isValidEpisodePath(path) {
@@ -200,7 +203,7 @@ function validatePatternShape(pattern) {
     throw new AppError("config_invalid_episode_url_pattern", { field: "episodeUrlPattern" });
   }
   const masked = pattern.replace(episodeUrlVariablePattern, pathPlaceholder);
-  if (/[{}]/.test(masked)) {
+  if (/[{}]/.test(masked) || isReservedEpisodePath(masked.slice(1))) {
     throw new AppError("config_invalid_episode_url_pattern", { field: "episodeUrlPattern" });
   }
   for (const segment of masked.slice(1).split("/")) {
@@ -281,7 +284,10 @@ export async function assignEpisodePaths(episodes, pattern, previous = new Map()
   validateEpisodeUrlPattern(pattern);
   const computed = new Map();
   for (const episode of episodes) {
-    if (!hiddenKeyPattern.test(episode.key ?? "")) throw new AppError("naming_missing_identifier");
+    if (!hiddenKeyPattern.test(episode.key ?? "")) {
+      if (typeof episode.id !== "string" || !episode.id) throw new AppError("naming_missing_identifier");
+      episode.key = await identifierKey(episode.id);
+    }
     const values = episodeNamingValues(episode);
     const path = episodeCandidatePath(pattern, values);
     if (!path) throw new AppError("naming_missing_identifier");
@@ -309,6 +315,7 @@ export async function assignEpisodePaths(episodes, pattern, previous = new Map()
     assignments.set(episode.id, candidate);
     used.add(candidate);
   }
+  assertNoFileDirectoryConflicts(assignments);
   let renamed = false;
   let rekeyed = false;
   let changed = assignments.size !== previous.size;
@@ -323,6 +330,19 @@ export async function assignEpisodePaths(episodes, pattern, previous = new Map()
   }
   for (const episode of episodes) episode.path = assignments.get(episode.id);
   return { rows, renamed, rekeyed, changed };
+}
+
+export function assertNoFileDirectoryConflicts(assignments) {
+  const paths = assignments instanceof Map ? [...assignments.values()] : assignments;
+  const pathSet = new Set(paths);
+  for (const path of paths) {
+    let index = path.indexOf("/");
+    while (index !== -1) {
+      const prefix = path.slice(0, index);
+      if (pathSet.has(prefix)) throw new AppError("naming_dir_conflict", { path: prefix });
+      index = path.indexOf("/", index + 1);
+    }
+  }
 }
 
 export function encodeEpisodePath(path) {
@@ -342,6 +362,9 @@ export function decodeSitePath(pathname) {
       return null;
     }
     if (encodeURIComponent(decoded) !== raw) return null;
+    if (decoded === "." || decoded === ".." || decoded.includes("/") || decoded.includes("\\") || /\p{Cc}/u.test(decoded)) {
+      return null;
+    }
     segments.push(decoded);
   }
   return segments.join("/");
@@ -403,8 +426,9 @@ export function validateRedirects(rules, generatedPaths) {
     if (isReservedEpisodePath(source) || generated.has(source)) {
       throw new AppError("config_redirects_page_conflict", { path: from });
     }
-    if (to !== "/" && isManagedRedirectPath(target)) {
-      throw new AppError("config_redirects_admin_path", { path: to });
+    if (to !== "/") {
+      if (isManagedRedirectPath(target)) throw new AppError("config_redirects_admin_path", { path: to });
+      if (!target.endsWith(".html")) throw new AppError("config_redirects_target", { path: to });
     }
   }
   for (const { from, to } of rules) {

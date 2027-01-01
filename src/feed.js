@@ -66,7 +66,6 @@ export async function parseFeedDocument(xml, now = Date.now()) {
     });
   }
   const language = text(channel.language);
-  await assignEpisodePaths(episodes);
   return {
     show: {
       title, episodes,
@@ -80,7 +79,9 @@ export async function parseFeedDocument(xml, now = Date.now()) {
 }
 
 export async function parseFeed(xml) {
-  return (await parseFeedDocument(xml)).show;
+  const { show } = await parseFeedDocument(xml);
+  await assignEpisodePaths(show.episodes);
+  return show;
 }
 
 export function mergeEpisodes(latest, saved) {

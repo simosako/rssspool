@@ -91,7 +91,7 @@
 公開サイトの HTTPS オリジンです（例: `https://podcast.example.com`）。末尾のスラッシュは自動で正規化されます。
 
 - パス、クエリ、フラグメント、認証情報、`http://` は指定できません。
-- 指定すると、トップの `og:url` は `https://podcast.example.com/`、追加一覧は `https://podcast.example.com/page-N.html`、各回は `https://podcast.example.com/episodes/<32桁>.html` になります。
+- 指定すると、トップの `og:url` は `https://podcast.example.com/`、追加一覧は `https://podcast.example.com/page-N.html`、各回は生成パスに応じて `https://podcast.example.com/ep56.html` など になります。
 - 省略すると `og:url` だけを省略し、RSS URL や仮のホスト名で補うことはしません。
 
 ### `episodesPerPage`
@@ -222,7 +222,7 @@ small { color: #82349b; }
 /legacy -> /
 ```
 
-- 転送は `GET` と `HEAD` のみで、クエリを保持した HTTP 301 で応答します（`/old?ref=blog` → `/2024/11/ep8.html?ref=blog`）。似たパスは転送されません。
+- 転送は `GET` と `HEAD` のみで、クエリを保持した HTTP 301 で応答します（`/old/show/ep8.html?ref=blog` → `/2024/11/ep8.html?ref=blog`）。似たパスは転送されません。
 - 空行と `#` で始まる行は無視され、行の前後の空白は除去されます。
 - 両側ともサイト内の絶対パス（`/...`）で指定します。転送先の `/` はトップページを表します。外部宛先、連鎖や循環、転送元の重複、管理用パス、生成ページとの転送元衝突は公開前に拒否されます。
 - 生成ページが常に優先されます。生成ページと同じ転送元は設定エラーとして拒否されます。

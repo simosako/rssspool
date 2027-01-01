@@ -91,7 +91,7 @@ Sets `--accent` in the generated CSS (`#` followed by exactly 6 hexadecimal digi
 The HTTPS origin of your published site (for example, `https://podcast.example.com`). A trailing slash is normalized away.
 
 - Paths, query strings, fragments, credentials, and `http://` are rejected.
-- When set, outputs `og:url` as `https://podcast.example.com/` on the home page, `https://podcast.example.com/page-N.html` on paginated archive pages, and `https://podcast.example.com/episodes/<32-hex>.html` on episode pages.
+- When set, outputs `og:url` as `https://podcast.example.com/` on the home page, `https://podcast.example.com/page-N.html` on paginated archive pages, and `https://podcast.example.com/ep56.html` for an episode at `/ep56.html`.
 - When omitted, only `og:url` is omitted — RssSpool never substitutes the RSS URL or a guessed hostname.
 
 ### `episodesPerPage`
@@ -222,7 +222,7 @@ An optional UTF-8 text file listing one redirect per line for old episode URLs:
 /legacy -> /
 ```
 
-- Only `GET` and `HEAD` requests are redirected, with an HTTP 301 that preserves the query string (`/old?ref=blog` → `/2024/11/ep8.html?ref=blog`). Similar paths do not match.
+- Only `GET` and `HEAD` requests are redirected, with an HTTP 301 that preserves the query string (`/old/show/ep8.html?ref=blog` → `/2024/11/ep8.html?ref=blog`). Similar paths do not match.
 - Blank lines and lines starting with `#` are ignored; surrounding whitespace is trimmed.
 - Both sides must be site-local absolute paths (`/...`). `/` as a destination means the top page. External destinations, chained or cyclic redirects, duplicate sources, management paths, and sources that collide with generated pages are rejected before publication.
 - Generated pages always win: a source that matches a generated page is rejected as a configuration error.

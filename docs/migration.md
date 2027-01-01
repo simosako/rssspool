@@ -14,9 +14,8 @@ Run `npm run preview` in your project directory. Two outputs help you verify URL
 Notes:
 
 - The CSV exists only on your machine (inside the managed `.rssspool/` directory). It is never uploaded, bundled into the Worker, published to the site, or included in the npm package. If `.rssspool/` contains files RssSpool did not create, generation stops instead of overwriting them.
-- The CSV is safe to open in spreadsheets: fields are quoted, embedded newlines are preserved, and cells that could be interpreted as formulas (`=`, `+`, `-`, `@`) are prefixed with `'`.
-- The CSV lists only episodes currently in the RSS feed. Episodes that already dropped off the feed but are still published by RssSpool keep their Cloudflare assignments, so local paths can differ from the real published URLs (see step 3).
-- Titles starting with `=`, `+`, `-`, or `@` get a `'` prefix in the CSV to prevent formula injection.
+- Edit a copy outside this directory. Preview checks the CSV against `.generated` and stops if the CSV has changed.
+- The CSV covers the current feed only. Archived episodes and previous assignments for duplicate numbers can affect the published paths.
 
 ## 2. Choose the episode URL rule
 
@@ -29,12 +28,9 @@ Set `episodeUrlPattern` in `rssspool.json` (see [Configuration](configuration.md
 - Episodes without a usable value fall back to `/{id}.html`, so every episode gets a URL.
 - Changing the rule (or correcting an episode number) renames episodes and regenerates all HTML. Old URLs disappear unless redirected (step 4).
 
-## 3. Publish, then verify real URLs
+## 3. Compare paths before cutover
 
-Run `npm run deploy`. Because Cloudflare keeps the full episode history in SQLite (episodes that already left the RSS feed included), the real published URLs are the source of truth. After deployment:
-
-1. Open the list page and confirm each episode link.
-2. If you rely on the CSV, re-run `npm run preview` — it always reflects the current feed, not the cloud history — or check the URLs directly on the site.
+Export the old links while the site still works. Compare them with the CSV and, for an existing RssSpool installation, the live episode list. Prepare the redirects below before the first deployment.
 
 ## 4. Add redirects for old URLs
 
@@ -43,7 +39,7 @@ Create `redirects.txt` in your project directory:
 ```text
 # Old URL -> New URL
 /old/show/ep8.html -> /2024/11/ep8.html
-/episodes/0123456789abcdef0123456789abcdef.html -> /ep8.html
+/episodes/0123456789abcdef0123456789abcdef.html -> /2024/11/ep8.html
 ```
 
 - Only exact path matches on `GET`/`HEAD` are redirected with HTTP 301; the query string is preserved (`?ref=blog` stays on the Location).
@@ -52,29 +48,27 @@ Create `redirects.txt` in your project directory:
 - Removing a rule returns the old path to HTTP 404.
 - **Limitations to plan around:** HTTP 301 responses may be cached by browsers and proxies. You cannot use a path as a redirect source if a future episode will generate that same path (the publication is rejected instead of overwriting).
 
-## 5. Switch the domain from your existing site
+## 5. Switch domains
 
-### Case A: existing site lives under `www.example.com`, podcast stays there
+### Keep the same hostname
 
-1. In Cloudflare DNS, point `www.example.com` (the name you give `rssspool deploy --domain`) at the Worker by letting `deploy` create the custom domain.
-2. Keep the rest of `www.example.com` serving non-podcast paths from your existing server. Cloudflare routes only the Worker's custom domain traffic; other paths must be handled by your existing setup (for example, using separate subdomains or Cloudflare rules). Verify the routing before cutting over.
+1. The Worker handles every path on `www.example.com`. If the old site must continue serving that hostname, choose a separate unused subdomain for the podcast.
+2. Keep the old service running and record its DNS record type, value, proxy setting and TTL. Allow for a brief interruption during cutover.
+3. At cutover, remove only conflicting records or bindings for that hostname. Keep mail records intact. The deployment creates the custom domain without a manual CNAME.
+4. Match `siteUrl` to the public origin if set. Run `npm run deploy -- --domain www.example.com`. After publication completes, verify the list, episode pages, CSS, old links and hidden episodes.
 
-### Case B: switching the hostname (for example `old.example.com` → `podcast.example.com`)
+### Change hostnames
 
-1. Run `npm run deploy -- --domain podcast.example.com` on the new hostname first and verify the site.
-2. Add `redirects.txt` entries that map important old paths to the new URLs.
-3. Lower the DNS TTL of the old hostname a day in advance if you control the zone.
-4. When ready, update the old hostname's DNS (CNAME/record) to the same Worker custom domain or add the old hostname as a second custom domain for the Worker. RssSpool does not modify DNS records other than the custom domain it deploys.
+Deploy and verify the new, unused hostname first. Redirect the old host to the new host while preserving paths and query strings. Use `redirects.txt` on the new site to translate individual paths.
 
-### Naked domain (`example.com`) redirect to `www.example.com`
+### Redirect the apex domain
 
-RssSpool does not manage naked domains or redirects between hostnames. Configure a Cloudflare Redirect Rule (or your existing server) to send `https://example.com/...` to `https://www.example.com/...` (301). Keep the rule status code 301 so search engines follow the move, and test both `http://` and `https://` inputs.
+Check for existing redirects on the proxied apex `example.com`. If needed, use Cloudflare Redirect Rules to match only the hostname `example.com` and redirect to `concat("https://www.example.com", http.request.uri.path)`. Preserve the query string. Verify HTTP and HTTPS before making the redirect permanent (301).
 
-## 6. Rollback
+## 6. Roll back
 
-- **RssSpool level:** The previous published version keeps serving while an update fails. To undo a completed publication, redeploy the previous configuration: restore the old `rssspool.json` (including the old `episodeUrlPattern`), the old `redirects.txt`, and run `npm run deploy`. Episodes keep their history, so the old rule re-assigns the same URLs as before for unchanged naming inputs; old redirects (old → new) should be removed when you roll back.
-- **DNS level:** Point the hostname back to your previous site. Because RssSpool deploys a Worker on a custom domain, removing the custom domain (or the DNS route) detaches the podcast site without deleting the R2 data; you can re-attach it later.
-- **What rollback does not do:** RssSpool does not delete episode history on rollback, does not purge external caches or search engine indexes, and does not revert redirects that external systems already cached as 301s.
+- Restore the previous settings and redirects and redeploy. Recheck duplicate episode assignments. Cached 301 responses cannot be recalled.
+- To restore the old site, detach the Worker custom domain and restore the recorded DNS settings. Keep R2 and episode history intact.
 
 ## Checklist
 

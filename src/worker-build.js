@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { validateRssUrl } from "./generate.js";
 import { AppError } from "./i18n.js";
-import { parseRedirectsText } from "./naming.js";
+import { parseRedirectsText, validateRedirects } from "./naming.js";
 import { appearance } from "./site.js";
 
 export const workerCompatibilityDate = "2026-12-28";
@@ -82,7 +82,7 @@ export async function loadValidatedProjectInputs(cwd = process.cwd()) {
     throw new AppError("config_not_object");
   }
   const theme = appearance(rawConfig, baseCss, customCss);
-  parseRedirectsText(redirectsText);
+  validateRedirects(parseRedirectsText(redirectsText), new Set());
   return { feedUrl, rawConfig, customCss, baseCss, redirectsText, theme };
 }
 

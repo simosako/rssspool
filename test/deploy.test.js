@@ -2347,3 +2347,27 @@ test("doctor、deploy、sync は日本語でも診断・確認・結果・エラ
     assert.ok(!syncOut.text().includes(apiToken));
   }
 });
+
+test("deploy は転送の連鎖や循環、重複、管理用パスをクラウド変更前に拒否する", async (t) => {
+  const { projectDir } = await setupProject(t);
+  for (const rules of [
+    "/a -> /b.html\n/b.html -> /a.html",
+    "/a.html -> /b.html\n/b.html -> /a.html",
+    "/a -> /b.html\n/a -> /c.html",
+    "/publish -> /",
+  ]) {
+    await writeFile(join(projectDir, "redirects.txt"), rules);
+    const mock = createMockCloudflare();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env: { CI: "1" },
+      stdout: createCapture().stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.notEqual(code, 0);
+    assert.match(err.text(), /redirects.txt/);
+    assert.ok(mock.state.calls.every(({ args }) => args[0] === "--version" || args[0] === "auth" && args[1] === "whoami"));
+  }
+});

@@ -3,10 +3,12 @@ import assert from "node:assert/strict";
 import { parseFeed } from "../src/feed.js";
 import { AppError } from "../src/i18n.js";
 import {
+  assertNoFileDirectoryConflicts,
   assignEpisodePaths,
   decodeSitePath,
   encodeEpisodePath,
   episodeNamingValues,
+  identifierKey,
   isReservedEpisodePath,
   isValidEpisodePath,
   normalizeEpisodeNumber,
@@ -230,6 +232,9 @@ test("危険なパスと予約名を拒否する", () => {
   }
   for (const pattern of [
     "/{reserved}.html",
+    "/index.html/{id}.html",
+    "/style.css/{slug}.html",
+    "/.rssspool/{id}.html",
     "/{slug}",
     "ep{id}.html",
     "/{id}",
@@ -267,7 +272,11 @@ test("href はセグメントを URL エンコードし、配信側は正規の�
   assert.equal(decodeSitePath("/2024/11/ep8.html"), "2024/11/ep8.html");
   assert.equal(decodeSitePath("/%E7%AC%AC1%E5%9B%9E/ep8.html"), "第1回/ep8.html");
   assert.equal(decodeSitePath("/%e7%ac%ac1%e5%9b%9e/ep8.html"), null);
-  assert.equal(decodeSitePath("/%2Fep8.html"), "/ep8.html");
+  assert.equal(decodeSitePath("/%2Fep8.html"), null);
+  assert.equal(decodeSitePath("/old%2Fep8.html"), null);
+  assert.equal(decodeSitePath("/%5Cep8.html"), null);
+  assert.equal(decodeSitePath("/%0Aep8.html"), null);
+  assert.equal(decodeSitePath("/..%2Fep8.html"), null);
   assert.equal(isValidEpisodePath("/ep8.html"), false);
   assert.equal(decodeSitePath("/%25.html"), "%.html");
   assert.equal(decodeSitePath("/a//b.html"), null);
@@ -314,16 +323,45 @@ test("redirects.txt は1行1件のサイト内転送だけを解析する", () =
 test("転送の重複・連鎖・管理パス・生成ページ衝突を拒否する", () => {
   const generated = new Set(["index.html", "style.css", "page-2.html", "ep1.html"]);
   assert.doesNotThrow(() => validateRedirects(parseRedirectsText("/old -> /ep1.html\n/old2 -> /"), generated));
-  assert.throws(() => validateRedirects(parseRedirectsText("/a -> /b\n/a -> /c"), generated), (error) => error.code === "config_redirects_duplicate");
-  assert.throws(() => validateRedirects(parseRedirectsText("/a -> /b\n/b -> /c"), generated), (error) => error.code === "config_redirects_chain");
-  assert.throws(() => validateRedirects(parseRedirectsText("/a -> /a"), generated), (error) => error.code === "config_redirects_chain");
-  assert.throws(() => validateRedirects(parseRedirectsText("/current -> /b"), generated), (error) => error.code === "config_redirects_admin_path");
-  assert.throws(() => validateRedirects(parseRedirectsText("/manifest.json -> /b"), generated), (error) => error.code === "config_redirects_admin_path");
+  assert.throws(() => validateRedirects(parseRedirectsText("/a.html -> /b.html\n/a.html -> /c.html"), generated), (error) => error.code === "config_redirects_duplicate");
+  assert.throws(() => validateRedirects(parseRedirectsText("/a.html -> /b.html\n/b.html -> /c.html"), generated), (error) => error.code === "config_redirects_chain");
+  assert.throws(() => validateRedirects(parseRedirectsText("/a.html -> /a.html"), generated), (error) => error.code === "config_redirects_chain");
+  assert.throws(() => validateRedirects(parseRedirectsText("/current -> /b.html"), generated), (error) => error.code === "config_redirects_admin_path");
+  assert.throws(() => validateRedirects(parseRedirectsText("/manifest.json -> /b.html"), generated), (error) => error.code === "config_redirects_admin_path");
   assert.throws(() => validateRedirects(parseRedirectsText("/a -> /current"), generated), (error) => error.code === "config_redirects_admin_path");
   assert.throws(() => validateRedirects(parseRedirectsText("/a -> /manifest.json"), generated), (error) => error.code === "config_redirects_admin_path");
   assert.throws(() => validateRedirects(parseRedirectsText("/a -> /publish/x"), generated), (error) => error.code === "config_redirects_admin_path");
-  assert.throws(() => validateRedirects(parseRedirectsText("/ep1.html -> /b"), generated), (error) => error.code === "config_redirects_page_conflict");
-  assert.throws(() => validateRedirects(parseRedirectsText("/index.html -> /b"), generated), (error) => error.code === "config_redirects_page_conflict");
-  assert.throws(() => validateRedirects(parseRedirectsText("/page-2.html -> /b"), generated), (error) => error.code === "config_redirects_page_conflict");
-  assert.throws(() => validateRedirects(parseRedirectsText("/style.css -> /b"), generated), (error) => error.code === "config_redirects_page_conflict");
+  assert.throws(() => validateRedirects(parseRedirectsText("/old2 -> /b"), generated), (error) => error.code === "config_redirects_target");
+  assert.throws(() => validateRedirects(parseRedirectsText("/a -> /style.css"), generated), (error) => error.code === "config_redirects_target");
+  assert.doesNotThrow(() => validateRedirects(parseRedirectsText("/a -> /page-2.html"), generated), "generated .html pages are valid targets");
+  assert.doesNotThrow(() => validateRedirects(parseRedirectsText("/a -> /page-2.html"), new Set()), "targets are checked without RSS knowledge");
+  assert.doesNotThrow(() => validateRedirects(parseRedirectsText("/old -> /episodes/0123456789abcdef0123456789abcdef.html"), generated));
+  assert.throws(() => validateRedirects(parseRedirectsText("/ep1.html -> /b.html"), generated), (error) => error.code === "config_redirects_page_conflict");
+  assert.throws(() => validateRedirects(parseRedirectsText("/index.html -> /b.html"), generated), (error) => error.code === "config_redirects_page_conflict");
+  assert.throws(() => validateRedirects(parseRedirectsText("/page-2.html -> /b.html"), generated), (error) => error.code === "config_redirects_page_conflict");
+  assert.throws(() => validateRedirects(parseRedirectsText("/style.css -> /b.html"), generated), (error) => error.code === "config_redirects_page_conflict");
+});
+
+test("旧形式の episodes.data でも識別子キーを id から補完して割当てる", async () => {
+  const legacyHash = await identifierKey("legacy-1");
+  const episodes = [
+    { id: "legacy-1", title: "旧データ回", date: "Thu, 01 Jan 2026 00:00:00 GMT", path: `episodes/${legacyHash}.html` },
+    { id: "fresh-2", key: await identifierKey("fresh-2"), title: "新形式回", date: "Fri, 02 Jan 2026 00:00:00 GMT", path: "ep1.html", episode: "1" },
+  ];
+  await assignEpisodePaths(episodes);
+  assert.equal(episodes[0].key, legacyHash);
+  assert.match(episodes[0].path, /^[0-9a-f]{12}\.html$/);
+  assert.equal(episodes[1].path, "ep1.html");
+});
+
+test("生成パスが他の回のディレクトリと衝突する組合せを拒否する", () => {
+  assert.doesNotThrow(() => assertNoFileDirectoryConflicts(["ep1.html", "2024/11/ep8.html", "index.html"]));
+  assert.throws(
+    () => assertNoFileDirectoryConflicts(["2024.html", "2024.html/11/ep8.html"]),
+    (error) => error instanceof AppError && error.code === "naming_dir_conflict"
+  );
+  assert.throws(
+    () => assertNoFileDirectoryConflicts(new Map([["a", "a.html"], ["b", "a.html/b.html"]])),
+    (error) => error instanceof AppError && error.code === "naming_dir_conflict"
+  );
 });

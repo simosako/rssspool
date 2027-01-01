@@ -285,3 +285,104 @@ it("転送先が未公開・非公開なら転送元も 404 になり、不正�
   await setRedirects(stub, "");
   await tick();
 });
+
+const legacyFeedXml = (items) => `<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>番組</title>${items.join("")}</channel></rss>`;
+const legacyItem = (id, episode) => `<item><guid>${id}</guid><title>回${id}</title><pubDate>Thu, 01 Jan 2026 00:00:00 GMT</pubDate>${episode ? `<itunes:episode>${episode}</itunes:episode>` : ""}<enclosure url="https://audio.example.com/${id}.mp3"/></item>`;
+
+it("旧形式の episodes.data（キーなし）から移行し、掲載外の回の改名も SQL に保存する", async () => {
+  const stub = bindings.PUBLISHER.getByName(crypto.randomUUID());
+  let xml = legacyFeedXml([legacyItem("live1", "1")]);
+  vi.spyOn(globalThis, "fetch")
+    .mockImplementationOnce(async () => new Response(xml, { headers: { ETag: '"v1"' } }))
+    .mockImplementationOnce(async () => new Response(xml, { headers: { ETag: '"v2"' } }))
+    .mockImplementation(async () => new Response(null, { status: 304 }));
+
+  for (const [id, title, episode] of [["live1", "回live1", "1"], ["past1", "回past1", "5"]]) {
+    const legacyRow = {
+      id,
+      audio: `https://audio.example.com/${id}.mp3`,
+      path: `episodes/${await digestKey(id)}.html`,
+      title,
+      description: `本文${id}`,
+      date: "Thu, 01 Jan 2026 00:00:00 GMT",
+    };
+    await query(stub, "INSERT INTO episodes VALUES (?, ?)", id, JSON.stringify(legacyRow));
+  }
+  await query(
+    stub,
+    "INSERT INTO feed VALUES (1, ?, ?, 1)",
+    JSON.stringify({ info: { title: "番組" }, order: ["live1", "past1"] }),
+    JSON.stringify({ url: env.RSS_URL, etag: '"v0"', modified: null, parserVersion: 4 })
+  );
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  const errLog = vi.spyOn(console, "error").mockImplementation(() => {});
+
+  await tick();
+  const legacyRow1 = JSON.parse((await query(stub, "SELECT data FROM episodes WHERE id = 'live1'"))[0].data);
+  const legacyRow2 = JSON.parse((await query(stub, "SELECT data FROM episodes WHERE id = 'past1'"))[0].data);
+  expect(errLog).not.toHaveBeenCalledWith(expect.stringContaining("naming_missing_identifier"));
+  expect(legacyRow1.key).toEqual(await digestKey("live1"));
+  expect(legacyRow1.path).toBe("ep1.html");
+  expect(legacyRow2.key).toEqual(await digestKey("past1"));
+  expect(legacyRow2.path).toMatch(/^[0-9a-f]{12}\.html$/);
+
+  expect(await statuses("/" + legacyRow2.path)).toEqual([200, 200]);
+
+  xml = legacyFeedXml([legacyItem("live1", "1"), legacyItem("past1", "5")]);
+  await tick();
+  const reopenedRow2 = JSON.parse((await query(stub, "SELECT data FROM episodes WHERE id = 'past1'"))[0].data);
+  expect(reopenedRow2.path).toBe("ep5.html");
+  expect(await statuses("/ep5.html")).toEqual([200, 200]);
+
+  vi.mocked(globalThis.fetch).mockImplementation(async () => new Response(null, { status: 304 }));
+  await configure(stub, { episodeUrlPattern: "/p{episode}.html" });
+  await tick();
+  const renamedRow1 = JSON.parse((await query(stub, "SELECT data FROM episodes WHERE id = 'live1'"))[0].data);
+  const renamedRow2 = JSON.parse((await query(stub, "SELECT data FROM episodes WHERE id = 'past1'"))[0].data);
+  expect(renamedRow1.path).toBe("p1.html");
+  expect(renamedRow2.path).toBe("p5.html");
+  expect(await statuses("/p5.html")).toEqual([200, 200]);
+  expect(await statuses("/ep5.html")).toEqual([404, 404]);
+  expect(await statuses("/p1.html")).toEqual([200, 200]);
+  errLog.mockRestore();
+});
+
+it("旧形式の版では従来の公開パスだけを直接取得でき、予期しないキーは 404 になる", async () => {
+  const legacyVersion = "22222222-2222-4222-8222-222222222222";
+  await env.SITE.put("current", legacyVersion);
+  await env.SITE.put(`${legacyVersion}/index.html`, "<h1>legacy</h1>");
+  await env.SITE.put(`${legacyVersion}/style.css`, "body{}");
+  await env.SITE.put(`${legacyVersion}/episodes/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.html`, "<article>ep</article>");
+  await env.SITE.put(`${legacyVersion}/manifest.json`, '{"format":2}');
+  await env.SITE.put(`${legacyVersion}/current`, "stray");
+  expect(await (await get("/")).text()).toBe("<h1>legacy</h1>");
+  expect((await get("/style.css")).status).toBe(200);
+  expect(await (await get("/episodes/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.html")).text()).toBe("<article>ep</article>");
+  expect((await get("/manifest.json")).status).toBe(404);
+  expect((await get("/current")).status).toBe(404);
+  expect((await head(`/${legacyVersion}/index.html`)).status).toBe(404);
+});
+
+it("エンコードされた区切りを含む要求は転送せず、CSS への転送は設定時に拒否する", async () => {
+  const stub = bindings.PUBLISHER.getByName(crypto.randomUUID());
+  const xml = numberedFeed([numberedItem("one", { episode: 8 })]);
+  vi.spyOn(globalThis, "fetch")
+    .mockImplementationOnce(async () => new Response(xml, { headers: { ETag: '"v1"' } }))
+    .mockImplementation(async () => new Response(null, { status: 304 }));
+  await tick();
+
+  await setRedirects(stub, "/old/ep8.html -> /ep8.html");
+  expect(await stub.publish(false)).toBe(200);
+  const moved = await get("/old/ep8.html?ref=blog");
+  expect(moved.status).toBe(301);
+  expect(moved.headers.get("location")).toBe("/ep8.html?ref=blog");
+  expect((await get("/old%2Fep8.html")).status).toBe(404);
+  expect((await get("/old%2Fep8.html?ref=blog")).status).toBe(404);
+
+  await setRedirects(stub, "/a -> /style.css");
+  expect(await stub.publish(false)).toBe(422);
+  expect(await statuses("/old/ep8.html")).toEqual([301, 301]);
+  await setRedirects(stub, "");
+  await tick();
+  expect(await statuses("/old/ep8.html")).toEqual([404, 404]);
+});

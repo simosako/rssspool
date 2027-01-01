@@ -506,7 +506,7 @@ and newline</title><enclosure url="https://example.org/10.mp3"/></item>
   }
   const distEntries = await readdir(distDir);
   assert.ok(!distEntries.includes("episodes.csv"));
-  assert.deepEqual((await readdir(join(projectDir, ".rssspool"))).sort(), ["episodes.csv"]);
+  assert.deepEqual((await readdir(join(projectDir, ".rssspool"))).sort(), [".generated", "episodes.csv"]);
 });
 
 test("preview は管理外の .rssspool を上書きせず、不正な命名規則と転送を出力前に拒否する", async (t) => {
@@ -537,6 +537,24 @@ test("preview は管理外の .rssspool を上書きせず、不正な命名規�
   assert.notEqual(unmanaged.code, 0);
   assert.match(unmanaged.stderr, /\.rssspool/);
   assert.equal(await readFile(join(csvGuard, "user-notes.txt"), "utf8"), "keep me");
+  const csv = join(csvGuard, "episodes.csv");
+  await rm(join(csvGuard, "user-notes.txt"));
+  await writeFile(csv, "keep me");
+  assert.notEqual((await runSubprocess(["preview"], projectDir)).code, 0);
+  assert.equal(await readFile(csv, "utf8"), "keep me");
+  await rm(csv);
+  assert.equal((await runSubprocess(["preview"], projectDir)).code, 0);
+  const index = join(projectDir, "dist", "index.html");
+  const before = await readFile(index, "utf8");
+  await writeFile(join(projectDir, "rssspool.json"), '{"title":"New"}');
+  await writeFile(csv, "edited");
+  assert.notEqual((await runSubprocess(["preview"], projectDir)).code, 0);
+  assert.equal(await readFile(csv, "utf8"), "edited");
+  assert.equal(await readFile(index, "utf8"), before);
+  await rm(csv);
+  await symlink(index, csv);
+  assert.notEqual((await runSubprocess(["preview"], projectDir)).code, 0);
+  assert.equal(await readFile(index, "utf8"), before);
 });
 
 test("npm pack の配布ファイルは必要最小限に限定され、ライセンスと第三者通知を含む", async () => {

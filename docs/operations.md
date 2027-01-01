@@ -104,7 +104,7 @@ During the very first publication, visitors see HTTP 404 until completion. Durin
 
 If you must hide an episode immediately:
 
-1. Find the episode's hidden key (`id:` + 32 lowercase hex chars). Easiest source: the `hiddenKey` column of `.rssspool/episodes.csv` from `npm run preview`. The legacy form `episodes/<32 lowercase hex chars>.html` (the path in the current URL) is also accepted.
+1. Find the episode's hidden key (`id:` + 32 lowercase hex chars). Easiest source: the `hiddenKey` column of `.rssspool/episodes.csv` from `npm run preview`. The legacy form `episodes/<32 lowercase hex chars>.html` is also accepted.
 2. Add it to `hiddenEpisodes` in `rssspool.json`.
 3. Run `npm run deploy` (if `202`, wait for `publication_completed`).
 4. Confirm with a direct request that the episode URL returns **HTTP 404** and that it no longer appears on `index.html` or `page-N.html`. Hiding also removes the episode from any redirect source, so old links return 404 without disclosing the target.

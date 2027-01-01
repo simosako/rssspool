@@ -799,7 +799,8 @@ it("旧形式の公開版と旧 publication テーブルから移行し、失敗
   await env.SITE.put("current", legacyV0);
   await env.SITE.put(`${legacyV0}/index.html`, "<h1>旧版</h1>");
   await env.SITE.put(`${legacyV0}/style.css`, "body{}");
-  await env.SITE.put(`${legacyV0}/${pastEpisode.path}`, "<article>旧版の過去回</article>");
+  const legacyPast = await legacyHiddenOf(pastEpisode.id);
+  await env.SITE.put(`${legacyV0}/${legacyPast}`, "<article>旧版の過去回</article>");
   await env.SITE.put(`${legacyInterrupted}/index.html`, "<h1>中断版</h1>");
 
   await runInDurableObject(stub, (_, { storage }) => {
@@ -839,7 +840,7 @@ it("旧形式の公開版と旧 publication テーブルから移行し、失敗
   failManifest.mockRestore();
 
   expect(await (await get("/")).text()).toBe("<h1>旧版</h1>");
-  expect(await (await get("/" + pastEpisode.path)).text()).toBe("<article>旧版の過去回</article>");
+  expect(await (await get("/" + legacyPast)).text()).toBe("<article>旧版の過去回</article>");
   expect(await query(stub, "SELECT phase FROM publication")).toEqual([{ phase: "manifest" }]);
   expect(await query(stub, "SELECT key FROM owned_keys WHERE version = ?", legacyInterrupted)).toEqual([
     { key: `${legacyInterrupted}/index.html` },
@@ -1092,17 +1093,27 @@ it("移行後に公開対象だけで旧形式を再構成して切り戻しで�
   expect(Object.hasOwn(manifest.files, secretPath)).toBe(false);
 
   const rollbackVersion = crypto.randomUUID();
+  const pastLegacy = await legacyHiddenOf("past");
+  const latestLegacy = await legacyHiddenOf("latest");
+  const secretLegacy = await legacyHiddenOf("secret");
+  const legacyPaths = new Map([[pastPath, pastLegacy], [latestPath, latestLegacy]]);
   const copied = new Map();
   for (const [path, index] of Object.entries(manifest.files)) {
     const sourceKey = `${manifest.versions[index]}/${path}`;
-    const body = await (await env.SITE.get(sourceKey)).text();
-    await env.SITE.put(`${rollbackVersion}/${path}`, body);
-    copied.set(path, body);
+    const legacyPath = legacyPaths.get(path) ?? path;
+    let body = await (await env.SITE.get(sourceKey)).text();
+    if (path === "index.html") {
+      for (const [current, legacy] of legacyPaths) body = body.replaceAll(current, legacy);
+    } else if (legacyPaths.has(path)) {
+      body = body.replaceAll('href="style.css"', 'href="../style.css"').replaceAll('href="index.html"', 'href="../index.html"');
+    }
+    await env.SITE.put(`${rollbackVersion}/${legacyPath}`, body);
+    copied.set(legacyPath, body);
   }
   for (const [path, expectedBody] of copied) {
     expect(await (await env.SITE.get(`${rollbackVersion}/${path}`)).text()).toBe(expectedBody);
   }
-  expect(await env.SITE.get(`${rollbackVersion}/${secretPath}`)).toBeNull();
+  expect(await env.SITE.get(`${rollbackVersion}/${secretLegacy}`)).toBeNull();
 
   await runInDurableObject(stub, async (_, { storage }) => {
     await storage.deleteAlarm();
@@ -1113,11 +1124,11 @@ it("移行後に公開対象だけで旧形式を再構成して切り戻しで�
   await env.SITE.put("current", rollbackVersion);
 
   expect(parseCurrent(await (await env.SITE.get("current")).text())).toEqual({ format: 1, version: rollbackVersion });
-  expect((await get("/" + secretPath)).status).toBe(404);
-  expect((await head("/" + secretPath)).status).toBe(404);
+  expect((await get("/" + secretLegacy)).status).toBe(404);
+  expect((await head("/" + secretLegacy)).status).toBe(404);
   expect(await (await get("/")).text()).toBe(copied.get("index.html"));
-  expect(await (await get("/" + pastPath)).text()).toBe(copied.get(pastPath));
-  expect(await (await get("/" + latestPath)).text()).toBe(copied.get(latestPath));
+  expect(await (await get("/" + pastLegacy)).text()).toBe(copied.get(pastLegacy));
+  expect(await (await get("/" + latestLegacy)).text()).toBe(copied.get(latestLegacy));
   expect(await (await get("/style.css")).text()).toBe(copied.get("style.css"));
   expect(await query(stub, "SELECT count(*) AS n FROM episodes")).toEqual([{ n: 3 }]);
 });
@@ -2503,11 +2514,12 @@ it("掲載外の保存済み公開回と非公開回を含めて分割し、旧�
   await env.SITE.put("current", legacyVersion);
   await env.SITE.put(`${legacyVersion}/index.html`, "<h1>legacy</h1>");
   await env.SITE.put(`${legacyVersion}/style.css`, "body{}");
-  await env.SITE.put(`${legacyVersion}/${b.path}`, "<article>legacy</article>");
+  const legacyB = await legacyHiddenOf(b.id);
+  await env.SITE.put(`${legacyVersion}/${legacyB}`, "<article>legacy</article>");
   await env.SITE.put(`${legacyVersion}/page-2.html`, "<h1>legacy page 2</h1>");
   expect(await (await get("/")).text()).toBe("<h1>legacy</h1>");
   expect(await (await get("/style.css")).text()).toBe("body{}");
-  expect(await (await get("/" + b.path)).text()).toBe("<article>legacy</article>");
+  expect(await (await get("/" + legacyB)).text()).toBe("<article>legacy</article>");
   for (const path of ["/page-1.html", "/page-2.html", "/page-3.html"]) {
     expect(await statuses(path), path).toEqual([404, 404]);
   }

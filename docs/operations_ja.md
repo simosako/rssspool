@@ -102,7 +102,7 @@ npm run deploy
 
 ### 緊急でエピソードを非公開にする手順
 
-1. 対象回の非公開キー（`id:`＋小文字16進数32桁）を控えます。最容易な方法は `npm run preview` で生成される `.rssspool/episodes.csv` の `hiddenKey` 列です。従来形式の `episodes/<小文字16進数32桁>.html`（現在の URL のパス）も指定できます。
+1. 対象回の非公開キー（`id:`＋小文字16進数32桁）を控えます。確認には `npm run preview` で生成される `.rssspool/episodes.csv` の `hiddenKey` 列を使います。従来形式の `episodes/<小文字16進数32桁>.html`も指定できます。
 2. `rssspool.json` の `hiddenEpisodes` にそのキーを追加します。
 3. `npm run deploy` を実行します（HTTP 202 の場合は `publication_completed` まで待機）。
 4. 対象 URL が **HTTP 404** を返すこと、および `index.html`・`page-N.html` から消えたことを確認します。非公開化により転送元からも除外されるため、旧リンクは転送先を開示せず 404 になります。
