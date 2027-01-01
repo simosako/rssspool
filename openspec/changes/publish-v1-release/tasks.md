@@ -2,8 +2,8 @@
 
 ## 1. 公開パッケージと公開文書の最終整備（可逆）
 
-- [ ] 1.1 `package.json` から `"private": true` を削除し、`description`・`keywords`・`homepage`・`bugs` を追記して `package-lock.json` を同期する。`THIRD_PARTY_NOTICES.md` と `package-lock.json` の本番依存を照合し、`npm audit --omit=dev`（脆弱性 0 件）、`npm pack --dry-run`、`npm publish --dry-run` で配布ファイル一覧（18 ファイル、秘密・テスト・開発資料・`dist/` の非混入）を確認する
-- [ ] 1.2 `README.md` / `README_ja.md` と `docs/quick-start.md` / `docs/quick-start_ja.md` の npm 公開前注記を解除し、`README.md` / `README_ja.md` の特徴一覧を Step 19.5 の既定 URL・`episodeUrlPattern`・`redirects.txt` へ整合させ、`CHANGELOG.md` / `CHANGELOG_ja.md` をリリース日付付き `1.0.0` 見出しへ更新する。横断検索で古い公開前注記の残存がないことと英日リンク整合を確認する
+- [x] 1.1 `package.json` から `"private": true` を削除し、`description`・`keywords`・`homepage`・`bugs` を追記して `package-lock.json` を同期する。`THIRD_PARTY_NOTICES.md` と `package-lock.json` の本番依存を照合し、`npm audit --omit=dev`（脆弱性 0 件）、`npm pack --dry-run`、`npm publish --dry-run` で配布ファイル一覧（18 ファイル、秘密・テスト・開発資料・`dist/` の非混入）を確認する
+- [x] 1.2 `README.md` / `README_ja.md` と `docs/quick-start.md` / `docs/quick-start_ja.md` の npm 公開前注記を解除し、`README.md` / `README_ja.md` の特徴一覧を Step 19.5 の既定 URL・`episodeUrlPattern`・`redirects.txt` へ整合させ、`CHANGELOG.md` / `CHANGELOG_ja.md` をリリース日付付き `1.0.0` 見出しへ更新する。横断検索で古い公開前注記の残存がないことと英日リンク整合を確認する
 - [ ] 1.3 `npm ci`・`npm test`・`npm run test:workers`・`npm run pagination:verify`・`OPENSPEC_TELEMETRY=0 openspec validate --all --strict`・`git diff --check` をすべて通過させ、公開準備 PR を作成して GitHub Actions CI 全件通過後に `main` へマージする
 
 ## 2. 権限・残存リスク確認と公開判断（Go/No-Go ゲート）

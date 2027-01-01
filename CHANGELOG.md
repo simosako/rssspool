@@ -2,9 +2,7 @@
 
 [日本語訳](CHANGELOG_ja.md)
 
-## Unreleased (v1.0.0 candidate)
-
-> **Status:** RssSpool v1.0.0 has **not yet been published** to npm or GitHub Releases (`package.json` is currently `"private": true`).
+## [1.0.0] - 2027-01-02
 
 ### Added
 
@@ -21,7 +19,7 @@
 
 - **Original media hosting only:** v1.0 does not copy audio or artwork into R2. Episodes removed from RSS before the first Cloudflare sync cannot be recovered.
 - **Manual pause and removal:** No automatic pause or uninstall CLI command is provided yet; see [Operations](docs/operations.md#pausing-updates-and-manual-removal).
-- **Unverified areas before public release:** Installation directly from the npm registry, real desktop OAuth browser login, strict minimum API token permissions, macOS and Windows verification, real-podcast DNS cutover, live X card rendering, and live Cloudflare Free measurements for heavily paginated or 5,000-episode sites.
+- **Unverified areas in v1.0.0:** Real desktop OAuth browser login, strict minimum API token permissions, macOS and Windows verification, real-podcast DNS cutover, live X card rendering, and live Cloudflare Free measurements for heavily paginated or 5,000-episode sites.
 - **Free tier is not guaranteed:** See [Costs](docs/costs.md) for usage estimates and limits.
 
 For setup, configuration, costs, and recovery instructions, see [README.md](README.md).

@@ -46,7 +46,7 @@
 
 ### 旧 URL の転送
 
-`redirects.txt` は旧パスから新パスへの転送を `GET`/`HEAD` の HTTP 301（クエリ保持）で実現します。書式は[設定ガイド](configuration_ja.md#redirectstxt-省略可)、手順は[既存サイトからの移行](migration_ja.md)を参照してください。不正な転送設定があると公開は失敗し、前の公開版が使われ続けます。構造化ログには失敗した項目（`redirects.txt`）が記録されます。
+`redirects.txt` は旧パスから新パスへの転送を `GET`/`HEAD` の HTTP 301（クエリ保持）で実現します。書式は[設定ガイド](configuration_ja.md#redirectstxt省略可)、手順は[既存サイトからの移行](migration_ja.md)を参照してください。不正な転送設定があると公開は失敗し、前の公開版が使われ続けます。構造化ログには失敗した項目（`redirects.txt`）が記録されます。
 
 ### 設定・CSS の変更
 
@@ -74,9 +74,7 @@ npm run sync -- --domain podcast.example.com
 
 ### RssSpool 本体の更新
 
-> **公開前の注意:** npm からの更新コマンドは v1.0.0 の npm レジストリ公開後に利用できます。
-
-公開後は、`rssspool.feed.json`、`rssspool.json`、`custom.css`、`.rssspool-state/deploy.json` を残したまま番組プロジェクト内で更新します。
+`rssspool.feed.json`、`rssspool.json`、`custom.css`、`redirects.txt`（使用時）、`.rssspool-state/deploy.json` を残したまま番組プロジェクト内で更新します。
 
 ```sh
 npm install rssspool@<新しいバージョン>
