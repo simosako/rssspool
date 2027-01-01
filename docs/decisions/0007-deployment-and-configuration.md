@@ -63,7 +63,7 @@ Cloudflare API の直接実装は、認証・ビルド・デプロイの保守�
 
 v1.0 公開前は本番利用者がいないため、開発版の設定形式や保存形式の破壊的変更を許容する。旧開発版の DO や R2 からのデータ移行手順は不要とする。新規サイトで SQLite 付き DO を初期化し、同じ版の再デプロイで過去回や設定を保持できることは確認する。v1.0 を互換性の基準とし、以降の変更では既存利用者への影響と必要な移行手順を検討する。
 
-### Step 16 技術検証の結果（ローカル確認済み・Cloudflare 実機は未確認）
+### Step 16 技術検証の結果（ローカル・Cloudflare 実機で確認済み）
 
 Node.js 24.24.0 / npm 11.21.3（Linux）の独立環境でローカル導入した `cf` の挙動を確認し、以下を採用する。
 
@@ -79,4 +79,4 @@ Node.js 24.24.0 / npm 11.21.3（Linux）の独立環境でローカル導入し�
 - **認証方式と必要権限**:
   - 対話利用では `cf auth login`（OAuth）、非対話利用では環境変数 `CLOUDFLARE_API_TOKEN` と `CLOUDFLARE_ACCOUNT_ID` を使用する。認証状態は `cf auth whoami --json -q`（stdout が JSON、stderr は無加工転送しない）で確認する。
   - 必要な API トークン権限の目安は、アカウント権限で `Workers Scripts: Edit`、`Workers R2 Storage: Edit`（診断のみは Read）、`Account Settings: Read`（アカウント一覧照合用）、対象ゾーン権限で `Zone: Read`、`DNS: Read`、`Workers Routes: Edit`（独自ドメイン付与）。読み取り専用の診断では書き込み権限や無料枠残量は保証できない。
-- **ローカル検証の記録**: 認証なしの独立環境で RssSpool の実モジュールをバンドルし、`cf deploy --prebuilt --dry-run --provision=false`（`--secrets-file` 有無とも）、`cf workers triggers deploy --prebuilt --dry-run`（独自ドメインと `*/15 * * * *` の Cron）、`cf workers check --prebuilt`（`workerd` での起動計測、合計約 322 KiB / gzip 約 87 KiB）の成功を確認した。Cloudflare Free 実機での SQLite 付き DO 作成・再デプロイ・R2 作成・独自ドメイン疎通は未確認（タスク 3.3〜3.4 で検証する）。
+- **ローカル検証の記録**: 認証なしの独立環境で RssSpool の実モジュールをバンドルし、`cf deploy --prebuilt --dry-run --provision=false`（`--secrets-file` 有無とも）、`cf workers triggers deploy --prebuilt --dry-run`（独自ドメインと `*/15 * * * *` の Cron）、`cf workers check --prebuilt`（`workerd` での起動計測、合計約 322 KiB / gzip 約 87 KiB）の成功を確認した。Cloudflare Free での初回構築、定期同期、再デプロイの結果と未確認範囲は [Step 16 検証記録](../step16-verification.md) を参照。
