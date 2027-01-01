@@ -1,0 +1,26 @@
+# 変更履歴
+
+[English (Original)](CHANGELOG.md)
+
+## 未リリース（v1.0.0 候補）
+
+> **公開状況:** RssSpool v1.0.0 はまだ npm および GitHub Releases に**公開されていません**（`package.json` は現在 `"private": true` です）。
+
+### 追加機能
+
+- **RSS 2.0 からの静的サイト生成:** 番組トップ、追加一覧（`page-N.html`）、各回ページ（`episodes/<32桁>.html`）、配信元 URL を参照する HTML `<audio>` 再生、概要欄の安全なリンク化（認証情報なしの絶対 HTTP/HTTPS）、Open Graph / X の `summary` カード（各回の `itunes:image` 優先・任意の `siteUrl`）。
+- **カスタマイズ（`rssspool.json`・`custom.css`）:** 任意の `title`、`podcastLabel`（変更・非表示）、`accentColor`、`siteUrl`、`episodesPerPage`、`hiddenEpisodes`、`language`。
+- **npm CLI 基盤（Step 15）:** 独立プロジェクト用の `rssspool init`・`rssspool preview` と、失敗時に前回出力を保持する管理済み `dist/` の入れ替え。
+- **Cloudflare 導入の簡略化（Step 16）:** プロジェクト内の `cf@1.4.0` 依存（グローバル `cf`・Wrangler 不要）、`esbuild` による設定・CSS 内包バンドルとビルド ID 照合（`GET /publish`・`x-rssspool-build-id`）、および `doctor`（読み取り専用・未認証でもログイン開始なし）・`deploy`・`sync`。
+- **独立した英語・日本語対応（Step 17）:** `src/i18n.js` により、サイト表示（`rssspool.json` の `language` → RSS の `channel/language` → `en`）と CLI 表示（`--lang` → `RSSSPOOL_LANG` → `LC_ALL`/`LC_MESSAGES`/`LANG` → 未設定時のみ `Intl` ロケール → `en`）を独立に切り替え。番組原文は翻訳しない。
+- **信頼性と差分公開:** 15 分間隔 Cron、SQLite 付き Durable Object での過去回保持、`channel/lastBuildDate` の巻き戻り防止（未来 15 分まで）、対応表による差分更新（最大 20 件の Alarm バッチ）、R2 一時エラー `10001` の自動再試行（200 ms・500 ms・1,000 ms）、不要な所有済み旧版の自動削除（1 Cron 最大 500 キー）。
+- **英日公開ドキュメントと画面例（Step 18）:** `README`、Quick Start、設定、運用、料金、セキュリティ、変更履歴、免責事項、貢献ガイドの英語正本・日本語訳と、合成番組の PC・幅 360 px スクリーンショット。
+
+### 既知の制約
+
+- **音源と画像は配信元参照のみ:** v1.0 は R2 に音源や画像を複製しません。初回同期前に RSS から外れた回は復元できません。
+- **一時停止と撤去は手動:** 自動一時停止・自動撤去コマンドは未実装です。[運用ガイド](docs/operations_ja.md#一時停止と手動撤去)を参照してください。
+- **公開前に未検証の範囲:** 最終配布物と公開ガイドだけを使った通し検証（Step 19）、実デスクトップでの OAuth ブラウザログイン、最小 API トークン権限の特定、macOS・Windows での動作確認、実 X 上のカード表示、大規模ページ分割時の Cloudflare Free 実機計測。
+- **無料枠での運用は保証されません:** 試算と制限は[料金ガイド](docs/costs_ja.md)を参照してください。
+
+導入・設定・料金・復旧の詳細は [README_ja.md](README_ja.md) を参照してください。
