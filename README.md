@@ -4,8 +4,6 @@
 
 RssSpool turns a podcast RSS 2.0 feed into a clean, self-hosted static website running in your own Cloudflare account. It preserves episode metadata after episodes leave the feed, updates automatically on a schedule, and keeps the last successful publication online if an update fails.
 
-> **Pre-release notice:** RssSpool v1.0.0 is in pre-release preparation and is **not yet published to the npm registry** (`package.json` is currently marked `"private": true`). The installation commands in this documentation describe the intended npm workflow once v1.0.0 is published. Track status in [CHANGELOG](https://github.com/simosako/rssspool/blob/main/CHANGELOG.md) and [GitHub Releases](https://github.com/simosako/rssspool/releases).
-
 > **Before you publish:** Read [Before you publish with RssSpool (Disclaimer)](https://github.com/simosako/rssspool/blob/main/DISCLAIMER.md). Removing an episode from your RSS feed does not automatically remove its page on the Cloudflare site, and free operation is not guaranteed.
 
 ## What RssSpool generates
@@ -32,10 +30,10 @@ All screenshots above were generated locally from synthetic podcast RSS feeds an
 
 ### What v1.0 supports
 
-- **Static site from RSS 2.0:** Generates show home page, paginated archive pages (`page-N.html`), individual episode pages (`episodes/<hash>.html`), and `style.css`.
+- **Static site from RSS 2.0:** Generates show home page, paginated archive pages (`page-N.html`), individual episode pages (season/number URLs by default such as `/ep8.html` and `/s2-ep8.html`, with short-ID fallback, customizable via `episodeUrlPattern`), optional HTTP 301 legacy redirects (`redirects.txt`), and `style.css`.
 - **Safe show-note links:** Turns valid absolute `http://` and `https://` URLs (without credentials) and linked anchor text into links, stripping unsafe markup and event attributes.
 - **Social sharing previews:** Outputs Open Graph and X `summary` card tags (prefers each item's `itunes:image` when valid, falls back to the show cover, and sets `og:url` when `siteUrl` is configured).
-- **Customization:** Configure `title`, `podcastLabel` (customize or hide), `accentColor`, `siteUrl`, `episodesPerPage`, `hiddenEpisodes`, `language`, and `custom.css`.
+- **Customization:** Configure `title`, `podcastLabel` (customize or hide), `accentColor`, `siteUrl`, `episodesPerPage`, `episodeUrlPattern`, `hiddenEpisodes`, `language`, `custom.css`, and `redirects.txt`.
 - **Independent English and Japanese support:** Choose site UI language (`en` / `ja`, or follow RSS `channel/language`, defaulting to `en`) independently from CLI language (`--lang`, `RSSSPOOL_LANG`, OS locale, defaulting to `en`). Show content itself is never translated.
 - **Automated Cloudflare updates:** Uses a project-local `cf` CLI dependency (`cf@1.4.0`) — no global `cf` or Wrangler install required. Runs a 15-minute Cron check, preserves episode metadata in SQLite-backed Durable Objects, protects against older `channel/lastBuildDate` responses, publishes incrementally via versioned manifests, retries transient R2 error `10001`, and garbage-collects obsolete versions up to 500 keys per Cron run.
 
@@ -57,7 +55,7 @@ Future ideas (optional media archiving, browser-based configuration, automated c
 
 Global installation of `cf` or Wrangler is **not** required. RssSpool installs and uses the pinned `cf` CLI inside your podcast project's `node_modules`.
 
-## Try it locally (after npm publication)
+## Try it locally
 
 You can preview your show locally before creating a Cloudflare account:
 

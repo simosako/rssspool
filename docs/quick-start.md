@@ -2,8 +2,6 @@
 
 [日本語訳](quick-start_ja.md)
 
-> **Pre-release notice:** RssSpool v1.0.0 is **not yet published to the npm registry** (`package.json` is currently `"private": true`). The commands below describe the workflow once v1.0.0 is published on npm.
-
 This guide is split into two parts:
 
 - **Part 1 — Try locally:** Requires only Node.js 24, npm, and a public RSS 2.0 URL. No Cloudflare account needed.

@@ -46,7 +46,7 @@ Episode URLs follow `episodeUrlPattern` (see [Configuration](configuration.md#ep
 
 ### Redirects for old URLs
 
-`redirects.txt` maps old paths to new ones with HTTP 301 on `GET`/`HEAD` (query preserved). See [Configuration](configuration.md#redirects_txt-optional) for the format and [Migration from an existing site](migration.md) for the workflow. Invalid redirect configurations fail publication while the previous version keeps serving, and the structured log shows the failing field (`redirects.txt`).
+`redirects.txt` maps old paths to new ones with HTTP 301 on `GET`/`HEAD` (query preserved). See [Configuration](configuration.md#redirectstxt-optional) for the format and [Migration from an existing site](migration.md) for the workflow. Invalid redirect configurations fail publication while the previous version keeps serving, and the structured log shows the failing field (`redirects.txt`).
 
 ### Configuration and CSS updates
 
@@ -74,9 +74,7 @@ npm run sync -- --domain podcast.example.com
 
 ### Updating RssSpool
 
-> **Pre-release notice:** Version updates from npm apply once RssSpool v1.0.0 is published to the npm registry.
-
-Once published on npm, update inside your podcast project directory while keeping `rssspool.feed.json`, `rssspool.json`, `custom.css`, and `.rssspool-state/deploy.json`:
+Update inside your podcast project directory while keeping `rssspool.feed.json`, `rssspool.json`, `custom.css`, `redirects.txt` (if used), and `.rssspool-state/deploy.json`:
 
 ```sh
 npm install rssspool@<new-version>

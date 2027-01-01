@@ -2,8 +2,6 @@
 
 [English (Original)](quick-start.md)
 
-> **公開前の注意:** RssSpool v1.0.0 は**まだ npm レジストリに公開されていません**（`package.json` は現在 `"private": true` です）。以下のコマンドは v1.0.0 公開後の想定手順を示しています。
-
 このガイドは 2 段階に分かれています。
 
 - **Part 1 — 手元で試す:** Node.js 24、npm、公開 RSS 2.0 URL だけを使います。Cloudflare アカウントは不要です。

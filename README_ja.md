@@ -4,8 +4,6 @@
 
 RssSpool は、Podcast の RSS 2.0 フィードからシンプルでセルフホスト型の静的サイトを生成し、配信者自身の Cloudflare アカウントで運用するソフトウェアです。RSS から外れた過去回のメタデータを保持し、定期実行で自動更新し、更新に失敗しても直前の公開版を維持します。
 
-> **公開前の注意:** RssSpool v1.0.0 は公開準備中であり、**まだ npm レジストリには公開されていません**（`package.json` は現在 `"private": true` です）。本ドキュメントの導入コマンドは v1.0.0 公開後の想定手順を示しています。公開状況は [CHANGELOG](CHANGELOG_ja.md) と [GitHub Releases](https://github.com/simosako/rssspool/releases) を確認してください。
-
 > **公開前に必ずお読みください:** [RssSpool で公開する前に（免責事項と運用上の注意）](DISCLAIMER_ja.md)。Cloudflare 版では RSS からエピソードを削除しても公開が続く場合があります。また、無料での運用は保証されません。
 
 ## 生成される画面
@@ -32,10 +30,10 @@ RssSpool は番組トップ（エピソード一覧と任意のページ分割�
 
 ### v1.0 でできること
 
-- **RSS 2.0 からの静的サイト生成:** 番組トップ、追加一覧（`page-N.html`）、各回ページ（`episodes/<hash>.html`）、`style.css` を生成します。
+- **RSS 2.0 からの静的サイト生成:** 番組トップ、追加一覧（`page-N.html`）、各回ページ（既定はシーズン・番号 URL の `/ep8.html` や `/s2-ep8.html`、番号欠落時は短縮 ID 代替、`episodeUrlPattern` で変更可能）、任意の HTTP 301 旧 URL 転送（`redirects.txt`）、`style.css` を生成します。
 - **概要欄の安全なリンク:** 本文中の認証情報を含まない絶対 `http://` / `https://` URL と文言付きリンクを開けるようにし、危険な装飾やイベント属性は除去します。
 - **共有時のプレビュー:** Open Graph と X の `summary` カード情報を出力します（各回の有効な `itunes:image` を番組カバーより優先し、`siteUrl` 設定時は `og:url` を出力）。
-- **カスタマイズ:** `title`、`podcastLabel`（変更・非表示）、`accentColor`、`siteUrl`、`episodesPerPage`、`hiddenEpisodes`、`language`、`custom.css` を設定できます。
+- **カスタマイズ:** `title`、`podcastLabel`（変更・非表示）、`accentColor`、`siteUrl`、`episodesPerPage`、`episodeUrlPattern`、`hiddenEpisodes`、`language`、`custom.css`、`redirects.txt` を設定できます。
 - **英語・日本語の独立対応:** サイト表示言語（`en` / `ja`、省略時は RSS の `channel/language`、欠落・未対応時は `en`）と CLI 操作言語（`--lang`、`RSSSPOOL_LANG`、OS ロケール、既定 `en`）を別々に選べます。番組の原文自体は翻訳されません。
 - **Cloudflare での自動更新:** 番組プロジェクトのローカル依存として `cf@1.4.0` を利用し、グローバルの `cf` や Wrangler は不要です。15 分間隔の Cron で確認し、SQLite 付き Durable Object に過去回を保持し、古い `channel/lastBuildDate` の応答を除外し、差分公開と R2 エラー `10001` の自動再試行、旧版自動削除（1 Cron 最大 500 キー）を行います。
 
@@ -57,7 +55,7 @@ RssSpool は番組トップ（エピソード一覧と任意のページ分割�
 
 グローバルな `cf` や Wrangler のインストールは**不要**です。RssSpool は番組プロジェクトの `node_modules` にある固定版の `cf` だけを使用します。
 
-## 最短の試用手順（npm 公開後）
+## 最短の試用手順
 
 Cloudflare アカウントを作る前に、手元でサイトの見え方を確認できます。
 
