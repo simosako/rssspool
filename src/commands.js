@@ -3,24 +3,30 @@ import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { pinnedCfVersion, redactText } from "./cloudflare.js";
+import { runDeploy, runDoctor, runSync } from "./deploy.js";
 import { generateSite, validateRssUrl } from "./generate.js";
+import { readProjectFeedUrl } from "./worker-build.js";
 
 const mainHelp = [
   "Usage: rssspool <command> [options]",
   "",
   "Commands:",
-  "  init <directory> [--rss <url>]   Create a standalone podcast site project",
-  "  preview [--rss <url>]            Generate a local static preview in dist/",
+  "  init <directory> [--rss <url>]             Create a standalone podcast site project",
+  "  preview [--rss <url>]                      Generate a local static preview in dist/",
+  "  doctor [--domain <hostname>]               Check local config, cf CLI, and Cloudflare prerequisites",
+  "  deploy [--domain <hostname>] [--yes]       Build and deploy the Worker to Cloudflare",
+  "  sync [--domain <hostname>]                 Trigger manual publication on the deployed site",
   "",
   "Options:",
-  "  -h, --help                       Show help",
-  "  -v, --version                    Show package version",
+  "  -h, --help                                 Show help",
+  "  -v, --version                              Show package version",
 ].join("\n");
 
 const initHelp = [
   "Usage: rssspool init <directory> [--rss <url>]",
   "",
-  "Create a standalone podcast site project with local preview support.",
+  "Create a standalone podcast site project with local preview and Cloudflare deploy scripts.",
   "",
   "Options:",
   "  --rss <url>   Public HTTP(S) podcast RSS feed URL (prompted if interactive)",
@@ -37,11 +43,53 @@ const previewHelp = [
   "  -h, --help    Show help",
 ].join("\n");
 
+const doctorHelp = [
+  "Usage: rssspool doctor [--domain <hostname>]",
+  "",
+  "Run read-only diagnostics on local configuration, local cf CLI, Cloudflare auth, zone, R2, and resource conflicts.",
+  "",
+  "Options:",
+  "  --domain <hostname>   Target custom domain hostname to verify",
+  "  -h, --help            Show help",
+].join("\n");
+
+const deployHelp = [
+  "Usage: rssspool deploy [--domain <hostname>] [--yes] [--dry-run] [--rotate-publish-token]",
+  "",
+  "Build and deploy the podcast site to Cloudflare using the project-local cf CLI.",
+  "",
+  "Options:",
+  "  --domain <hostname>       Target custom domain hostname (e.g. podcast.example.com)",
+  "  --yes                     Confirm deployment plan without interactive prompt",
+  "  --dry-run                 Validate config, build Worker bundle, and run cf dry-run without cloud writes",
+  "  --rotate-publish-token    Register a new PUBLISH_TOKEN after verifying target ownership",
+  "  -h, --help                Show help",
+].join("\n");
+
+const syncHelp = [
+  "Usage: rssspool sync [--domain <hostname>]",
+  "",
+  "Request authenticated manual publication on the deployed site without redeploying.",
+  "",
+  "Options:",
+  "  --domain <hostname>   Confirm expected deployed hostname (required with RSSSPOOL_PUBLISH_TOKEN when no local trust record exists)",
+  "  -h, --help            Show help",
+].join("\n");
+
+const helpMap = {
+  init: initHelp,
+  preview: previewHelp,
+  doctor: doctorHelp,
+  deploy: deployHelp,
+  sync: syncHelp,
+};
+
 const projectGitignore = [
   "node_modules/",
   "/dist/",
   "/.rssspool-*/",
   ".wrangler/",
+  ".cloudflare/",
   "/.dev.vars*",
   "/.env*",
   "",
@@ -49,10 +97,6 @@ const projectGitignore = [
 
 function writeLine(stream, text) {
   stream.write(`${text}\n`);
-}
-
-function redactSecrets(message) {
-  return String(message).replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s@]*@)/gi, "$1[REDACTED]@");
 }
 
 function formatUnknown(kind, token) {
@@ -153,8 +197,12 @@ export async function initProject(directory, { rss, cwd = process.cwd(), stdin =
         private: true,
         scripts: {
           preview: "rssspool preview",
+          doctor: "rssspool doctor",
+          deploy: "rssspool deploy",
+          sync: "rssspool sync",
         },
         dependencies: {
+          cf: pinnedCfVersion,
           rssspool: version,
         },
       }, null, 2)}\n`,
@@ -174,34 +222,7 @@ export async function initProject(directory, { rss, cwd = process.cwd(), stdin =
 }
 
 export async function readFeedConfig(cwd = process.cwd()) {
-  const filePath = join(cwd, "rssspool.feed.json");
-  let raw;
-  try {
-    raw = await readFile(filePath, "utf8");
-  } catch (error) {
-    if (error.code === "ENOENT") {
-      throw new Error('rssspool.feed.json: File not found. Run "rssspool init <directory>" or pass --rss <url>.');
-    }
-    throw error;
-  }
-  let config;
-  try {
-    config = JSON.parse(raw);
-  } catch {
-    throw new Error("rssspool.feed.json: Invalid JSON format.");
-  }
-  if (!config || typeof config !== "object" || Array.isArray(config)) {
-    throw new Error("rssspool.feed.json: Expected a JSON object.");
-  }
-  for (const key of Object.keys(config)) {
-    if (key !== "rssUrl") {
-      throw new Error(`rssspool.feed.json: Unknown property "${key}".`);
-    }
-  }
-  if (typeof config.rssUrl !== "string" || !config.rssUrl) {
-    throw new Error("rssspool.feed.json: rssUrl must be a public http:// or https:// URL.");
-  }
-  return validateRssUrl(config.rssUrl);
+  return readProjectFeedUrl(cwd);
 }
 
 export async function previewProject({ rss, cwd = process.cwd() } = {}) {
@@ -218,7 +239,22 @@ function parseCommandArgs(args, options) {
   });
 }
 
-export async function runCli(argv, { cwd = process.cwd(), stdin = process.stdin, stdout = process.stdout, stderr = process.stderr } = {}) {
+export async function runCli(
+  argv,
+  {
+    cwd = process.cwd(),
+    env = process.env,
+    stdin = process.stdin,
+    stdout = process.stdout,
+    stderr = process.stderr,
+    cfRunner,
+    fetchImpl,
+    readinessTimeoutMs,
+    readinessIntervalMs,
+    sleepImpl,
+    nowImpl,
+  } = {}
+) {
   if (!argv.length) {
     writeLine(stderr, mainHelp);
     return 1;
@@ -233,12 +269,8 @@ export async function runCli(argv, { cwd = process.cwd(), stdin = process.stdin,
       writeLine(stdout, mainHelp);
       return 0;
     }
-    if (rest.length === 1 && rest[0] === "init") {
-      writeLine(stdout, initHelp);
-      return 0;
-    }
-    if (rest.length === 1 && rest[0] === "preview") {
-      writeLine(stdout, previewHelp);
+    if (rest.length === 1 && Object.hasOwn(helpMap, rest[0])) {
+      writeLine(stdout, helpMap[rest[0]]);
       return 0;
     }
     writeLine(stderr, `${formatUnknown("command", rest[0])}\n\n${mainHelp}`);
@@ -279,7 +311,12 @@ export async function runCli(argv, { cwd = process.cwd(), stdin = process.stdin,
       if (result.targetDir !== resolve(cwd)) {
         lines.push(`  cd ${formatShellArg(result.directory)}`);
       }
-      lines.push("  npm install", "  npm run preview");
+      lines.push(
+        "  npm install",
+        "  npm run preview",
+        "  npm run doctor",
+        "  npm run deploy"
+      );
       writeLine(stdout, lines.join("\n"));
       return 0;
     }
@@ -305,11 +342,77 @@ export async function runCli(argv, { cwd = process.cwd(), stdin = process.stdin,
       ].join("\n"));
       return 0;
     }
+    if (command === "doctor") {
+      const { values, positionals } = parseCommandArgs(rest, {
+        domain: { type: "string" },
+        help: { type: "boolean", short: "h" },
+      });
+      if (values.help) {
+        writeLine(stdout, doctorHelp);
+        return 0;
+      }
+      if (positionals.length) {
+        writeLine(stderr, `Unexpected positional argument.\n\n${doctorHelp}`);
+        return 1;
+      }
+      return await runDoctor({ cwd, env, domain: values.domain, stdin, stdout, stderr, cfRunner });
+    }
+    if (command === "deploy") {
+      const { values, positionals } = parseCommandArgs(rest, {
+        domain: { type: "string" },
+        yes: { type: "boolean" },
+        "dry-run": { type: "boolean" },
+        "rotate-publish-token": { type: "boolean" },
+        help: { type: "boolean", short: "h" },
+      });
+      if (values.help) {
+        writeLine(stdout, deployHelp);
+        return 0;
+      }
+      if (positionals.length) {
+        writeLine(stderr, `Unexpected positional argument.\n\n${deployHelp}`);
+        return 1;
+      }
+      const version = await readPackageVersion();
+      return await runDeploy({
+        cwd,
+        env,
+        domain: values.domain,
+        yes: Boolean(values.yes),
+        dryRun: Boolean(values["dry-run"]),
+        rotatePublishToken: Boolean(values["rotate-publish-token"]),
+        version,
+        stdin,
+        stdout,
+        stderr,
+        cfRunner,
+        fetchImpl,
+        ...(readinessTimeoutMs !== undefined ? { readinessTimeoutMs } : {}),
+        ...(readinessIntervalMs !== undefined ? { readinessIntervalMs } : {}),
+        ...(sleepImpl !== undefined ? { sleepImpl } : {}),
+        ...(nowImpl !== undefined ? { nowImpl } : {}),
+      });
+    }
+    if (command === "sync") {
+      const { values, positionals } = parseCommandArgs(rest, {
+        domain: { type: "string" },
+        help: { type: "boolean", short: "h" },
+      });
+      if (values.help) {
+        writeLine(stdout, syncHelp);
+        return 0;
+      }
+      if (positionals.length) {
+        writeLine(stderr, `Unexpected positional argument.\n\n${syncHelp}`);
+        return 1;
+      }
+      return await runSync({ cwd, env, domain: values.domain, stdout, stderr, fetchImpl });
+    }
     const kind = command.startsWith("-") ? "option" : "command";
     writeLine(stderr, `${formatUnknown(kind, command)}\n\n${mainHelp}`);
     return 1;
   } catch (error) {
-    writeLine(stderr, redactSecrets(error.message));
+    writeLine(stderr, redactText(error.message, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN]));
     return 1;
   }
 }

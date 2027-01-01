@@ -1,0 +1,2188 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable, Writable } from "node:stream";
+import { Miniflare } from "miniflare";
+import { runCli } from "../src/commands.js";
+import {
+  deriveResourceNames,
+  readDeployState,
+  readLocalPublishSecret,
+  readTrustedTarget,
+  validateHostname,
+  waitForBuildPropagation,
+} from "../src/deploy.js";
+import { buildWorkerBundle, loadValidatedProjectInputs } from "../src/worker-build.js";
+
+function createCapture() {
+  let text = "";
+  const stream = new Writable({
+    write(chunk, _, callback) {
+      text += chunk.toString();
+      callback();
+    },
+  });
+  return { stream, text: () => text };
+}
+
+function createTtyPair(answers) {
+  const stdin = Object.assign(Readable.from(answers.map((line) => `${line}\n`)), { isTTY: true });
+  let out = "";
+  const stdout = Object.assign(
+    new Writable({
+      write(chunk, _, callback) {
+        out += chunk.toString();
+        callback();
+      },
+    }),
+    { isTTY: true }
+  );
+  return { stdin, stdout, text: () => out };
+}
+
+async function setupProject(t, { rss = "https://example.com/feed.xml", config = {}, css = "" } = {}) {
+  const root = await mkdtemp(join(tmpdir(), "rssspool-deploy-test-"));
+  const secretDir = join(root, "user-secrets");
+  const projectDir = join(root, "show");
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const out = createCapture();
+  const err = createCapture();
+  const code = await runCli(["init", "show", "--rss", rss], {
+    cwd: root,
+    stdout: out.stream,
+    stderr: err.stream,
+  });
+  assert.equal(code, 0, err.text());
+  await writeFile(join(projectDir, "rssspool.json"), `${JSON.stringify(config, null, 2)}\n`, "utf8");
+  await writeFile(join(projectDir, "custom.css"), css, "utf8");
+  return { root, projectDir, secretDir };
+}
+
+function createReadyPublishFetch(mock, onPost) {
+  return async (url, init = {}) => {
+    const buildId = mock.state.lastBuildId;
+    if (init.method === "GET") {
+      return new Response(
+        JSON.stringify({ workerBuildId: buildId, publisherBuildId: buildId }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    if (onPost) {
+      return onPost(url, init, buildId);
+    }
+    return new Response("公開しました。", {
+      status: 200,
+      headers: buildId ? { "x-rssspool-build-id": buildId } : {},
+    });
+  };
+}
+
+function createMockCloudflare(initial = {}) {
+  const state = {
+    authenticated: initial.authenticated ?? true,
+    tokenValid: initial.tokenValid ?? true,
+    accounts: initial.accounts ?? [{ id: "acc-1", name: "Main Account" }],
+    zones: initial.zones ?? [{ id: "zone-1", name: "example.com", status: "active" }],
+    dnsRecords: initial.dnsRecords ?? [],
+    workers: new Map((initial.workers ?? []).map((w) => [w.name, w])),
+    buckets: new Map((initial.buckets ?? []).map((b) => [b.name, b])),
+    r2ManagedDomains: new Map(Object.entries(initial.r2ManagedDomains ?? {})),
+    r2CustomDomains: new Map(Object.entries(initial.r2CustomDomains ?? {})),
+    doNamespaces: initial.doNamespaces ?? [],
+    secrets: new Map(),
+    errors: { ...(initial.errors ?? {}) },
+    rawOverrides: { ...(initial.rawOverrides ?? {}) },
+    onCall: initial.onCall ?? null,
+    calls: [],
+    lastBuildConfig: null,
+    lastBuildFiles: null,
+    lastBuildId: null,
+    lastSecretsPayload: null,
+  };
+
+  async function runner(args, options = {}) {
+    state.calls.push({ args: [...args], cwd: options.cwd, env: options.env });
+    if (state.onCall) {
+      await state.onCall(args, options, state);
+    }
+    const joined = args.join(" ");
+
+    for (const [pattern, errSpec] of Object.entries(state.errors)) {
+      if (joined.startsWith(pattern)) {
+        if (typeof errSpec === "function") {
+          const result = await errSpec(args, options, state);
+          if (result) return result;
+        } else {
+          return {
+            code: 1,
+            stdout: "",
+            stderr: JSON.stringify({ error: errSpec }),
+            statusCode: errSpec.statusCode,
+            apiCode: errSpec.code,
+          };
+        }
+      }
+    }
+
+    for (const [pattern, override] of Object.entries(state.rawOverrides)) {
+      if (joined.startsWith(pattern)) {
+        const result = typeof override === "function" ? await override(args, options, state) : override;
+        if (result) return result;
+      }
+    }
+
+    if (args[0] === "--version") {
+      return { code: 0, stdout: "1.4.0\n", stderr: "" };
+    }
+    if (args[0] === "auth" && args[1] === "whoami") {
+      if (!state.authenticated) {
+        return { code: 0, stdout: JSON.stringify({ authenticated: false, error: "Not logged in" }), stderr: "" };
+      }
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          authenticated: true,
+          tokenValid: state.tokenValid,
+          accounts: state.accounts,
+        }),
+        stderr: "",
+      };
+    }
+    if (args[0] === "auth" && args[1] === "login") {
+      state.authenticated = true;
+      state.tokenValid = true;
+      return { code: 0, stdout: "", stderr: "Logged in via OAuth\n" };
+    }
+    if (args[0] === "accounts" && args[1] === "list") {
+      return { code: 0, stdout: JSON.stringify(state.accounts), stderr: "" };
+    }
+    if (args[0] === "zones" && args[1] === "list") {
+      return { code: 0, stdout: JSON.stringify(state.zones), stderr: "" };
+    }
+    if (args[0] === "dns" && args[1] === "records" && args[2] === "list") {
+      const nameIdx = args.indexOf("--name-exact");
+      const targetName = nameIdx !== -1 ? args[nameIdx + 1] : null;
+      const matches = targetName
+        ? state.dnsRecords.filter((r) => r.name === targetName)
+        : state.dnsRecords;
+      return { code: 0, stdout: JSON.stringify(matches), stderr: "" };
+    }
+    if (args[0] === "r2" && args[1] === "buckets" && args[2] === "list") {
+      return { code: 0, stdout: JSON.stringify({ buckets: [...state.buckets.values()] }), stderr: "" };
+    }
+    if (args[0] === "r2" && args[1] === "buckets" && args[2] === "get") {
+      const bucket = state.buckets.get(args[3]);
+      if (!bucket) {
+        return { code: 1, stdout: "", stderr: JSON.stringify({ error: { statusCode: 404, code: 10006, message: "Bucket not found" } }) };
+      }
+      return { code: 0, stdout: JSON.stringify(bucket), stderr: "" };
+    }
+    if (args[0] === "r2" && args[1] === "buckets" && args[2] === "create") {
+      const nameIdx = args.indexOf("--name");
+      const name = args[nameIdx + 1];
+      const bucket = { name, creation_date: "2027-01-01T00:00:00.000Z" };
+      state.buckets.set(name, bucket);
+      return { code: 0, stdout: JSON.stringify(bucket), stderr: "" };
+    }
+    if (args[0] === "r2" && args[1] === "buckets" && args[2] === "domains" && args[3] === "managed") {
+      const name = args[5];
+      const managed = state.r2ManagedDomains.get(name) ?? { enabled: false };
+      return { code: 0, stdout: JSON.stringify(managed), stderr: "" };
+    }
+    if (args[0] === "r2" && args[1] === "buckets" && args[2] === "domains" && args[3] === "custom") {
+      const idx = args.indexOf("--bucket-name");
+      const name = args[idx + 1];
+      const domains = state.r2CustomDomains.get(name) ?? [];
+      return { code: 0, stdout: JSON.stringify({ domains }), stderr: "" };
+    }
+    if (args[0] === "workers" && args[1] === "list") {
+      return { code: 0, stdout: JSON.stringify([...state.workers.values()]), stderr: "" };
+    }
+    if (args[0] === "workers" && args[1] === "get") {
+      const worker = state.workers.get(args[2]);
+      if (!worker) {
+        return { code: 1, stdout: "", stderr: JSON.stringify({ error: { statusCode: 404, code: 10007, message: "Worker not found" } }) };
+      }
+      return { code: 0, stdout: JSON.stringify(worker), stderr: "" };
+    }
+    if (args[0] === "durable-objects" && args[1] === "namespaces" && args[2] === "list") {
+      return { code: 0, stdout: JSON.stringify(state.doNamespaces), stderr: "" };
+    }
+    if (args[0] === "deploy") {
+      const workerConfigPath = join(options.cwd, ".cloudflare", "output", "v1", "workers", "default", "worker.config.json");
+      const bundleDir = join(options.cwd, ".cloudflare", "output", "v1", "workers", "default", "bundle");
+      const workerConfig = JSON.parse(await readFile(workerConfigPath, "utf8"));
+      const indexJs = await readFile(join(bundleDir, "index.js"), "utf8");
+      const buildIdMatch = indexJs.match(/buildId\s*=\s*"([0-9a-f-]{36})"/i);
+      state.lastBuildId = buildIdMatch ? buildIdMatch[1] : null;
+      state.lastBuildConfig = workerConfig;
+      state.lastBuildFiles = {
+        indexJs,
+        indexJsSize: (await stat(join(bundleDir, "index.js"))).size,
+        bundleEntries: (await readdir(bundleDir)).sort(),
+      };
+      const secretsIdx = args.indexOf("--secrets-file");
+      if (secretsIdx !== -1) {
+        const secretsFile = args[secretsIdx + 1];
+        const fileStat = await stat(secretsFile);
+        assert.equal(fileStat.mode & 0o077, 0);
+        const secretJson = JSON.parse(await readFile(secretsFile, "utf8"));
+        state.lastSecretsPayload = secretJson;
+        state.secrets.set(workerConfig.name, secretJson.PUBLISH_TOKEN);
+      }
+      if (!args.includes("--dry-run")) {
+        const existing = state.workers.get(workerConfig.name);
+        const workerId = existing?.id ?? `worker-id-${workerConfig.name}`;
+        const createdOn = existing?.created_on ?? "2027-01-01T00:00:00.000Z";
+        const domain = workerConfig.domains[0];
+        const matchedZone = state.zones.find((z) => domain === z.name || domain.endsWith(`.${z.name}`));
+        const domainId = existing?.references?.domains?.[0]?.id ?? `cd-${domain}`;
+        state.workers.set(workerConfig.name, {
+          id: workerId,
+          name: workerConfig.name,
+          created_on: createdOn,
+          references: {
+            domains: [
+              {
+                id: domainId,
+                hostname: domain,
+                zone_id: matchedZone?.id ?? "zone-1",
+                zone_name: matchedZone?.name ?? "example.com",
+              },
+            ],
+          },
+        });
+        if (!state.dnsRecords.some((r) => r.name === domain)) {
+          state.dnsRecords.push({
+            id: `dns-${domain}`,
+            type: "AAAA",
+            name: domain,
+            content: "100::",
+            proxied: true,
+            meta: { read_only: true, origin_worker_id: domainId },
+          });
+        }
+        if (!state.doNamespaces.some((ns) => ns.script === workerConfig.name)) {
+          state.doNamespaces.push({
+            id: `do-${workerConfig.name}`,
+            script: workerConfig.name,
+            class: "Publisher",
+            use_sqlite: true,
+          });
+        }
+      }
+      return { code: 0, stdout: "", stderr: "Deploy complete\n" };
+    }
+    if (args[0] === "workers" && args[1] === "triggers" && args[2] === "deploy") {
+      return { code: 0, stdout: "", stderr: "Triggers dry-run ok\n" };
+    }
+    throw new Error(`Unexpected cf command in mock: ${joined}`);
+  }
+
+  return { state, runner };
+}
+
+test("validateHostname と deriveResourceNames はホスト名を検証し安全な識別子を生成する", () => {
+  assert.equal(validateHostname("Podcast.Example.COM"), "podcast.example.com");
+  const names = deriveResourceNames("podcast.example.com");
+  assert.match(names.workerName, /^rssspool-[a-z0-9-]+-[0-9a-f]{8}$/);
+  assert.ok(names.workerName.length <= 63);
+  assert.equal(names.workerName, names.bucketName);
+
+  for (const invalid of [
+    "",
+    "https://podcast.example.com",
+    "podcast.example.com/path",
+    "user:pass@podcast.example.com",
+    "*.example.com",
+    "127.0.0.1",
+    "localhost",
+    "-bad.example.com",
+  ]) {
+    assert.throws(() => validateHostname(invalid));
+  }
+});
+
+test("ローカル cf が欠落している場合は PATH 上の cf を実行せず復旧方法を示して失敗する", async (t) => {
+  const { root, projectDir, secretDir } = await setupProject(t);
+  const fakeBinDir = join(root, "global-bin");
+  const markerFile = join(root, "global-cf-ran");
+  await mkdir(fakeBinDir, { recursive: true });
+  const fakeGlobalCf = join(fakeBinDir, "cf");
+  await writeFile(fakeGlobalCf, `#!/bin/sh\ntouch "${markerFile}"\necho "1.4.0"\n`, { mode: 0o755 });
+  await chmod(fakeGlobalCf, 0o755);
+
+  const env = {
+    PATH: `${fakeBinDir}:${process.env.PATH ?? ""}`,
+    CLOUDFLARE_API_TOKEN: "cf-api-secret-token-value",
+    CLOUDFLARE_ACCOUNT_ID: "acc-1",
+    RSSSPOOL_SECRET_DIR: secretDir,
+  };
+
+  for (const argv of [
+    ["doctor", "--domain", "podcast.example.com"],
+    ["deploy", "--domain", "podcast.example.com", "--yes"],
+  ]) {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(argv, { cwd: projectDir, env, stdout: out.stream, stderr: err.stream });
+    assert.notEqual(code, 0);
+    assert.match(out.text() + err.text(), /npm install/);
+    assert.ok(!(await readdir(root)).includes("global-cf-ran"));
+    assert.ok(!(out.text() + err.text()).includes("cf-api-secret-token-value"));
+  }
+});
+
+async function createMiniflareFromPrebuilt(bundle, publishToken) {
+  const workerConfig = JSON.parse(
+    await readFile(join(bundle.outputRoot, "workers", "default", "worker.config.json"), "utf8")
+  );
+  const modules = {};
+  for (const [name, mod] of Object.entries(workerConfig.manifest.modules)) {
+    modules[name] = {
+      type: mod.type,
+      contents: await readFile(join(bundle.bundleDir, name), "utf8"),
+    };
+  }
+  return new Miniflare({
+    workers: [
+      {
+        config: {
+          ...workerConfig,
+          env: {
+            ...workerConfig.env,
+            PUBLISH_TOKEN: { type: "text", value: publishToken },
+          },
+          manifest: {
+            mainModule: workerConfig.manifest.mainModule,
+            modules,
+          },
+        },
+        dev: { rootPath: bundle.bundleDir },
+      },
+    ],
+  });
+}
+
+test("buildWorkerBundle は node_modules を書き換えずに設定と CSS を単一 ESM へインライン化し、実 workerd で /publish が成功する", async (t) => {
+  const sampleXml = `<rss version="2.0"><channel>
+    <title>Feed Title</title>
+    <description>Synthetic show notes.</description>
+    <item>
+      <guid isPermaLink="false">ep-1</guid>
+      <title>Episode 1</title>
+      <description>First episode body.</description>
+      <pubDate>Thu, 01 Jan 2026 00:00:00 GMT</pubDate>
+      <enclosure url="https://audio.example.com/1.mp3"/>
+    </item>
+    <item>
+      <guid isPermaLink="false">ep-2</guid>
+      <title>Episode 2</title>
+      <description>Second episode body.</description>
+      <pubDate>Fri, 02 Jan 2026 00:00:00 GMT</pubDate>
+      <enclosure url="https://audio.example.com/2.mp3"/>
+    </item>
+  </channel></rss>`;
+
+  const server = createServer((_, res) => {
+    res.statusCode = 200;
+    res.setHeader("content-type", "application/rss+xml; charset=utf-8");
+    res.end(sampleXml);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const feedUrl = `http://127.0.0.1:${server.address().port}/feed.xml`;
+
+  const { projectDir } = await setupProject(t, {
+    rss: feedUrl,
+    config: {
+      title: "Step 16 Sample",
+      accentColor: "#245abc",
+      siteUrl: "https://podcast.example.com",
+    },
+    css: "\n",
+  });
+  const inputs = await loadValidatedProjectInputs(projectDir);
+  const bundle = await buildWorkerBundle({
+    cwd: projectDir,
+    workerName: "rssspool-test-worker",
+    bucketName: "rssspool-test-bucket",
+    hostname: "podcast.example.com",
+    accountId: "acc-1",
+    feedUrl: inputs.feedUrl,
+    rawConfig: inputs.rawConfig,
+    customCss: inputs.customCss,
+    baseCss: inputs.baseCss,
+    version: "1.0.0",
+  });
+  try {
+    const rootConfig = JSON.parse(await readFile(join(bundle.outputRoot, "config.json"), "utf8"));
+    const workerConfig = JSON.parse(await readFile(join(bundle.outputRoot, "workers", "default", "worker.config.json"), "utf8"));
+    assert.equal(rootConfig.settings.accountId, "acc-1");
+    assert.equal(workerConfig.workersDev, false);
+    assert.equal(workerConfig.previewUrls, false);
+    assert.deepEqual(workerConfig.domains, ["podcast.example.com"]);
+    assert.deepEqual(workerConfig.triggers, [{ type: "scheduled", schedule: "*/15 * * * *" }]);
+    assert.deepEqual(workerConfig.exports.Publisher, { type: "durable-object", state: "created", storage: "sqlite" });
+    assert.deepEqual(workerConfig.env.SITE, { type: "r2", name: "rssspool-test-bucket" });
+    assert.deepEqual(workerConfig.env.RSS_URL, { type: "text", value: feedUrl });
+    assert.deepEqual(workerConfig.manifest, {
+      type: "complete",
+      mainModule: "index.js",
+      modules: { "index.js": { type: "esm" } },
+    });
+    assert.deepEqual(await readdir(bundle.bundleDir), ["index.js"]);
+
+    const mf = await createMiniflareFromPrebuilt(bundle, "prebuilt-verify-secret-token");
+    try {
+      const unauthStatus = await mf.dispatchFetch("https://podcast.example.com/publish", { method: "GET" });
+      assert.equal(unauthStatus.status, 404);
+      assert.ok(!(await unauthStatus.text()).includes(bundle.buildId));
+
+      const wrongAuthStatus = await mf.dispatchFetch("https://podcast.example.com/publish", {
+        method: "GET",
+        headers: { authorization: "Bearer wrong-token" },
+      });
+      assert.equal(wrongAuthStatus.status, 401);
+      assert.ok(!(await wrongAuthStatus.text()).includes(bundle.buildId));
+
+      const authStatus = await mf.dispatchFetch("https://podcast.example.com/publish", {
+        method: "GET",
+        headers: { authorization: "Bearer prebuilt-verify-secret-token" },
+      });
+      assert.equal(authStatus.status, 200);
+      assert.deepEqual(await authStatus.json(), {
+        workerBuildId: bundle.buildId,
+        publisherBuildId: bundle.buildId,
+      });
+
+      const homeBeforePublish = await mf.dispatchFetch("https://podcast.example.com/");
+      assert.equal(homeBeforePublish.status, 404);
+
+      const mismatchRes = await mf.dispatchFetch("https://podcast.example.com/publish", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer prebuilt-verify-secret-token",
+          "x-rssspool-build-id": "00000000-0000-4000-8000-000000000000",
+        },
+      });
+      assert.equal(mismatchRes.status, 412);
+      assert.equal((await mf.dispatchFetch("https://podcast.example.com/")).status, 404);
+
+      const pubRes = await mf.dispatchFetch("https://podcast.example.com/publish", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer prebuilt-verify-secret-token",
+          "x-rssspool-build-id": bundle.buildId,
+        },
+      });
+      assert.equal(pubRes.status, 200, await pubRes.text());
+      assert.equal(pubRes.headers.get("x-rssspool-build-id"), bundle.buildId);
+
+      const syncRes = await mf.dispatchFetch("https://podcast.example.com/publish", {
+        method: "POST",
+        headers: { authorization: "Bearer prebuilt-verify-secret-token" },
+      });
+      assert.equal(syncRes.status, 200);
+
+      const homeRes = await mf.dispatchFetch("https://podcast.example.com/");
+      assert.equal(homeRes.status, 200);
+      const homeHtml = await homeRes.text();
+      assert.match(homeHtml, /<h1>Step 16 Sample<\/h1>/);
+      assert.match(homeHtml, /https:\/\/podcast\.example\.com\//);
+      assert.match(homeHtml, /Episode 1/);
+      assert.match(homeHtml, /Episode 2/);
+
+      const cssRes = await mf.dispatchFetch("https://podcast.example.com/style.css");
+      assert.equal(cssRes.status, 200);
+      const cssBody = await cssRes.text();
+      assert.match(cssBody, /#245abc/);
+      assert.match(cssBody, /box-sizing/);
+
+      const epMatch = homeHtml.match(/href="(episodes\/[0-9a-f]{32}\.html)"/);
+      assert.ok(epMatch);
+      const epRes = await mf.dispatchFetch(`https://podcast.example.com/${epMatch[1]}`);
+      assert.equal(epRes.status, 200);
+      assert.match(await epRes.text(), /Episode 1/);
+    } finally {
+      await mf.dispose();
+    }
+  } finally {
+    await bundle.cleanup();
+  }
+
+  const customCss = 'h1 { letter-spacing: 0.04em; }\n.note::after { content: "quote `tick` ${x}"; }\n';
+  await writeFile(join(projectDir, "rssspool.json"), JSON.stringify({
+    title: 'Show "Quotes" & <Tags>',
+    accentColor: "#117733",
+    podcastLabel: "LIVE",
+    siteUrl: "https://podcast.example.com",
+  }), "utf8");
+  await writeFile(join(projectDir, "custom.css"), customCss, "utf8");
+  const customInputs = await loadValidatedProjectInputs(projectDir);
+  const customBundle = await buildWorkerBundle({
+    cwd: projectDir,
+    workerName: "rssspool-test-worker",
+    bucketName: "rssspool-test-bucket",
+    hostname: "podcast.example.com",
+    accountId: "acc-1",
+    feedUrl: customInputs.feedUrl,
+    rawConfig: customInputs.rawConfig,
+    customCss: customInputs.customCss,
+    baseCss: customInputs.baseCss,
+    version: "1.0.0",
+  });
+  assert.notEqual(customBundle.buildId, bundle.buildId);
+  try {
+    const mf = await createMiniflareFromPrebuilt(customBundle, "prebuilt-verify-secret-token");
+    try {
+      const pubRes = await mf.dispatchFetch("https://podcast.example.com/publish", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer prebuilt-verify-secret-token",
+          "x-rssspool-build-id": customBundle.buildId,
+        },
+      });
+      assert.equal(pubRes.status, 200, await pubRes.text());
+
+      const homeHtml = await (await mf.dispatchFetch("https://podcast.example.com/")).text();
+      assert.match(homeHtml, /Show &quot;Quotes&quot; &amp; &lt;Tags&gt;/);
+      assert.match(homeHtml, /<small>LIVE<\/small>/);
+
+      const cssBody = await (await mf.dispatchFetch("https://podcast.example.com/style.css")).text();
+      assert.match(cssBody, /#117733/);
+      assert.match(cssBody, /letter-spacing: 0\.04em;/);
+      assert.ok(cssBody.includes('content: "quote `tick` ${x}";'));
+    } finally {
+      await mf.dispose();
+    }
+  } finally {
+    await customBundle.cleanup();
+  }
+  assert.ok(!(await readdir(projectDir)).some((entry) => entry.startsWith(".rssspool-build-")));
+});
+
+test("doctor は読み取り専用で設定不正・未認証・権限不足・R2 未有効化・正常状態を診断し未確認事項も示す", async (t) => {
+  const { projectDir, secretDir } = await setupProject(t);
+  const env = { RSSSPOOL_SECRET_DIR: secretDir };
+
+  {
+    const mock = createMockCloudflare({ authenticated: false });
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["doctor", "--domain", "podcast.example.com"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.notEqual(code, 0);
+    assert.match(err.text(), /Not authenticated/);
+    assert.match(out.text(), /Not verified by read-only check:/);
+    assert.ok(!mock.state.calls.some((c) => c.args[0] === "auth" && c.args[1] === "login"));
+    assert.ok(!mock.state.calls.some((c) => c.args[0] === "deploy"));
+    assert.ok(!mock.state.calls.some((c) => c.args.includes("create")));
+  }
+
+  {
+    const mock = createMockCloudflare({
+      errors: {
+        "r2 buckets list": { statusCode: 403, code: 10042, message: "Please enable R2 through the Cloudflare Dashboard." },
+      },
+    });
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["doctor", "--domain", "podcast.example.com"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.notEqual(code, 0);
+    assert.match(err.text(), /R2 is not enabled/);
+    assert.match(err.text(), /Cloudflare Dashboard/);
+  }
+
+  {
+    const mock = createMockCloudflare({
+      errors: {
+        "zones list": { statusCode: 403, message: "Forbidden: missing Zone:Read permission" },
+      },
+    });
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["doctor", "--domain", "podcast.example.com"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.notEqual(code, 0);
+    assert.match(err.text(), /Zone:Read/);
+  }
+
+  {
+    await writeFile(join(projectDir, "rssspool.json"), '{"accentColor":"not-a-color"}\n', "utf8");
+    const mock = createMockCloudflare();
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["doctor", "--domain", "podcast.example.com"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.notEqual(code, 0);
+    assert.match(err.text(), /accentColor/);
+    await writeFile(join(projectDir, "rssspool.json"), "{}\n", "utf8");
+  }
+
+  {
+    const mock = createMockCloudflare();
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["doctor", "--domain", "podcast.example.com"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.equal(code, 0, err.text());
+    assert.match(out.text(), /\[OK  \] R2 is available/);
+    assert.match(out.text(), /Write permissions/);
+    assert.match(out.text(), /Free plan quota/);
+  }
+});
+
+test("対話 deploy は未認証からログイン・アカウント選択・費用案内・中止と承認を正しく扱う", async (t) => {
+  const { projectDir, secretDir } = await setupProject(t);
+  const env = { RSSSPOOL_SECRET_DIR: secretDir };
+
+  {
+    const mock = createMockCloudflare({
+      authenticated: false,
+      accounts: [
+        { id: "acc-1", name: "Personal" },
+        { id: "acc-2", name: "Podcast Org" },
+      ],
+      zones: [{ id: "zone-2", name: "podcast.test", status: "active" }],
+    });
+    const tty = createTtyPair(["yes", "2", "show", "no"]);
+    const err = createCapture();
+    const code = await runCli(["deploy"], {
+      cwd: projectDir,
+      env,
+      stdin: tty.stdin,
+      stdout: tty.stdout,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.notEqual(code, 0);
+    assert.match(tty.text(), /Cost and billing notice:/);
+    assert.match(tty.text(), /developers\.cloudflare\.com\/r2\/pricing/);
+    assert.match(tty.text(), /Podcast Org \(acc-2\)/);
+    assert.match(tty.text(), /https:\/\/show\.podcast\.test/);
+    assert.match(err.text(), /Deployment cancelled/);
+    assert.equal(mock.state.buckets.size, 0);
+    assert.equal(mock.state.workers.size, 0);
+  }
+
+  {
+    const mock = createMockCloudflare({
+      authenticated: false,
+      accounts: [
+        { id: "acc-1", name: "Personal" },
+        { id: "acc-2", name: "Podcast Org" },
+      ],
+      zones: [{ id: "zone-2", name: "podcast.test", status: "active" }],
+    });
+    const tty = createTtyPair(["yes", "2", "show", "yes"]);
+    const err = createCapture();
+    const requests = [];
+    const code = await runCli(["deploy"], {
+      cwd: projectDir,
+      env,
+      stdin: tty.stdin,
+      stdout: tty.stdout,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      fetchImpl: createReadyPublishFetch(mock, (url, init, buildId) => {
+        requests.push({ url, init });
+        return new Response("公開しました。", {
+          status: 200,
+          headers: { "x-rssspool-build-id": buildId },
+        });
+      }),
+    });
+    assert.equal(code, 0, err.text());
+    assert.equal(mock.state.buckets.size, 1);
+    assert.equal(mock.state.workers.size, 1);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].url, "https://show.podcast.test/publish");
+    assert.equal(requests[0].init.redirect, "manual");
+    assert.equal(requests[0].init.headers["x-rssspool-build-id"], mock.state.lastBuildId);
+    const deployedState = await readDeployState(projectDir);
+    assert.equal(deployedState.status, "valid");
+    assert.equal(deployedState.state.hostname, "show.podcast.test");
+    assert.equal(deployedState.state.accountId, "acc-2");
+    assert.equal(deployedState.state.stage, "complete");
+    assert.ok(deployedState.state.workerId);
+    assert.ok(deployedState.state.customDomainId);
+
+    const trusted = await readTrustedTarget(deployedState.state.projectId, env);
+    assert.equal(trusted.hostname, "show.podcast.test");
+    assert.equal(trusted.workerId, deployedState.state.workerId);
+
+    const storedSecret = await readLocalPublishSecret(deployedState.state, env);
+    assert.ok(storedSecret && storedSecret.length >= 32);
+    assert.equal(requests[0].init.headers.authorization, `Bearer ${storedSecret}`);
+    assert.ok(!tty.text().includes(storedSecret));
+    assert.ok(!err.text().includes(storedSecret));
+    const stateFileText = await readFile(deployedState.path, "utf8");
+    assert.ok(!stateFileText.includes(storedSecret));
+    for (const call of mock.state.calls) {
+      assert.ok(!call.args.join(" ").includes(storedSecret));
+    }
+  }
+});
+
+test("非対話 deploy は環境変数・承認・衝突検査を厳格に行い、--yes でも衝突を上書きしない", async (t) => {
+  const { projectDir, secretDir } = await setupProject(t);
+  const apiToken = "cf-secret-api-token-123456";
+  const baseEnv = {
+    CLOUDFLARE_API_TOKEN: apiToken,
+    CLOUDFLARE_ACCOUNT_ID: "acc-1",
+    RSSSPOOL_SECRET_DIR: secretDir,
+    CI: "1",
+  };
+
+  {
+    const mock = createMockCloudflare();
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com"], {
+      cwd: projectDir,
+      env: baseEnv,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.notEqual(code, 0);
+    assert.match(err.text(), /--yes/);
+    assert.equal(mock.state.buckets.size, 0);
+  }
+
+  {
+    const mock = createMockCloudflare();
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env: { CLOUDFLARE_API_TOKEN: apiToken, RSSSPOOL_SECRET_DIR: secretDir, CI: "1" },
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.notEqual(code, 0);
+    assert.match(err.text(), /CLOUDFLARE_ACCOUNT_ID/);
+  }
+
+  {
+    const mock = createMockCloudflare({
+      zones: [{ id: "zone-1", name: "other.org", status: "active" }],
+    });
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env: baseEnv,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.notEqual(code, 0);
+    assert.match(err.text(), /does not belong to any active Cloudflare zone/);
+    assert.equal(mock.state.buckets.size, 0);
+  }
+
+  const derived = deriveResourceNames("podcast.example.com");
+  const conflictScenarios = [
+    {
+      label: "DNS conflict",
+      setup: { dnsRecords: [{ id: "dns-1", type: "CNAME", name: "podcast.example.com", content: "other.example.net" }] },
+      pattern: /DNS conflict/,
+    },
+    {
+      label: "Worker conflict",
+      setup: { workers: [{ id: "ext-worker", name: derived.workerName }] },
+      pattern: /Worker conflict/,
+    },
+    {
+      label: "Other Worker owns custom domain",
+      setup: {
+        workers: [{
+          id: "other-worker-id",
+          name: "other-service",
+          references: { domains: [{ id: "cd-1", hostname: "podcast.example.com", zone_id: "zone-1" }] },
+        }],
+      },
+      pattern: /Custom domain conflict/,
+    },
+    {
+      label: "R2 bucket conflict",
+      setup: { buckets: [{ name: derived.bucketName, creation_date: "2025-01-01T00:00:00.000Z" }] },
+      pattern: /R2 bucket conflict/,
+    },
+    {
+      label: "DO namespace conflict",
+      setup: { doNamespaces: [{ id: "ns-1", script: derived.workerName, class: "Publisher", use_sqlite: true }] },
+      pattern: /Durable Object namespace conflict/,
+    },
+  ];
+
+  for (const scenario of conflictScenarios) {
+    const mock = createMockCloudflare(scenario.setup);
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env: baseEnv,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.notEqual(code, 0, scenario.label);
+    assert.match(err.text(), scenario.pattern, scenario.label);
+    assert.ok(!mock.state.calls.some((c) => c.args[0] === "deploy"));
+    assert.ok(!mock.state.calls.some((c) => c.args[0] === "r2" && c.args[2] === "create"));
+  }
+});
+
+test("途中失敗の記録と再開、同一版の再デプロイ、秘密ローテーションと環境入力を正しく扱う", async (t) => {
+  const { projectDir, secretDir } = await setupProject(t, {
+    config: { title: "Original Title" },
+    css: "body { color: #111; }\n",
+  });
+  const apiToken = "cf-secret-api-token-999999";
+  const env = {
+    CLOUDFLARE_API_TOKEN: apiToken,
+    CLOUDFLARE_ACCOUNT_ID: "acc-1",
+    RSSSPOOL_SECRET_DIR: secretDir,
+    CI: "1",
+  };
+
+  let failFirstDeploy = true;
+  const mock = createMockCloudflare({
+    errors: {
+      deploy: () => {
+        if (failFirstDeploy) {
+          failFirstDeploy = false;
+          return { code: 1, stdout: "", stderr: JSON.stringify({ error: { statusCode: 500, message: "Temporary upload error" } }) };
+        }
+        return null;
+      },
+    },
+  });
+
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.notEqual(code, 0);
+    assert.match(err.text(), /stage "deploy_worker"/);
+    assert.match(err.text(), /R2 bucket:/);
+    const partialState = await readDeployState(projectDir);
+    assert.equal(partialState.status, "valid");
+    assert.equal(partialState.state.r2Created, true);
+    assert.ok(partialState.state.r2CreationDate);
+    assert.equal(partialState.state.workerDeployed, false);
+    assert.equal(partialState.state.secretRegistered, false);
+    assert.equal(await readLocalPublishSecret(partialState.state, env), null);
+  }
+
+  const r2CreateCountAfterFail = mock.state.calls.filter((c) => c.args[0] === "r2" && c.args[2] === "create").length;
+  assert.equal(r2CreateCountAfterFail, 1);
+
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      fetchImpl: createReadyPublishFetch(mock),
+    });
+    assert.equal(code, 0, err.text());
+    assert.match(out.text(), /Publication complete: https:\/\/podcast\.example\.com\//);
+    const r2CreateCountAfterResume = mock.state.calls.filter((c) => c.args[0] === "r2" && c.args[2] === "create").length;
+    assert.equal(r2CreateCountAfterResume, 1);
+  }
+
+  const stateAfterFirst = await readDeployState(projectDir);
+  const firstToken = await readLocalPublishSecret(stateAfterFirst.state, env);
+  assert.ok(firstToken);
+
+  await writeFile(join(projectDir, "custom.css"), "body { color: #222; }\n", "utf8");
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const deployCallsBefore = mock.state.calls.filter((c) => c.args[0] === "deploy").length;
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      fetchImpl: createReadyPublishFetch(mock, (_, init, buildId) => {
+        assert.equal(init.headers.authorization, `Bearer ${firstToken}`);
+        return new Response("公開しました。", { status: 200, headers: { "x-rssspool-build-id": buildId } });
+      }),
+    });
+    assert.equal(code, 0, err.text());
+    const deployCall = mock.state.calls.filter((c) => c.args[0] === "deploy")[deployCallsBefore];
+    assert.ok(!deployCall.args.includes("--secrets-file"));
+    assert.ok(mock.state.lastBuildFiles.indexJs.includes("body { color: #222; }"));
+    assert.deepEqual(mock.state.lastBuildFiles.bundleEntries, ["index.js"]);
+    assert.equal(mock.state.buckets.size, 1);
+    assert.equal(mock.state.workers.size, 1);
+  }
+
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes", "--rotate-publish-token"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      fetchImpl: createReadyPublishFetch(mock, async (_, init, buildId) => {
+        const nextToken = await readLocalPublishSecret(stateAfterFirst.state, env);
+        assert.notEqual(nextToken, firstToken);
+        assert.equal(init.headers.authorization, `Bearer ${nextToken}`);
+        return new Response("公開しました。", { status: 200, headers: { "x-rssspool-build-id": buildId } });
+      }),
+    });
+    assert.equal(code, 0, err.text());
+  }
+
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "other.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.notEqual(code, 0);
+    assert.match(err.text(), /Target domain mismatch/);
+  }
+});
+
+test("レビュー指摘①: R2 非公開確認の失敗・not_found・予期しない JSON・creation_date 欠落はすべて安全側に停止する", async (t) => {
+  const { projectDir, secretDir } = await setupProject(t);
+  const env = {
+    CLOUDFLARE_API_TOKEN: "cf-secret-api-token-r2-strict",
+    CLOUDFLARE_ACCOUNT_ID: "acc-1",
+    RSSSPOOL_SECRET_DIR: secretDir,
+    CI: "1",
+  };
+
+  {
+    const mock = createMockCloudflare({
+      rawOverrides: {
+        "r2 buckets create": () => ({ code: 0, stdout: JSON.stringify({ name: deriveResourceNames("podcast.example.com").bucketName }), stderr: "" }),
+        "r2 buckets get": () => ({ code: 0, stdout: JSON.stringify({ name: deriveResourceNames("podcast.example.com").bucketName }), stderr: "" }),
+      },
+    });
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.notEqual(code, 0);
+    assert.match(err.text(), /creation_date/);
+    assert.ok(!mock.state.calls.some((c) => c.args[0] === "deploy"));
+  }
+
+  await rm(join(projectDir, ".rssspool-state"), { recursive: true, force: true });
+  const mock = createMockCloudflare();
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      fetchImpl: createReadyPublishFetch(mock),
+    });
+    assert.equal(code, 0, err.text());
+  }
+
+  const state = (await readDeployState(projectDir)).state;
+
+  const r2FailureCases = [
+    {
+      label: "managed get 403",
+      errors: { "r2 buckets domains managed get": { statusCode: 403, message: "Forbidden" } },
+      rawOverrides: {},
+      pattern: /Cannot verify R2 bucket.*privacy/,
+    },
+    {
+      label: "managed get 404",
+      errors: { "r2 buckets domains managed get": { statusCode: 404, code: 10006, message: "Not found" } },
+      rawOverrides: {},
+      pattern: /Cannot verify R2 bucket.*privacy/,
+    },
+    {
+      label: "managed get unexpected JSON",
+      errors: {},
+      rawOverrides: { "r2 buckets domains managed get": { code: 0, stdout: JSON.stringify({ unexpected: true }), stderr: "" } },
+      pattern: /Cannot verify R2 bucket.*privacy/,
+    },
+    {
+      label: "custom list 403",
+      errors: { "r2 buckets domains custom list": { statusCode: 403, message: "Forbidden" } },
+      rawOverrides: {},
+      pattern: /Cannot verify R2 bucket.*privacy/,
+    },
+    {
+      label: "custom list 404",
+      errors: { "r2 buckets domains custom list": { statusCode: 404, code: 10006, message: "Not found" } },
+      rawOverrides: {},
+      pattern: /Cannot verify R2 bucket.*privacy/,
+    },
+    {
+      label: "custom list unexpected JSON",
+      errors: {},
+      rawOverrides: { "r2 buckets domains custom list": { code: 0, stdout: JSON.stringify({ ok: true }), stderr: "" } },
+      pattern: /Cannot verify R2 bucket.*privacy/,
+    },
+  ];
+
+  for (const item of r2FailureCases) {
+    mock.state.errors = item.errors;
+    mock.state.rawOverrides = item.rawOverrides;
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.notEqual(code, 0, item.label);
+    assert.match(err.text(), item.pattern, item.label);
+  }
+
+  mock.state.errors = {};
+  mock.state.rawOverrides = {};
+  mock.state.buckets.set(state.bucketName, { name: state.bucketName });
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.notEqual(code, 0);
+    assert.match(err.text(), /creation_date/);
+  }
+});
+
+test("レビュー指摘②: deploy_worker 途中失敗後の同名 Worker 上書きを防ぎ、デプロイ後の getWorker 失敗を黙殺しない", async (t) => {
+  const { projectDir, secretDir } = await setupProject(t);
+  const env = {
+    CLOUDFLARE_API_TOKEN: "cf-secret-api-token-worker-id",
+    CLOUDFLARE_ACCOUNT_ID: "acc-1",
+    RSSSPOOL_SECRET_DIR: secretDir,
+    CI: "1",
+  };
+
+  const derived = deriveResourceNames("podcast.example.com");
+
+  let failDeployOnce = true;
+  const mock = createMockCloudflare({
+    errors: {
+      deploy: () => {
+        if (failDeployOnce) {
+          failDeployOnce = false;
+          return { code: 1, stdout: "", stderr: JSON.stringify({ error: { statusCode: 500, message: "Upload interrupted" } }) };
+        }
+        return null;
+      },
+    },
+  });
+
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.notEqual(code, 0);
+    const state = (await readDeployState(projectDir)).state;
+    assert.equal(state.stage, "deploy_worker");
+    assert.equal(state.workerDeployed, false);
+    assert.equal(state.workerId, null);
+  }
+
+  mock.state.workers.set(derived.workerName, {
+    id: "foreign-worker-id-999",
+    name: derived.workerName,
+    created_on: "2026-01-01T00:00:00.000Z",
+    references: { domains: [] },
+  });
+
+  {
+    const deployCallsBefore = mock.state.calls.filter((c) => c.args[0] === "deploy").length;
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.notEqual(code, 0);
+    assert.match(err.text(), /immutable ID cannot be verified/);
+    assert.match(err.text(), /Cloudflare Dashboard/);
+    assert.equal(mock.state.calls.filter((c) => c.args[0] === "deploy").length, deployCallsBefore);
+  }
+
+  mock.state.workers.delete(derived.workerName);
+  let postDeployGetWorkerFailed = false;
+  let deployCount = 0;
+  mock.state.onCall = (args) => {
+    if (args[0] === "deploy") deployCount++;
+  };
+  mock.state.errors = {
+    "workers get": () => {
+      if (deployCount > 0 && !postDeployGetWorkerFailed) {
+        postDeployGetWorkerFailed = true;
+        return { code: 1, stdout: "", stderr: JSON.stringify({ error: { statusCode: 500, message: "Worker metadata read failed" } }) };
+      }
+      return null;
+    },
+  };
+
+  {
+    let publishCalled = false;
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      fetchImpl: async () => {
+        publishCalled = true;
+        return new Response("ok", { status: 200 });
+      },
+    });
+    assert.notEqual(code, 0);
+    assert.equal(publishCalled, false);
+    assert.match(err.text(), /stage "verify_worker"/);
+    const state = (await readDeployState(projectDir)).state;
+    assert.equal(state.workerDeployed, false);
+  }
+});
+
+test("レビュー指摘③: AAAA 100:: のみや未照合 origin_worker_id、custom domain 不一致、承認後の状態変化を拒否する", async (t) => {
+  const { projectDir, secretDir } = await setupProject(t);
+  const env = {
+    CLOUDFLARE_API_TOKEN: "cf-secret-api-token-dns-check",
+    CLOUDFLARE_ACCOUNT_ID: "acc-1",
+    RSSSPOOL_SECRET_DIR: secretDir,
+    CI: "1",
+  };
+
+  const mock = createMockCloudflare();
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      fetchImpl: createReadyPublishFetch(mock),
+    });
+    assert.equal(code, 0, err.text());
+  }
+
+  const state = (await readDeployState(projectDir)).state;
+
+  const invalidDnsCases = [
+    {
+      label: "bare AAAA 100:: without meta",
+      records: [{ id: "dns-bare", type: "AAAA", name: "podcast.example.com", content: "100::", proxied: true }],
+    },
+    {
+      label: "origin_worker_id equals Worker.id instead of custom domain id",
+      records: [{
+        id: "dns-worker-id",
+        type: "AAAA",
+        name: "podcast.example.com",
+        content: "100::",
+        proxied: true,
+        meta: { read_only: true, origin_worker_id: state.workerId },
+      }],
+    },
+    {
+      label: "missing read_only flag",
+      records: [{
+        id: "dns-no-ro",
+        type: "AAAA",
+        name: "podcast.example.com",
+        content: "100::",
+        proxied: true,
+        meta: { origin_worker_id: state.customDomainId },
+      }],
+    },
+    {
+      label: "wrong record type with matching domain id",
+      records: [{
+        id: "dns-wrong-type",
+        type: "CNAME",
+        name: "podcast.example.com",
+        content: "other.example.net",
+        proxied: true,
+        meta: { read_only: true, origin_worker_id: state.customDomainId },
+      }],
+    },
+    {
+      label: "different custom domain id",
+      records: [{
+        id: "dns-other-domain",
+        type: "AAAA",
+        name: "podcast.example.com",
+        content: "100::",
+        proxied: true,
+        meta: { read_only: true, origin_worker_id: "different-domain-id" },
+      }],
+    },
+  ];
+
+  for (const item of invalidDnsCases) {
+    mock.state.dnsRecords = item.records;
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.notEqual(code, 0, item.label);
+    assert.match(err.text(), /DNS conflict/, item.label);
+  }
+
+  mock.state.dnsRecords = [
+    {
+      id: "dns-ok",
+      type: "AAAA",
+      name: "podcast.example.com",
+      content: "100::",
+      proxied: true,
+      meta: { read_only: true, origin_worker_id: state.customDomainId },
+    },
+  ];
+  const savedWorker = mock.state.workers.get(state.workerName);
+  mock.state.workers.set(state.workerName, {
+    ...savedWorker,
+    references: { domains: [] },
+  });
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.notEqual(code, 0);
+    assert.match(err.text(), /Custom domain verification failed/);
+  }
+
+  mock.state.workers.set(state.workerName, {
+    ...savedWorker,
+    references: {
+      domains: [{ id: "mismatched-domain-id", hostname: "podcast.example.com", zone_id: "zone-1", zone_name: "example.com" }],
+    },
+  });
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.notEqual(code, 0);
+    assert.match(err.text(), /different domain ID/);
+  }
+
+  mock.state.workers.set(state.workerName, savedWorker);
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      fetchImpl: createReadyPublishFetch(mock),
+    });
+    assert.equal(code, 0, err.text());
+  }
+  const { projectDir: freshDir, secretDir: freshSecretDir } = await setupProject(t);
+  let dnsListCalls = 0;
+  const driftMock = createMockCloudflare({
+    onCall: (args, _, s) => {
+      if (args[0] === "dns" && args[1] === "records" && args[2] === "list") {
+        dnsListCalls++;
+        if (dnsListCalls === 2) {
+          s.dnsRecords.push({ id: "dns-raced", type: "A", name: "race.example.com", content: "203.0.113.10" });
+        }
+      }
+    },
+  });
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "race.example.com", "--yes"], {
+      cwd: freshDir,
+      env: { ...env, RSSSPOOL_SECRET_DIR: freshSecretDir },
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: driftMock.runner,
+    });
+    assert.notEqual(code, 0);
+    assert.match(err.text(), /changed or failed verification before writing/);
+    assert.equal(driftMock.state.buckets.size, 0);
+    assert.equal(driftMock.state.workers.size, 0);
+  }
+});
+
+test("レビュー指摘④: sync の環境変数トークンはプロジェクト状態改変や未明示宛先を拒否する", async (t) => {
+  const { projectDir, secretDir } = await setupProject(t);
+  const apiToken = "cf-secret-api-token-sync-trust";
+  const envSecret = "ci-managed-publish-secret-trust-123456";
+  const baseEnv = {
+    CLOUDFLARE_API_TOKEN: apiToken,
+    CLOUDFLARE_ACCOUNT_ID: "acc-1",
+    RSSSPOOL_SECRET_DIR: secretDir,
+    CI: "1",
+  };
+
+  const mock = createMockCloudflare();
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env: { ...baseEnv, RSSSPOOL_PUBLISH_TOKEN: envSecret },
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      fetchImpl: createReadyPublishFetch(mock),
+    });
+    assert.equal(code, 0, err.text());
+  }
+
+  const freshCiSecretDir = join(projectDir, "..", "empty-ci-secret-dir");
+  {
+    let fetched = false;
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["sync"], {
+      cwd: projectDir,
+      env: { ...baseEnv, RSSSPOOL_SECRET_DIR: freshCiSecretDir, RSSSPOOL_PUBLISH_TOKEN: envSecret },
+      stdout: out.stream,
+      stderr: err.stream,
+      fetchImpl: async () => {
+        fetched = true;
+        return new Response("ok", { status: 200 });
+      },
+    });
+    assert.notEqual(code, 0);
+    assert.equal(fetched, false);
+    assert.match(err.text(), /explicit --domain/);
+  }
+
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["sync", "--domain", "podcast.example.com"], {
+      cwd: projectDir,
+      env: { ...baseEnv, RSSSPOOL_SECRET_DIR: freshCiSecretDir, RSSSPOOL_PUBLISH_TOKEN: envSecret },
+      stdout: out.stream,
+      stderr: err.stream,
+      fetchImpl: async (url, init) => {
+        assert.equal(url, "https://podcast.example.com/publish");
+        assert.equal(init.headers.authorization, `Bearer ${envSecret}`);
+        return new Response("公開しました。", { status: 200 });
+      },
+    });
+    assert.equal(code, 0, err.text());
+  }
+
+  const deployStatePath = join(projectDir, ".rssspool-state", "deploy.json");
+  const originalState = JSON.parse(await readFile(deployStatePath, "utf8"));
+  await writeFile(deployStatePath, `${JSON.stringify({ ...originalState, hostname: "attacker.example.com" }, null, 2)}\n`, "utf8");
+
+  for (const argv of [["sync"], ["sync", "--domain", "attacker.example.com"]]) {
+    let fetched = false;
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(argv, {
+      cwd: projectDir,
+      env: { ...baseEnv, RSSSPOOL_PUBLISH_TOKEN: envSecret },
+      stdout: out.stream,
+      stderr: err.stream,
+      fetchImpl: async () => {
+        fetched = true;
+        return new Response("ok", { status: 200 });
+      },
+    });
+    assert.notEqual(code, 0);
+    assert.equal(fetched, false);
+    assert.match(err.text(), /trusted target record/);
+  }
+
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "attacker.example.com", "--yes"], {
+      cwd: projectDir,
+      env: { ...baseEnv, RSSSPOOL_PUBLISH_TOKEN: envSecret },
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.notEqual(code, 0);
+    assert.match(err.text(), /trusted target record/);
+  }
+});
+
+test("レビュー指摘⑤: トークン再発行デプロイが失敗しても既存のローカル秘密を保持し sync で復旧できる", async (t) => {
+  const { projectDir, secretDir } = await setupProject(t);
+  const env = {
+    CLOUDFLARE_API_TOKEN: "cf-secret-api-token-rotate-safe",
+    CLOUDFLARE_ACCOUNT_ID: "acc-1",
+    RSSSPOOL_SECRET_DIR: secretDir,
+    CI: "1",
+  };
+
+  const mock = createMockCloudflare();
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      fetchImpl: createReadyPublishFetch(mock),
+    });
+    assert.equal(code, 0, err.text());
+  }
+
+  const stateBefore = (await readDeployState(projectDir)).state;
+  const originalToken = await readLocalPublishSecret(stateBefore, env);
+  assert.ok(originalToken);
+
+  mock.state.errors = {
+    deploy: { statusCode: 500, message: "Cloudflare deploy failed during token rotation" },
+  };
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes", "--rotate-publish-token"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.notEqual(code, 0);
+    assert.match(err.text(), /previous local PUBLISH_TOKEN was preserved/);
+  }
+
+  const stateAfterFail = (await readDeployState(projectDir)).state;
+  assert.equal(stateAfterFail.secretRegistered, true);
+  assert.equal(stateAfterFail.workerDeployed, true);
+  const tokenAfterFail = await readLocalPublishSecret(stateAfterFail, env);
+  assert.equal(tokenAfterFail, originalToken);
+
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["sync"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      fetchImpl: async (_, init) => {
+        assert.equal(init.headers.authorization, `Bearer ${originalToken}`);
+        return new Response("公開しました。", { status: 200 });
+      },
+    });
+    assert.equal(code, 0, err.text());
+  }
+});
+
+test("sync は宛先照合・転送拒否・秘密保護・200/202/409/401/422/502/通信失敗を区別して扱う", async (t) => {
+  const { projectDir, secretDir } = await setupProject(t);
+  const apiToken = "cf-secret-api-token-sync-test";
+  const env = {
+    CLOUDFLARE_API_TOKEN: apiToken,
+    CLOUDFLARE_ACCOUNT_ID: "acc-1",
+    RSSSPOOL_SECRET_DIR: secretDir,
+    CI: "1",
+  };
+
+  {
+    let fetched = false;
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["sync"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      fetchImpl: async () => {
+        fetched = true;
+        return new Response("ok", { status: 200 });
+      },
+    });
+    assert.notEqual(code, 0);
+    assert.equal(fetched, false);
+    assert.match(err.text(), /No deployed target/);
+  }
+
+  const mock = createMockCloudflare();
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      fetchImpl: createReadyPublishFetch(mock),
+    });
+    assert.equal(code, 0, err.text());
+  }
+
+  const deployedState = await readDeployState(projectDir);
+  const storedSecret = await readLocalPublishSecret(deployedState.state, env);
+
+  {
+    let fetched = false;
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["sync", "--domain", "evil.example.com"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      fetchImpl: async () => {
+        fetched = true;
+        return new Response("ok", { status: 200 });
+      },
+    });
+    assert.notEqual(code, 0);
+    assert.equal(fetched, false);
+    assert.match(err.text(), /Destination mismatch/);
+  }
+
+  {
+    let fetched = false;
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["sync"], {
+      cwd: projectDir,
+      env: { ...env, RSSSPOOL_PUBLISH_TOKEN: apiToken },
+      stdout: out.stream,
+      stderr: err.stream,
+      fetchImpl: async () => {
+        fetched = true;
+        return new Response("ok", { status: 200 });
+      },
+    });
+    assert.notEqual(code, 0);
+    assert.equal(fetched, false);
+    assert.match(err.text(), /separate from CLOUDFLARE_API_TOKEN/);
+  }
+
+  await writeFile(join(projectDir, "rssspool.json"), '{"accentColor":"broken"}\n', "utf8");
+
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["sync"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      fetchImpl: async (url, init) => {
+        assert.equal(url, "https://podcast.example.com/publish");
+        assert.equal(init.method, "POST");
+        assert.equal(init.redirect, "manual");
+        assert.equal(init.headers.authorization, `Bearer ${storedSecret}`);
+        assert.equal(init.body, undefined);
+        return new Response("公開しました。", { status: 200 });
+      },
+    });
+    assert.equal(code, 0, err.text());
+    assert.match(out.text(), /Publication complete: https:\/\/podcast\.example\.com\//);
+  }
+
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const uuid = "12345678-1234-4234-8234-123456789abc";
+    const code = await runCli(["sync"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      fetchImpl: async () => new Response(`公開処理中です。照合用 ID: ${uuid}`, { status: 202 }),
+    });
+    assert.equal(code, 0, err.text());
+    assert.match(out.text(), /Publication accepted/);
+    assert.match(out.text(), new RegExp(uuid));
+  }
+
+  const failureCases = [
+    { status: 302, body: "", pattern: /redirect/i },
+    { status: 409, body: "公開処理中です。", pattern: /already in progress/i },
+    { status: 401, body: "認証に失敗しました。", pattern: /authentication failed/i },
+    { status: 422, body: "rssspool.json の設定が不正です。", pattern: /rejected rssspool\.json/i },
+    { status: 502, body: "公開に失敗しました。", pattern: /HTTP 502/ },
+  ];
+
+  for (const item of failureCases) {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["sync"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      fetchImpl: async () => new Response(item.body, { status: item.status }),
+    });
+    assert.notEqual(code, 0, `status ${item.status}`);
+    assert.match(err.text(), item.pattern, `status ${item.status}`);
+    if (item.status === 401) assert.match(err.text(), /npm run sync.*--rotate-publish-token/);
+    assert.ok(!out.text().includes("Publication complete"));
+    assert.ok(!err.text().includes(storedSecret));
+    assert.ok(!err.text().includes(apiToken));
+  }
+
+  {
+    let attempts = 0;
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["sync"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      fetchImpl: async () => {
+        attempts++;
+        throw new Error("TLS handshake failed");
+      },
+    });
+    assert.notEqual(code, 0);
+    assert.equal(attempts, 1);
+    assert.match(err.text(), /unknown/i);
+    assert.match(err.text(), /npm run sync/);
+  }
+
+  {
+    await rm(secretDir, { recursive: true, force: true });
+    let fetched = false;
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["sync"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      fetchImpl: async () => {
+        fetched = true;
+        return new Response("ok", { status: 200 });
+      },
+    });
+    assert.notEqual(code, 0);
+    assert.equal(fetched, false);
+    assert.match(err.text(), /--rotate-publish-token/);
+  }
+
+  {
+    const envSecret = "ci-managed-publish-secret-abcdef123456";
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["sync", "--domain", "podcast.example.com"], {
+      cwd: projectDir,
+      env: { ...env, RSSSPOOL_PUBLISH_TOKEN: envSecret },
+      stdout: out.stream,
+      stderr: err.stream,
+      fetchImpl: async (_, init) => {
+        assert.equal(init.headers.authorization, `Bearer ${envSecret}`);
+        return new Response("公開しました。", { status: 200 });
+      },
+    });
+    assert.equal(code, 0, err.text());
+    assert.ok(!out.text().includes(envSecret));
+  }
+});
+
+test("公開済み R2 バケットや不完全な状態ファイルは上書き・自動削除せず停止する", async (t) => {
+  const { projectDir, secretDir } = await setupProject(t);
+  const env = {
+    CLOUDFLARE_API_TOKEN: "cf-secret-api-token-guard",
+    CLOUDFLARE_ACCOUNT_ID: "acc-1",
+    RSSSPOOL_SECRET_DIR: secretDir,
+    CI: "1",
+  };
+
+  const mock = createMockCloudflare();
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      fetchImpl: createReadyPublishFetch(mock),
+    });
+    assert.equal(code, 0, err.text());
+  }
+
+  const state = (await readDeployState(projectDir)).state;
+  mock.state.r2ManagedDomains.set(state.bucketName, { enabled: true });
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.notEqual(code, 0);
+    assert.match(err.text(), /public access enabled/);
+  }
+
+  mock.state.r2ManagedDomains.set(state.bucketName, { enabled: false });
+  await writeFile(join(projectDir, ".rssspool-state", "deploy.json"), '{"broken": true}\n', "utf8");
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.notEqual(code, 0);
+    assert.match(err.text(), /incomplete/i);
+    assert.equal(mock.state.buckets.size, 1);
+    assert.equal(mock.state.workers.size, 1);
+  }
+});
+
+test("環境入力の RSSSPOOL_PUBLISH_TOKEN はローカル秘密を保存せず一時ファイル経由で登録し、EOF 中止とローカル cf 解決も機能する", async (t) => {
+  const { projectDir, secretDir } = await setupProject(t);
+  const envSecret = "external-vault-publish-secret-987654321";
+  const apiToken = "cf-secret-api-token-env-secret-test";
+
+  {
+    const mock = createMockCloudflare();
+    const tty = createTtyPair([]);
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com"], {
+      cwd: projectDir,
+      env: { RSSSPOOL_SECRET_DIR: secretDir },
+      stdin: tty.stdin,
+      stdout: tty.stdout,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.notEqual(code, 0);
+    assert.equal(mock.state.buckets.size, 0);
+    assert.equal(mock.state.workers.size, 0);
+  }
+
+  {
+    const mock = createMockCloudflare();
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env: {
+        CLOUDFLARE_API_TOKEN: apiToken,
+        CLOUDFLARE_ACCOUNT_ID: "acc-1",
+        RSSSPOOL_PUBLISH_TOKEN: envSecret,
+        RSSSPOOL_SECRET_DIR: secretDir,
+        CI: "1",
+      },
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      fetchImpl: createReadyPublishFetch(mock, (_, init, buildId) => {
+        assert.equal(init.headers.authorization, `Bearer ${envSecret}`);
+        return new Response("公開しました。", { status: 200, headers: { "x-rssspool-build-id": buildId } });
+      }),
+    });
+    assert.equal(code, 0, err.text());
+    assert.equal(mock.state.lastSecretsPayload.PUBLISH_TOKEN, envSecret);
+    assert.ok(!out.text().includes(envSecret));
+    assert.ok(!err.text().includes(envSecret));
+    const entries = await readdir(projectDir);
+    assert.ok(!entries.some((e) => e.startsWith(".rssspool-secrets-")));
+    assert.ok(!entries.some((e) => e.startsWith(".rssspool-build-")));
+    const deployedState = (await readDeployState(projectDir)).state;
+    assert.equal(await readLocalPublishSecret(deployedState, { RSSSPOOL_SECRET_DIR: secretDir }), null);
+    const trusted = await readTrustedTarget(deployedState.projectId, { RSSSPOOL_SECRET_DIR: secretDir });
+    assert.equal(trusted.hostname, "podcast.example.com");
+    assert.ok(!JSON.stringify(trusted).includes(envSecret));
+  }
+
+  {
+    const cfPkgDir = join(projectDir, "node_modules", "cf");
+    const cfBinDir = join(cfPkgDir, "bin");
+    await mkdir(cfBinDir, { recursive: true });
+    await writeFile(join(cfPkgDir, "package.json"), JSON.stringify({ name: "cf", version: "1.4.0", bin: { cf: "./bin/cf" } }));
+    const stubScript = [
+      "#!/usr/bin/env node",
+      "const args = process.argv.slice(2);",
+      "if (args[0] === '--version') { console.log('1.4.0'); process.exit(0); }",
+      "if (args[0] === 'deploy' && args.includes('--dry-run')) { console.error('dry-run ok'); process.exit(0); }",
+      "if (args[0] === 'workers' && args[1] === 'triggers' && args.includes('--dry-run')) { console.error('triggers ok'); process.exit(0); }",
+      "if (args[0] === 'auth' && args[1] === 'whoami') { console.log(JSON.stringify({ authenticated: false, error: 'Not logged in' })); process.exit(0); }",
+      "process.exit(1);",
+      "",
+    ].join("\n");
+    await writeFile(join(cfBinDir, "cf"), stubScript, { mode: 0o755 });
+    await chmod(join(cfBinDir, "cf"), 0o755);
+
+    const out = createCapture();
+    const err = createCapture();
+    const dryRunCode = await runCli(["deploy", "--dry-run", "--domain", "podcast.example.com"], {
+      cwd: projectDir,
+      env: { RSSSPOOL_SECRET_DIR: secretDir },
+      stdout: out.stream,
+      stderr: err.stream,
+    });
+    assert.equal(dryRunCode, 0, err.text());
+    assert.match(out.text(), /Dry-run build and cf validation succeeded/);
+  }
+});
+
+test("deploy は伝播中の旧 Worker・旧 DO・旧シークレットに対して成功と誤報せず、待機確認・不一致拒否・タイムアウト案内を行う", async (t) => {
+  const { projectDir, secretDir } = await setupProject(t, {
+    config: { title: "Propagation Show" },
+    css: "body { color: #111; }\n",
+  });
+  const env = {
+    CLOUDFLARE_API_TOKEN: "cf-secret-api-token-prop-guard",
+    CLOUDFLARE_ACCOUNT_ID: "acc-1",
+    RSSSPOOL_SECRET_DIR: secretDir,
+    CI: "1",
+  };
+  const mock = createMockCloudflare();
+
+  {
+    let clock = 0;
+    let getCalls = 0;
+    let postCalls = 0;
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      readinessTimeoutMs: 10_000,
+      readinessIntervalMs: 1_000,
+      nowImpl: () => clock,
+      sleepImpl: async (ms) => {
+        clock += ms;
+      },
+      fetchImpl: async (url, init = {}) => {
+        const expected = mock.state.lastBuildId;
+        assert.equal(init.redirect, "manual");
+        if (init.method === "GET") {
+          getCalls++;
+          if (getCalls === 1) {
+            return new Response(JSON.stringify({ workerBuildId: "old-w", publisherBuildId: "old-do" }), { status: 200 });
+          }
+          if (getCalls === 2) {
+            return new Response(JSON.stringify({ workerBuildId: expected, publisherBuildId: "old-do" }), { status: 200 });
+          }
+          return new Response(JSON.stringify({ workerBuildId: expected, publisherBuildId: expected }), { status: 200 });
+        }
+        postCalls++;
+        assert.equal(init.headers["x-rssspool-build-id"], expected);
+        return new Response("公開しました。", { status: 200, headers: { "x-rssspool-build-id": expected } });
+      },
+    });
+    assert.equal(code, 0, err.text());
+    assert.equal(getCalls, 3);
+    assert.equal(postCalls, 1);
+    assert.match(out.text(), /Publication complete/);
+  }
+
+  {
+    let clock = 0;
+    let getCalls = 0;
+    let postCalls = 0;
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes", "--rotate-publish-token"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      readinessTimeoutMs: 10_000,
+      readinessIntervalMs: 1_000,
+      nowImpl: () => clock,
+      sleepImpl: async (ms) => {
+        clock += ms;
+      },
+      fetchImpl: async (_, init = {}) => {
+        const expected = mock.state.lastBuildId;
+        if (init.method === "GET") {
+          getCalls++;
+          if (getCalls <= 2) {
+            return new Response("認証に失敗しました。", { status: 401 });
+          }
+          return new Response(JSON.stringify({ workerBuildId: expected, publisherBuildId: expected }), { status: 200 });
+        }
+        postCalls++;
+        return new Response("公開しました。", { status: 200, headers: { "x-rssspool-build-id": expected } });
+      },
+    });
+    assert.equal(code, 0, err.text());
+    assert.equal(getCalls, 3);
+    assert.equal(postCalls, 1);
+  }
+
+  {
+    let clock = 0;
+    let postCalls = 0;
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      readinessTimeoutMs: 3_000,
+      readinessIntervalMs: 1_000,
+      nowImpl: () => clock,
+      sleepImpl: async (ms) => {
+        clock += ms;
+      },
+      fetchImpl: async (_, init = {}) => {
+        const expected = mock.state.lastBuildId;
+        if (init.method === "GET") {
+          return new Response(JSON.stringify({ workerBuildId: expected, publisherBuildId: "stuck-old-do" }), { status: 200 });
+        }
+        postCalls++;
+        return new Response("公開しました。", { status: 200, headers: { "x-rssspool-build-id": expected } });
+      },
+    });
+    assert.notEqual(code, 0);
+    assert.equal(postCalls, 0);
+    assert.ok(!out.text().includes("Publication complete"));
+    assert.match(err.text(), /Publisher Durable Object is still running an older build/);
+    assert.match(err.text(), /npm run sync/);
+  }
+
+  {
+    let clock = 0;
+    let getCalls = 0;
+    let postCalls = 0;
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      readinessTimeoutMs: 5_000,
+      readinessIntervalMs: 1_000,
+      nowImpl: () => clock,
+      sleepImpl: async (ms) => {
+        clock += ms;
+      },
+      fetchImpl: async (_, init = {}) => {
+        if (init.method === "GET") {
+          getCalls++;
+          return new Response("", { status: 302, headers: { location: "https://evil.example.net/steal" } });
+        }
+        postCalls++;
+        return new Response("ok", { status: 200 });
+      },
+    });
+    assert.notEqual(code, 0);
+    assert.equal(getCalls, 1);
+    assert.equal(postCalls, 0);
+    assert.match(err.text(), /redirect/i);
+  }
+
+  {
+    let postCalls = 0;
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      readinessTimeoutMs: 1_000,
+      readinessIntervalMs: 100,
+      fetchImpl: async (_, init = {}) => {
+        const expected = mock.state.lastBuildId;
+        if (init.method === "GET") {
+          return new Response(JSON.stringify({ workerBuildId: expected, publisherBuildId: expected }), { status: 200 });
+        }
+        postCalls++;
+        return new Response("新しいビルドの反映待ちです。", { status: 412 });
+      },
+    });
+    assert.notEqual(code, 0);
+    assert.equal(postCalls, 1);
+    assert.ok(!out.text().includes("Publication complete"));
+    assert.match(err.text(), /HTTP 412/);
+    assert.match(err.text(), /npm run sync/);
+  }
+
+  {
+    let postCalls = 0;
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      readinessTimeoutMs: 1_000,
+      readinessIntervalMs: 100,
+      fetchImpl: async (_, init = {}) => {
+        const expected = mock.state.lastBuildId;
+        if (init.method === "GET") {
+          return new Response(JSON.stringify({ workerBuildId: expected, publisherBuildId: expected }), { status: 200 });
+        }
+        postCalls++;
+        return new Response("公開しました。", { status: 200 });
+      },
+    });
+    assert.notEqual(code, 0);
+    assert.equal(postCalls, 1);
+    assert.ok(!out.text().includes("Publication complete"));
+    assert.match(err.text(), /did not confirm the newly deployed build identifier/);
+    assert.match(err.text(), /npm run sync/);
+  }
+
+  {
+    let methods = [];
+    let sentBuildHeader = null;
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["sync"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      fetchImpl: async (_, init = {}) => {
+        methods.push(init.method);
+        sentBuildHeader = init.headers?.["x-rssspool-build-id"] ?? null;
+        return new Response("公開しました。", { status: 200 });
+      },
+    });
+    assert.equal(code, 0, err.text());
+    assert.deepEqual(methods, ["POST"]);
+    assert.equal(sentBuildHeader, null);
+  }
+});
+
+test("反映確認中に応答が止まっても期限で通信を中止する", { timeout: 5000 }, async (t) => {
+  const server = createServer(() => {});
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const result = await waitForBuildPropagation({
+    hostname: "podcast.example.com",
+    token: "test-only",
+    expectedBuildId: "new-build",
+    timeoutMs: 100,
+    fetchImpl: (_, init) => fetch(`http://127.0.0.1:${server.address().port}/`, init),
+    stdout: createCapture().stream,
+    stderr: createCapture().stream,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, "network_error");
+});

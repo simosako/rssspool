@@ -10,12 +10,17 @@
   },
   "files": [
     "src/cli.js",
+    "src/cloudflare.js",
     "src/commands.js",
+    "src/deploy.js",
     "src/description.js",
     "src/feed.js",
     "src/generate.js",
+    "src/publication.js",
     "src/site.js",
     "src/style.css",
+    "src/worker-build.js",
+    "src/worker-core.js",
     "LICENSE",
     "THIRD_PARTY_NOTICES.md"
   ],
@@ -36,6 +41,7 @@
   },
   "dependencies": {
     "entities": "^8.1.0",
+    "esbuild": "^0.28.2",
     "fast-xml-parser": "^5.12.2",
     "hono": "^4.0.0",
     "htmlparser2": "^12.0.0"
