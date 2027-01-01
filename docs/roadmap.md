@@ -15,9 +15,9 @@
 
 Step 18 のうち、[免責事項](../DISCLAIMER_ja.md)と[貢献ガイド](../CONTRIBUTING_ja.md)は英語正本と日本語訳を作成済み。
 
-## Step 17 — 英語・日本語対応（方針決定）
+## Step 17 — 英語・日本語対応（提案中）
 
-サイトの表示言語と CLI の操作言語を独立して選べるようにする。例えば、日本語の CLI で英語の番組サイトを運用できる。
+[add-localization](../openspec/changes/add-localization/proposal.md) でサイトの表示言語と CLI の操作言語を独立して選べるようにする。例えば、日本語の CLI で英語の番組サイトを運用できる。
 
 - サイトは `rssspool.json` の `language`（`en` / `ja`）を優先する。省略時は RSS の `channel/language`（`ja-JP`、`en-US` などの地域付きも含む）を参照し、欠落・未対応なら英語にする。HTML の言語属性、見出し、再生案内、ページ移動、支援技術向けのラベルを揃える。番組名、概要、各回のタイトル、独自ラベルは原文を保つ。
 - CLI は `--lang`、環境変数 `RSSSPOOL_LANG`、OS ロケール、英語の順で決める。ヘルプ、対話、診断、公開操作、エラーを対象とし、CLI の言語だけを変えても公開内容は変えない。
