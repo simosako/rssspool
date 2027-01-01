@@ -1,6 +1,6 @@
 # RssSpool ロードマップ
 
-現在地：Step 19 の Linux / Cloudflare 実機検証、撤去と README の公開リンク確認を完了した。Step 19.5 の[各回 URL と移行支援](../openspec/changes/customize-episode-urls/proposal.md)を提案中。v1.0 公開判断と npm / tag / GitHub Release は Step 20 に残る。
+現在地：Step 19 の Linux / Cloudflare 実機検証、撤去と README の公開リンク確認を完了した。Step 19.5 の[各回 URL と移行支援](../openspec/changes/customize-episode-urls/proposal.md)は実装とローカル検証（Node 93 件・Workers 76 件・ページネーション 1 件・npm pack・クリーン環境英日 preview・OpenSpec 厳格検証・git diff --check）が完了。Cloudflare 実機検証は後述の権限不足のため未実施で、v1.0 公開判断と npm / tag / GitHub Release は Step 20 に残る。
 
 ## v1.0 公開までの残作業
 
@@ -12,6 +12,17 @@
 [v1.0 の導入方針](decisions/0007-deployment-and-configuration.md)では、利用者による `cf` や Wrangler の個別導入・直接操作を不要とする。Step 16 で新規環境での SQLite 付き DO の作成と再デプロイを検証した。v1.0 未満の開発版からの移行は公開条件に含めない。
 
 [Step 18 の作業案](step18-plan.md)に基づき、公開ドキュメント整備を完了した。
+
+## Step 19.5 — 各回 URL と移行支援（実装とローカル検証完了）
+
+[customize-episode-urls](../openspec/changes/customize-episode-urls/proposal.md) に沿って、シーズン・番号・テンプレートによる各回 URL、SQLite 割当、非公開キー、旧 URL 転送、移行用 CSV と英日ガイドを実装した（コミット `116d5d5`）。
+
+- **命名と割当:** `episodeUrlPattern`（`{id}`・`{year}`・`{month}`・`{day}`・`{episode}`・`{season}`・`{slug}`）に対応し、既定は `/ep56.html`・`/s2-ep56.html`、番号欠落時は短縮 ID。`itunes:season` / `itunes:episode` は先頭ゼロなしの正整数に正規化し、slug は NFKC・小文字化・80 文頭制限。解析形式版を 5、HTML 描画形式版を 4 に進め、SQLite の `episode_paths`（識別子主キー・パス一意・規則と使用値の指紋）で既存割当を優先し、同時重複は識別子の UTF-8 バイト順で `-<短縮 ID>` 接尾辞、再衝突は公開中止。304 中の規則変更・転送変更は保存済み履歴で再計画し、改名時は既存の分割処理で全 HTML を再生成、旧パスは削除して旧版を保護。
+- **非公開と転送:** `hiddenEpisodes` は `id:`＋32桁16進の安定キーと従来パスの両形式を受け、改名後も非公開を維持。manifest に版別の転送設定を格納し、Worker がパス完全一致の GET / HEAD にクエリ保持の 301 を返す。転送先の未公開・非公開は 404、書式不正・重複・連鎖・循環・外部宛先・管理パス・生成ページ衝突は公開前に拒否。生成ページと管理ルートは転送より優先し、`/redirects.txt` や内部キーへの直接要求は 404 のまま。
+- **CLI と文書:** preview は命名規則と転送を検証してから `dist/` を置き換え、`.rssspool/episodes.csv`（題名・公開日・非公開キー・パス）をローカル専用に生成（数式前置・引用符・改行に対応、管理外ファイルは上書きせず停止）。deploy は転送設定を Worker に同梱。[設定ガイド](configuration.md)に `episodeUrlPattern`・`redirects.txt` を追加し、[移行ガイド](migration.md)（[日本語](migration_ja.md)）を新設。
+- **ローカル検証結果:** `npm test` 93 件、`npm run test:workers` 76 件（ベンチマーク 2＋サイト 68＋新機能 6）、`npm run pagination:verify` 1 件（5,000 件・1 件ずつ表示の初回公開・中断・再開・解除・旧版整理）、`npm pack` 18 ファイル（73.5 kB）、リポジトリ外クリーン環境への tarball 導入で英日 CLI × 英日サイトの preview（ネスト階層・重複番号の接尾辞・CSV 照合）が成功、`OPENSPEC_TELEMETRY=0 openspec validate --all --strict` 7 件、`git diff --check` が成功。Workers テストで初回公開・重複追加・304 中の改名と全 HTML 再生成・改名の途中失敗と旧版維持・転送の 301（クエリ保持）・非公開と転送先の 404・不正転送の拒否と前版維持・SQLite 割当の維持と番号入れ替えを確認した。
+- **Cloudflare 実機検証は未実施（権限不足）:** 作業環境に設定済みの API トークンで読み取り専用の事前照合（Worker 3・DO 1・R2 2・カスタムドメイン 0・yomise.com DNS 0 件）を行い、合成 RSS 配信ワーカーを `s195rss.yomise.com` にデプロイして応答（200 / ETag 304 / 音源 200）を確認した。ただし `rssspool deploy` は初期診断の DNS 衝突確認が `cf dns` HTTP 403 で停止した。トークンは otftalk.com ゾーン限定で yomise.com ゾーンの DNS 読み取り権限がなく（API エラー 10000）、otftalk.com への検証用レコード追加は「既存 DNS に変更を加えない」制約に抵触するため実施せず、トークンの発行・権限変更も行っていない。合成 RSS ワーカーは撤去し、開始前後の Worker・DO・R2・カスタムドメイン一覧は一致。検証用の秘密ディレクトリ・tarball・一時ファイルは削除済み。
+- **未確認（実機）:** 初回 202 公開、重複追加、304 中の改名、転送の 301 と削除、非公開 404、障害時の前版維持、実 Cron での反映、撤去。これらは Workers テスト（workerd）では確認済みだが、実機の DNS・TLS・Custom Domain・Cron・無料枠挙動は未確認。Step 20 前に yomise.com ゾーンの DNS 読み取り権限を付与した API トークンで再実施する必要がある。
 
 ## Step 19 — 配布物と公開ガイドの通し検証（Linux / Cloudflare 実機検証済み）
 

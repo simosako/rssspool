@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed — Step 19.5 で検証する。
+Proposed — Step 19.5 で実装し、ローカル（workerd / Node）検証まで完了。Cloudflare 実機検証は API トークンのゾーン権限不足のため未実施（ロードマップ Step 19.5 参照）。
 
 ## Context
 
