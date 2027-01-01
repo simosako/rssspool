@@ -14,6 +14,10 @@
 
 [Step 18 の作業案](step18-plan.md)のうち、[免責事項](../DISCLAIMER_ja.md)と[貢献ガイド](../CONTRIBUTING_ja.md)は英語正本と日本語訳を作成済み。
 
+## Step 18 — 公開ドキュメント整備（提案中）
+
+[prepare-public-documentation](../openspec/changes/prepare-public-documentation/proposal.md) で、英語正本と日本語訳（`_ja.md`）の公開ドキュメント体系（`README`、2 段階の Quick Start、設定、運用・トラブルシューティング・撤去、料金、`SECURITY`、`CHANGELOG`、画面例、`DISCLAIMER`/`CONTRIBUTING`/`THIRD_PARTY_NOTICES` の照合、Step 19 引き渡しチェックリスト）を整備する。仕様変更を伴わないドキュメント整備のため `skip_specs: true` とする。
+
 ## Step 17 — 英語・日本語対応（実装・ローカル検証完了）
 
 [add-localization](../openspec/changes/archive/2027-01-01-add-localization/proposal.md) に沿って `src/i18n.js` を追加し、サイトの表示言語と CLI の操作言語を独立して選べるようにした。
