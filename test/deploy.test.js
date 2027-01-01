@@ -279,6 +279,7 @@ function createMockCloudflare(initial = {}) {
     }
     if (args[0] === "workers" && args[1] === "triggers" && args[2] === "deploy") {
       if (!args.includes("--dry-run")) {
+        if (state.errors.triggers) return { code: 1, stdout: "", stderr: "trigger deployment failed" };
         state.lastTriggersConfig = state.lastBuildConfig?.triggers ?? null;
       }
       return { code: 0, stdout: "", stderr: "Triggers dry-run ok\n" };
@@ -1510,6 +1511,42 @@ test("レビュー指摘④: sync の環境変数トークンはプロジェク�
     });
     assert.notEqual(code, 0);
     assert.match(err.text(), /trusted target record/);
+  }
+});
+
+test("Cron 登録失敗後も初回と再発行時の秘密を保持し再デプロイできる", async (t) => {
+  const { projectDir, secretDir } = await setupProject(t);
+  const env = {
+    CLOUDFLARE_API_TOKEN: "cf-test",
+    CLOUDFLARE_ACCOUNT_ID: "acc-1",
+    RSSSPOOL_SECRET_DIR: secretDir,
+    CI: "1",
+  };
+  const mock = createMockCloudflare();
+  let previousToken;
+  for (const rotate of [false, true]) {
+    const err = createCapture();
+    const options = {
+      cwd: projectDir,
+      env,
+      stdout: createCapture().stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      fetchImpl: createReadyPublishFetch(mock),
+    };
+    mock.state.errors.triggers = true;
+    const args = ["deploy", "--domain", "podcast.example.com", "--yes"];
+    assert.equal(await runCli(rotate ? [...args, "--rotate-publish-token"] : args, options), 1);
+    assert.match(err.text(), /deploy_triggers/);
+    assert.doesNotMatch(err.text(), /previous local PUBLISH_TOKEN was preserved/);
+    const { state } = await readDeployState(projectDir);
+    const token = await readLocalPublishSecret(state, env);
+    assert.ok(token && token !== previousToken);
+    assert.equal(token, mock.state.secrets.get(state.workerName));
+    mock.state.errors.triggers = false;
+    assert.equal(await runCli(["deploy", "--yes"], options), 0, err.text());
+    assert.equal(await readLocalPublishSecret(state, env), token);
+    previousToken = token;
   }
 });
 

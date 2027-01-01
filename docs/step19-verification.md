@@ -15,7 +15,7 @@
 
 `rssspool.json` の `title`、`podcastLabel` の変更と非表示、`accentColor`、`siteUrl`、`episodesPerPage`、`hiddenEpisodes`、`language`、および `custom.css` を変更してプレビューへの反映を確認した。
 
-README の GitHub / raw.githubusercontent.com URL 29 件はすべて HTTP 404 だった。GitHub API でリポジトリが private であることを確認したため、匿名アクセスの HTTP 200 条件は未達である。公開設定・main 更新はこの作業範囲では行っていない。tarball と英日ガイドによるローカル導入は完了したが、この条件のため OpenSpec task 1.1 は未完了のまま残す。
+非公開時に HTTP 404 だった README の URL をリポジトリ公開後に認証なしの GET で再検証した。GitHub の 21 件、raw.githubusercontent.com の画像 8 件がすべて HTTP 200 を返した。
 
 ## Cloudflare 実機
 
@@ -27,7 +27,7 @@ README の GitHub / raw.githubusercontent.com URL 29 件はすべて HTTP 404 �
 
 ### 初回公開・同期
 
-初回 deploy は専用ホストに非公開 R2 bucket、SQLite-backed `Publisher` Durable Object、Custom Domain、15 分 Cron、秘密を作成し、HTTP 202 の分割公開を受付けた。公開完了後、トップ、`style.css`、`page-2.html`、`page-3.html`、各回ページ、合成音声 URL が HTTP 200 を返した。全 27 回、概要欄リンク、OGP、`lang`、カスタム CSS を確認した。`workers.dev` と preview URL は無効で、秘密ファイルはプロジェクト外の隔離ディレクトリに置かれ、ディレクトリ 0700・ファイル 0600 だった。
+初回 deploy は専用ホストに非公開 R2 bucket、SQLite-backed `Publisher` Durable Object、Custom Domain、秘密を作成し、HTTP 202 の分割公開を受付けた。公開完了後、トップ、`style.css`、`page-2.html`、`page-3.html`、各回ページ、合成音声 URL が HTTP 200 を返した。全 27 回、概要欄リンク、OGP、`lang`、カスタム CSS を確認した。`workers.dev` と preview URL は無効で、秘密ファイルはプロジェクト外の隔離ディレクトリに置かれ、ディレクトリ 0700・ファイル 0600 だった。
 
 合成 RSS に第 28 回を追加して第 1 回を RSS から外し、手動 `npm run sync` を実行した。第 28 回が公開され、RSS から外れた第 1 回は SQLite に保持されて元の URL で HTTP 200 を返した。続いて第 29 回を追加し第 2 回を RSS から外したところ、2027-01-01 12:00 UTC の実 Cron で自動同期され、第 29 回がトップに現れた。Cron schedules API には `*/15 * * * *` が1件登録されていることを確認した。
 
@@ -43,7 +43,7 @@ Cron schedule を削除し、schedule が 1 件から 0 件になったことと
 
 ## 実装修正
 
-実機では deploy 後の Cron schedules が 0 件だった。Worker config に schedule を含めても、deploy が実際の trigger apply を呼んでいなかった。`cf workers triggers deploy --prebuilt` を Worker deploy 後に実行するよう修正し、deploy 回帰テストを追加した。修正 tarball で再デプロイした後、Cron schedules API と 12:00 UTC の自動同期で確認した。公開ガイドの手順修正は不要だった。
+実機では deploy 後の Cron schedules が 0 件だった。Worker config に schedule を含めても、deploy が実際の trigger apply を呼んでいなかった。`cf workers triggers deploy --prebuilt` を Worker deploy 後に実行するよう修正し、deploy 回帰テストを追加した。修正 tarball で再デプロイした後、Cron schedules API と 12:00 UTC の自動同期で確認した。その後、Worker の登録情報・秘密・信頼記録を保存してから Cron を適用する順序に変更した。初回とトークン再発行時の Cron 登録失敗、トークンの一致、通常の再デプロイによる復旧はローカルのモックで確認した。順序変更後の実機再試験は行っていない。
 
 ## 確認範囲と未確認範囲
 
@@ -53,7 +53,7 @@ Cron schedule を削除し、schedule が 1 件から 0 件になったことと
 
 ## 自動検証
 
-- `npm test`: 75 / 75 成功
+- `npm test`: 76 / 76 成功
 - `npm run test:workers`: 70 / 70 成功（benchmark 2、site 68）
 - `OPENSPEC_TELEMETRY=0 openspec validate --all --strict`: 7 / 7 成功
 - `git diff --check`: 成功

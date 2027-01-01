@@ -130,7 +130,7 @@ Cloudflare ダッシュボードの Worker ログで `scheduled_publication_fail
 ### 再試行と `PUBLISH_TOKEN` 再発行の使い分け
 
 - TLS/DNS 遅延、反映待ち、HTTP 409、HTTP 502、R2 `10001`、デプロイ直後の一時的な HTTP 401/503 は、まず **`npm run sync` で再試行**してください。
-- **`npm run deploy -- --rotate-publish-token` による再発行**は、トークン漏えいの疑い、ローカル秘密の紛失、反映完了後も認証エラーが解消しない場合だけに使用します。`verify_worker` 前に失敗した場合、以前のローカル秘密はそのまま保持されます。
+- **`npm run deploy -- --rotate-publish-token` による再発行**は、トークン漏えいの疑い、ローカル秘密の紛失、反映完了後も認証エラーが解消しない場合だけに使用します。Worker のアップロードに失敗した場合は以前のトークンを保持します。アップロード後に `deploy_triggers` で失敗した場合は新しいトークンが保存済みです。原因を解消し、再発行せずに `npm run deploy` を実行してください。
 
 ## ローカル状態・秘密情報の保護と端末移行
 

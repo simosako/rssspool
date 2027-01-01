@@ -2,7 +2,7 @@
 
 ## 1. クリーン環境での配布物・公開ガイド検証（Part 1）
 
-- [ ] 1.1 リポジトリ外のクリーン一時ディレクトリ（グローバル `cf` / Wrangler なしの `PATH`）で [Step 19 引き渡しチェックリスト](../../../docs/step19-handoff.md) の tarball 導入手順を実行し、`README.md` の GitHub 公開 URL・raw 画像 URL が HTTP 200 を返すこと、および英日両ガイド（`docs/quick-start.md` / `docs/quick-start_ja.md`）どおりに `init` → `npm install` → `npm run preview` → `dist/index.html` 生成が完了することを確認する。
+- [x] 1.1 リポジトリ外のクリーン一時ディレクトリ（グローバル `cf` / Wrangler なしの `PATH`）で [Step 19 引き渡しチェックリスト](../../../docs/step19-handoff.md) の tarball 導入手順を実行し、`README.md` の GitHub 公開 URL・raw 画像 URL が HTTP 200 を返すこと、および英日両ガイド（`docs/quick-start.md` / `docs/quick-start_ja.md`）どおりに `init` → `npm install` → `npm run preview` → `dist/index.html` 生成が完了することを確認する。
 - [x] 1.2 日本語 CLI × 英語サイト、英語 CLI × 日本語サイトの独立動作と番組原文の非翻訳を確認し、`docs/configuration*.md` の全 7 項目（`title`, `podcastLabel` 変更・非表示, `accentColor`, `siteUrl`, `episodesPerPage`, `hiddenEpisodes`, `language`）と `custom.css` が `npm run preview` で期待どおりに反映されることを確認する。
 
 ## 2. Cloudflare 実機での導入・公開・更新・非公開・復旧（Part 2）

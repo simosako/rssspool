@@ -1,12 +1,11 @@
 # RssSpool ロードマップ
 
-現在地：Step 19 の Linux / Cloudflare 実機検証と撤去を完了した。README の GitHub 公開 URL 29 件はリポジトリが private のためすべて HTTP 404 で、公開 URL の確認だけ未完了。v1.0 公開判断と npm / tag / GitHub Release は Step 20 に残る。
+現在地：Step 19 の Linux / Cloudflare 実機検証、撤去と README の公開リンク確認を完了した。v1.0 公開判断と npm / tag / GitHub Release は Step 20 に残る。
 
 ## v1.0 公開までの残作業
 
 | Step | Change | 完了の目安 |
 |---|---|---|
-| 19 | `verify-public-installation` | Node.js と npm のみ導入済みの環境で、配布物と公開ガイドだけで導入・公開・更新・撤去し、Linux、macOS、Windows での検証範囲を明記する |
 | 20 | `publish-v1-release` | 残るリスク、配布内容、権限を確認し、公開判断後に npm、タグ、GitHub Release を公開して導入を確認する |
 
 [v1.0 の導入方針](decisions/0007-deployment-and-configuration.md)では、利用者による `cf` や Wrangler の個別導入・直接操作を不要とする。Step 16 で新規環境での SQLite 付き DO の作成と再デプロイを検証した。v1.0 未満の開発版からの移行は公開条件に含めない。
@@ -19,7 +18,7 @@
 
 実機で Cron trigger の適用漏れが判明したため、Worker deploy 後に `cf workers triggers deploy --prebuilt` を実行する修正と回帰テストを追加した。修正版 tarball で `*/15 * * * *` の登録と実際の自動同期を確認した。
 
-README の GitHub / raw URL 29 件はすべて HTTP 404 で、GitHub API 上のリポジトリが private のため公開 URL 到達性は未確認。この制約で OpenSpec task 1.1 を未完了としている。macOS / Windows、OAuth、API トークン最小権限、Cloudflare Free 大規模分割計測、実 SNS 表示、npm レジストリ経由導入も未確認。
+リポジトリ公開後、README の GitHub リンク 21 件と画像 8 件はすべて匿名で HTTP 200 を確認した。macOS / Windows、OAuth、API トークン最小権限、Cloudflare Free 大規模分割計測、実 SNS 表示、npm レジストリ経由導入も未確認。
 ## Step 18 — 公開ドキュメント整備（完了）
 
 [prepare-public-documentation](../openspec/changes/archive/2027-01-01-prepare-public-documentation/proposal.md) に沿って、英語正本と日本語訳（`_ja.md`）の公開ドキュメント体系（全 9 対 18 ファイル）および合成番組のスクリーンショット 8 枚（`docs/images/`）を整備した。
