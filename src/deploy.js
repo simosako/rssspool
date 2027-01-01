@@ -1969,6 +1969,7 @@ export async function runDeploy({
       secretsFile: tempSecrets?.filePath,
       dryRun: false,
     });
+    await cf.deployTriggers({ buildDir: bundle.buildDir, accountId: state.accountId });
 
     if (generatedLocalTokenToPersist) {
       await writeLocalPublishSecret(state, generatedLocalTokenToPersist, env);

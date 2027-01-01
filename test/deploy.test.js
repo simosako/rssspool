@@ -278,6 +278,9 @@ function createMockCloudflare(initial = {}) {
       return { code: 0, stdout: "", stderr: "Deploy complete\n" };
     }
     if (args[0] === "workers" && args[1] === "triggers" && args[2] === "deploy") {
+      if (!args.includes("--dry-run")) {
+        state.lastTriggersConfig = state.lastBuildConfig?.triggers ?? null;
+      }
       return { code: 0, stdout: "", stderr: "Triggers dry-run ok\n" };
     }
     throw new Error(`Unexpected cf command in mock: ${joined}`);
@@ -931,6 +934,8 @@ test("途中失敗の記録と再開、同一版の再デプロイ、秘密ロ�
     });
     assert.equal(code, 0, err.text());
     assert.match(out.text(), /Publication complete: https:\/\/podcast\.example\.com\//);
+    assert.deepEqual(mock.state.lastTriggersConfig, [{ type: "scheduled", schedule: "*/15 * * * *" }]);
+    assert.ok(mock.state.calls.some((call) => call.args[0] === "workers" && call.args[1] === "triggers" && call.args[2] === "deploy" && !call.args.includes("--dry-run")));
     const r2CreateCountAfterResume = mock.state.calls.filter((c) => c.args[0] === "r2" && c.args[2] === "create").length;
     assert.equal(r2CreateCountAfterResume, 1);
   }

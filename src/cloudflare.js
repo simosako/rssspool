@@ -467,5 +467,10 @@ export function createCfClient({ cwd = process.cwd(), env = process.env, runner 
       const args = ["workers", "triggers", "deploy", "--prebuilt", "--dry-run", "-q"];
       return execCf(args, { runCwd: buildDir, accountId: accountId ?? null });
     },
+
+    async deployTriggers({ buildDir, accountId }) {
+      const args = ["workers", "triggers", "deploy", "--prebuilt", "-q"];
+      return execCf(args, { runCwd: buildDir, accountId: accountId ?? null });
+    },
   };
 }
