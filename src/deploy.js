@@ -1422,6 +1422,7 @@ export async function waitForBuildPropagation({
     try {
       response = await fetchImpl(endpoint, {
         method: "GET",
+        signal: AbortSignal.timeout(Math.max(1, deadline - nowImpl())),
         headers: { authorization: `Bearer ${token}` },
         redirect: "manual",
       });
@@ -1464,7 +1465,7 @@ export async function waitForBuildPropagation({
       }
       const workerReady = payload?.workerBuildId === expectedBuildId;
       const publisherReady = payload?.publisherBuildId === expectedBuildId;
-      if (workerReady && publisherReady) {
+      if (workerReady && publisherReady && nowImpl() <= deadline) {
         return { ok: true, code: 0 };
       }
       lastReason = "stale_build";

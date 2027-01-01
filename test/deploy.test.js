@@ -13,6 +13,7 @@ import {
   readLocalPublishSecret,
   readTrustedTarget,
   validateHostname,
+  waitForBuildPropagation,
 } from "../src/deploy.js";
 import { buildWorkerBundle, loadValidatedProjectInputs } from "../src/worker-build.js";
 
@@ -2164,4 +2165,24 @@ test("deploy は伝播中の旧 Worker・旧 DO・旧シークレットに対し
     assert.deepEqual(methods, ["POST"]);
     assert.equal(sentBuildHeader, null);
   }
+});
+
+test("反映確認中に応答が止まっても期限で通信を中止する", { timeout: 5000 }, async (t) => {
+  const server = createServer(() => {});
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const result = await waitForBuildPropagation({
+    hostname: "podcast.example.com",
+    token: "test-only",
+    expectedBuildId: "new-build",
+    timeoutMs: 100,
+    fetchImpl: (_, init) => fetch(`http://127.0.0.1:${server.address().port}/`, init),
+    stdout: createCapture().stream,
+    stderr: createCapture().stream,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, "network_error");
 });
