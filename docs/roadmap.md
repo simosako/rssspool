@@ -1,12 +1,11 @@
 # RssSpool ロードマップ
 
-現在地：Step 16 まで実装と実機検証を完了した。v1.0 公開までの残作業は Step 17〜20。
+現在地：Step 17 まで実装とローカル検証を完了した（Step 16 までは実機検証済み）。v1.0 公開までの残作業は Step 18〜20。
 
 ## v1.0 公開までの残作業
 
 | Step | Change | 完了の目安 |
 |---|---|---|
-| 17 | `add-localization` | サイトの言語属性と表示、CLI の案内とエラーに英語・日本語で対応し、番組に合わせて表示言語を選べる |
 | 18 | `prepare-public-documentation` | 英語正本と日本語訳で README、Quick Start、設定・料金・更新・復旧・撤去手順、画面例、免責・貢献案内を揃え、ライセンスと報告窓口を確認する |
 | 19 | `verify-public-installation` | Node.js と npm のみ導入済みの環境で、配布物と公開ガイドだけで導入・公開・更新・撤去し、Linux、macOS、Windows での検証範囲を明記する |
 | 20 | `publish-v1-release` | 残るリスク、配布内容、権限を確認し、公開判断後に npm、タグ、GitHub Release を公開して導入を確認する |
@@ -17,7 +16,7 @@
 
 ## Step 17 — 英語・日本語対応（実装・ローカル検証完了）
 
-[add-localization](../openspec/changes/add-localization/proposal.md) に沿って `src/i18n.js` を追加し、サイトの表示言語と CLI の操作言語を独立して選べるようにした。
+[add-localization](../openspec/changes/archive/2027-01-01-add-localization/proposal.md) に沿って `src/i18n.js` を追加し、サイトの表示言語と CLI の操作言語を独立して選べるようにした。
 
 - サイトは `rssspool.json` の `language`（`en` / `ja`）を優先し、省略時は RSS の `channel/language`（`ja-JP`、`JA-jp` などの地域付きタグを含む）を参照し、欠落・不正・未対応なら英語にする。トップ・追加一覧・各回の `lang`、固定文言、`aria-label` を切り替え、原文・独自ラベル・共有情報・URL を保持する。
 - 解析形式版（`parserVersion`）を 4、HTML 描画形式版（`htmlFormat`）を 3 に進め、解決後の表示言語をトップ・追加一覧・各回の指紋に含めて `style.css` の指紋から外した。HTTP 304 時の明示指定解除・RSS での言語変更・分割中変更では全 HTML を再生成して CSS を再利用し、同じ解決言語へのタグ変更や明示指定では書き直さない。
