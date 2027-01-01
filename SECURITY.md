@@ -1,14 +1,32 @@
-# セキュリティ上の問題を見つけたら
+# Security Policy
 
-## 非公開での報告
+[日本語訳](SECURITY_ja.md)
 
-[GitHub の Security ページ](https://github.com/simosako/rssspool/security) に「Report a vulnerability」が表示される場合は、そこから非公開で報告してください。利用できない場合は公開 Issue に「非公開の報告先を希望」とだけ記入し、メンテナーから連絡方法の案内をお待ちください。問題の詳細、再現データやログは公開しないでください。
+## Reporting a vulnerability (private)
 
-非公開の報告には、使用したタグまたはコミット、ローカル生成と Cloudflare 公開のどちらで起きたか、影響範囲、期待した結果と実際の結果を含めてください。実在の番組情報は合成データに置き換え、トークン、Cookie、署名付き URL、アカウント識別子は除いてください。
+Do **not** report security vulnerabilities in public issues or pull requests.
 
-## 配信者の方へ
+- If **"Report a vulnerability"** is enabled on the [GitHub Security page](https://github.com/simosako/rssspool/security), submit your report privately there.
+- If private vulnerability reporting is not available, open a public issue asking **only** for a private contact channel, and wait for maintainer instructions. Do not include vulnerability details, proof-of-concept data, or logs in the public issue.
 
-- 取得元には公開を意図した RSS を指定してください。音声や画像の URL は公開 HTML に含まれます。
-- 公開用トークンは Worker の Secret に設定し、Git やスクリーンショットに残さないでください。漏えいが疑われるときは対象のトークンを失効・交換してください。
-- R2 は非公開のまま使い、設定変更後は公開完了を確認してください。非公開指定は配信元や外部の共有プレビューのキャッシュを削除しません。
-- 追加 CSS やデプロイするコードの変更は信頼できるものだけを取り込んでください。
+When reporting privately, please include:
+
+- The version, tag, or commit hash.
+- Whether the issue affects local preview or Cloudflare deployment.
+- Impact scope, expected behavior, and actual behavior.
+
+Replace real podcast data with synthetic feeds, and remove tokens, cookies, signed URLs, and account identifiers before sending.
+
+## Regular bugs and feature requests
+
+For non-security bugs, documentation issues, or feature requests, use [GitHub Issues](https://github.com/simosako/rssspool/issues) and follow [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Security guidance for publishers
+
+- Use only public RSS feeds you intend to publish. Audio and artwork URLs appear in public HTML, and feed requests may appear in logs or traces.
+- Never put `CLOUDFLARE_API_TOKEN`, `PUBLISH_TOKEN`, private feeds, or signed URLs in `rssspool.feed.json`, `rssspool.json`, `custom.css`, Git repositories, or screenshots.
+- Keep your R2 bucket private (do not enable `r2.dev` or R2 custom domains).
+- Keep the project's secret store (`${XDG_STATE_HOME:-${XDG_CONFIG_HOME:-~/.config}}/rssspool/secrets/` or `RSSSPOOL_SECRET_DIR`) private to your OS user.
+- If you suspect a `PUBLISH_TOKEN` leak, rotate it with `npm run deploy -- --rotate-publish-token`. If you suspect a `CLOUDFLARE_API_TOKEN` leak, revoke it in the Cloudflare Dashboard immediately.
+- Note that hiding an episode with `hiddenEpisodes` does not delete stored metadata, original media files, or third-party caches. Verify HTTP 404 after deployment completes.
+- Only include trusted CSS in `custom.css` and trusted code updates when deploying.

@@ -6,7 +6,7 @@
 
 ## 問題を報告する
 
-脆弱性の疑いがある場合は、[GitHub のセキュリティページ](https://github.com/simosako/rssspool/security)から非公開で報告してください。非公開の報告機能が使えない場合は、公開 Issue で非公開の連絡先だけを問い合わせてください。詳細は公開 Issue やプルリクエストに書かず、[報告手順](SECURITY.md)に従ってください。
+脆弱性の疑いがある場合は、[GitHub のセキュリティページ](https://github.com/simosako/rssspool/security)から非公開で報告してください。非公開の報告機能が使えない場合は、公開 Issue で非公開の連絡先だけを問い合わせてください。詳細は公開 Issue やプルリクエストに書かず、[報告手順](SECURITY_ja.md)に従ってください。
 
 通常の不具合は[既存の Issue](https://github.com/simosako/rssspool/issues)を検索し、バージョンまたはコミット、OS、Node.js のバージョン、ローカルと Cloudflare のどちらで発生したか、再現手順、期待した結果と実際の結果を記載してください。再現には小さな合成フィードを使い、例、ログ、スクリーンショットからトークン、アカウント ID、非公開 URL、個人情報を除いてください。
 

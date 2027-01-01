@@ -1,17 +1,26 @@
-# 変更履歴
+# Changelog
 
-## 未リリース（v1.0.0 候補）
+[日本語訳](CHANGELOG_ja.md)
 
-### 配信者向け
+## Unreleased (v1.0.0 candidate)
 
-- 公開 RSS 2.0 から番組トップと各回の静的ページを生成し、ローカルで確認するか、配信者の Cloudflare アカウントで公開できます。
-- 標準で 15 分ごとに RSS を確認し、保存済みの過去回を維持します。同じ配信元で比較可能な更新日時が古い応答は取り込みません。
-- 番組名、ラベル、配色、追加 CSS、共有用 URL、一覧の表示件数と各回の非公開指定を設定できます。
-- 変更箇所を分割生成し、公開に失敗した場合は直前の公開版を維持します。参照されなくなった旧版は自動で整理します。
+> **Status:** RssSpool v1.0.0 has **not yet been published** to npm or GitHub Releases (`package.json` is currently `"private": true`).
 
-### リスナー向け
+### Added
 
-- 各回の概要欄から紹介先を開けます。共有用の画像は各回に指定があれば優先して使います。
-- 音声と画像は配信元を参照します。配信元が削除した音源の再生や、初回取得より前に RSS から外れた回の復元には対応していません。
+- **Static site generation from RSS 2.0:** Show home page, paginated archive pages (`page-N.html`), individual episode pages (`episodes/<32-hex>.html`), HTML `<audio>` playback using original media URLs, safe show-note linkification (absolute HTTP/HTTPS without credentials), and Open Graph / X `summary` card metadata (preferring item-level `itunes:image` and optional `siteUrl`).
+- **Customization (`rssspool.json` and `custom.css`):** Optional `title`, `podcastLabel` (custom or hidden), `accentColor`, `siteUrl`, `episodesPerPage`, `hiddenEpisodes`, and `language`.
+- **npm CLI foundation (Step 15):** Standalone `rssspool init` and `rssspool preview` commands with managed `dist/` output and atomic replacement preserving the last output on failure.
+- **Simplified Cloudflare setup (Step 16):** Project-local `cf@1.4.0` dependency (no global `cf` or Wrangler required), `esbuild`-bundled Worker with inline validated config/CSS and build-ID propagation checks (`GET /publish` and `x-rssspool-build-id`), plus `doctor` (read-only, never triggers login), `deploy`, and `sync` commands.
+- **Independent English and Japanese localization (Step 17):** `src/i18n.js` supporting `en` and `ja` separately for site display (`rssspool.json` `language` → RSS `channel/language` → `en`) and CLI messages (`--lang` → `RSSSPOOL_LANG` → `LC_ALL`/`LC_MESSAGES`/`LANG` → `Intl` locale when env unset → `en`). Show content itself is not translated.
+- **Reliability and incremental publishing:** 15-minute Cron checks, SQLite-backed Durable Object episode retention, `channel/lastBuildDate` rollback protection (up to +15 min future skew), versioned manifest incremental updates (20-item Alarm batches), automatic retries for transient R2 error `10001` (200 ms, 500 ms, 1,000 ms), and automatic garbage collection of obsolete owned R2 keys (up to 500 keys per Cron).
+- **Bilingual public documentation and screenshots (Step 18):** English originals and matching `_ja.md` translations for `README`, Quick Start, Configuration, Operations, Costs, Security, Changelog, Disclaimer, and Contributing, plus synthetic desktop and 360 px mobile screenshots.
 
-導入、費用の見積もり、復旧と撤去は [README](README.md) を参照してください。
+### Known limitations
+
+- **Original media hosting only:** v1.0 does not copy audio or artwork into R2. Episodes removed from RSS before the first Cloudflare sync cannot be recovered.
+- **Manual pause and removal:** No automatic pause or uninstall CLI command is provided yet; see [Operations](docs/operations.md#pausing-updates-and-manual-removal).
+- **Unverified areas before public release:** End-to-end verification from the final tarball and public guides alone (Step 19), real desktop OAuth browser login, strict minimum API token permissions, macOS and Windows verification, live X card rendering, and live Cloudflare Free measurements for heavily paginated sites.
+- **Free tier is not guaranteed:** See [Costs](docs/costs.md) for usage estimates and limits.
+
+For setup, configuration, costs, and recovery instructions, see [README.md](README.md).
