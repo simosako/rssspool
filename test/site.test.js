@@ -7,8 +7,23 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { Parser } from "htmlparser2";
-import { mergeEpisodes, parseBuildDate, parseFeed, parseFeedDocument } from "../src/feed.js";
+import { mergeEpisodes, parseBuildDate, parseFeed, parseFeedDocument, requestFeed } from "../src/feed.js";
 import { appearance, episodePage, listPath, listPathPattern, listPage, paginate, pages, visibleEpisodes } from "../src/site.js";
+
+test("RSS の 304 は条件付き取得でのみ未変更として扱う", async (t) => {
+  const url = "https://example.org/podcast.xml";
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (_, { headers }) => {
+    requests.push(Object.fromEntries(headers));
+    return new Response(null, { status: 304 });
+  });
+  const etag = '"episode-37"';
+  const modified = "Wed, 30 Dec 2026 22:28:57 GMT";
+  await assert.rejects(requestFeed(url), /HTTP 304/);
+  assert.equal(await requestFeed(url, { etag, modified }), null);
+  assert.equal(await requestFeed(url, { modified }), null);
+  assert.deepEqual(requests, [{}, { "if-none-match": etag }, { "if-modified-since": modified }]);
+});
 
 test("最新の掲載順に続けて過去回を残し、再掲載時は既存の回を更新する", async () => {
   const saved = [{ id: "b" }, { id: "a" }];

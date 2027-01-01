@@ -1,6 +1,6 @@
 # RssSpool ロードマップ
 
-現在地：Step 13 まで完了。Step 14 で v1.0 の公開を判断する。
+現在地：Step 13 まで完了。Step 14 の配布準備とローカル検証を完了し、次は候補コミットの実機検証を行う。
 
 ## Step 7 — 運用面の改善（完了）
 
@@ -34,7 +34,7 @@ OTF Talk の公開 RSS（37 件）で生成前後の `<head>` を比較し、全
 
 ## Step 12 — トップの「PODCAST」ラベル（完了）
 
-2027-01-01 に[Step 12 の提案](../openspec/changes/customize-podcast-label/proposal.md)に沿って、`rssspool.json` の `podcastLabel` を共通設定（`appearance`）・トップ描画（`home` / `indexPage`）・一覧の描画入力指紋（`indexFingerprint`）へ実装した。省略と明示的な `"PODCAST"` は既定値に正規化してテーマ直列化と指紋入力に含めず Step 11 と互換にし、独自文言（前後空白除去・大文字小文字維持・JSX テキストエスケープ）と非表示（空文字・空白のみ、`small` 要素ごと除去）だけを反映して、HTTP 304 の定期更新でトップの HTML だけを再生成する。
+2027-01-01 に[Step 12 の提案](../openspec/changes/archive/2027-01-01-customize-podcast-label/proposal.md)に沿って、`rssspool.json` の `podcastLabel` を共通設定（`appearance`）・トップ描画（`home` / `indexPage`）・一覧の描画入力指紋（`indexFingerprint`）へ実装した。省略と明示的な `"PODCAST"` は既定値に正規化してテーマ直列化と指紋入力に含めず Step 11 と互換にし、独自文言（前後空白除去・大文字小文字維持・JSX テキストエスケープ）と非表示（空文字・空白のみ、`small` 要素ごと除去）だけを反映して、HTTP 304 の定期更新でトップの HTML だけを再生成する。
 
 標準 CSS で幅 360 px の T3 ブラウザを用いて確認し、既定表示では `● PODCAST` が `#a53a18` で 1 行表示され、独自ラベル（`Radio & <音声>` を含む長文）では標準アクセント色 `#a53a18` と先頭の `●` を保って 3 行に折り返し（`accentColor: "#245abc"` 指定時は `#245abc`）、非表示（`""`）では `small` 要素・`●`・ラベル用の空行がすべて除去されて `h1` が先頭に配置されること、いずれも横スクロールが生じないこと（`scrollWidth: 360`）を確認した。`npm test` 35 件、`npm run test:workers` 56 件（ベンチマーク 2 件＋サイト 54 件）、`openspec validate --all --strict` 6 件がすべて成功した。Cloudflare 実機での検証は未実施。
 
@@ -46,7 +46,11 @@ OTF Talk の公開 RSS（37 件）で生成前後の `<head>` を比較し、全
 
 `npm test` 40 件、`npm run test:workers` 60 件（ベンチマーク 2 件＋サイト 58 件）、`npm run pagination:verify` 1 件、`openspec validate --all --strict` 5 件（アーカイブ前 6 件）がすべて成功した。Cloudflare Free 実機での検証（約 349 KB の対応表の Worker CPU 時間、DO 実課金時間・SQLite 読み書き行数、大規模分割時の Alarm 連続実行の完了時間と安定性）は未実施。
 
-## Step 14 — 最終検証と v1.0 リリース（予定）
+## Step 14 — 最終検証と v1.0 リリース（進行中）
+
+1. [prepare-v1-release](../openspec/changes/archive/2027-01-01-prepare-v1-release/proposal.md) で CI、依存関係、配布設定、ライセンスと安全性を確認した。[準備記録](release-preparation.md)にクリーン環境での Node 41 件、Workers 61 件、ページネーション 1 件の成功と検証範囲をまとめた。
+2. `verify-v1-release-candidate` で候補コミットを固定し、Cloudflare 実機で導入から撤去までを検証する。
+3. `publish-v1-release` で残るリスクを評価し、公開判断とリリースを行う。
 
 Step 9〜13 の変更を組み合わせて表示・再生・更新・復旧を検証する。README と運用資料に対応範囲・制約・費用例・復旧方法を反映する。セキュリティレビューとライセンス確認を行い、未解決のリスクを評価する。公開可能と判断したらタグを付け、変更点と既知の制約を添えて GitHub Release を作成する。
 
