@@ -13,7 +13,7 @@
 
 [v1.0 の導入方針](decisions/0007-deployment-and-configuration.md)では、利用者による `cf` や Wrangler の個別導入・直接操作を不要とする。Step 16 で新規環境での SQLite 付き DO の作成と再デプロイを検証した。v1.0 未満の開発版からの移行は公開条件に含めない。
 
-Step 18 のうち、[免責事項](../DISCLAIMER_ja.md)と[貢献ガイド](../CONTRIBUTING_ja.md)は英語正本と日本語訳を作成済み。
+[Step 18 の作業案](step18-plan.md)のうち、[免責事項](../DISCLAIMER_ja.md)と[貢献ガイド](../CONTRIBUTING_ja.md)は英語正本と日本語訳を作成済み。
 
 ## Step 17 — 英語・日本語対応（提案中）
 
