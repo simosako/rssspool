@@ -133,6 +133,7 @@ rm -rf "$WORK_DIR"
 ## 検証記録（Step 15）
 
 - 検証環境：Node.js 24.24.0 / npm 11.21.3（Linux）
-- tarball：`rssspool-1.0.0.tgz`（11 ファイル、27.9 kB / 展開後 95.9 kB）
+- tarball：`rssspool-1.0.0.tgz`（11 ファイル、検証時のコミット `3ef7631`）
 - 実 tarball をリポジトリ外の一時ディレクトリに展開・導入し、`--help`、`--version`、`init`、既存ディレクトリ上書き拒否、`npm run preview`、`rssspool.json`・`custom.css` 反映、不正設定および HTTP 500 時の既存 `dist/` 保持、一時ディレクトリ削除までを確認した。
 - 自動テスト：`npm test`（49 件）、`npm run test:workers`（67 件：ベンチマーク 2 件＋サイト 65 件）、`npm run pagination:verify`（1 件）、`openspec validate --all --strict`（6 件）がすべて成功した。
+- 統合後、Linux の疑似端末から Ctrl+D と Ctrl+C を個別に送り、いずれも終了コード 1 で停止し、初期化先が残らないことを確認した。正常な URL の入力では終了コード 0 で番組プロジェクトが作成された。

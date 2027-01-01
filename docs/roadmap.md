@@ -1,12 +1,11 @@
 # RssSpool ロードマップ
 
-現在地：Step 14 まで完了。v1.0 公開までの残作業は Step 15〜20。現在は Step 15 を進めている。
+現在地：Step 15 まで実装・ローカル検証を完了した。v1.0 公開までの残作業は Step 16〜20。次は Cloudflare への導入を簡略化する。
 
 ## v1.0 公開までの残作業
 
 | Step | Change | 完了の目安 |
 |---|---|---|
-| 15 | `add-npm-cli`（進行中） | npm 配布物から番組の初期設定とローカルプレビューを実行できる |
 | 16 | `simplify-cloudflare-setup` | npm 依存の `cf` を内部利用し、認証・公開先・費用の確認、初回公開、再デプロイ、手動同期、設定診断を行える |
 | 17 | `add-localization` | サイトの言語属性と表示、CLI の案内とエラーに英語・日本語で対応し、番組に合わせて表示言語を選べる |
 | 18 | `prepare-public-documentation` | 英語正本と日本語訳で README、Quick Start、設定・料金・更新・復旧・撤去手順、画面例、免責・貢献案内を揃え、ライセンスと報告窓口を確認する |
@@ -15,7 +14,11 @@
 
 [v1.0 の導入方針](decisions/0007-deployment-and-configuration.md)では、利用者による `cf` や Wrangler の個別導入・直接操作を不要とする。Step 16 では新規環境での SQLite 付き DO の作成と再デプロイを検証する。v1.0 未満の開発版からの移行は公開条件に含めない。
 
-Step 18 の免責事項と貢献ガイドは Step 15 と並行して整備する。
+Step 18 のうち、[免責事項](../DISCLAIMER_ja.md)と[貢献ガイド](../CONTRIBUTING_ja.md)は英語正本と日本語訳を作成済み。
+
+## Step 15 — npm 配布と CLI の基盤（実装・ローカル検証完了）
+
+`add-npm-cli` で初期化と静的プレビューに対応した。Linux の Node.js 24 で [npm 配布物の検証](npm-cli.md)を行い、リポジトリ外での初期化、設定・CSS の反映、失敗時の出力保持を確認した。レジストリへの公開は Step 20 で行う。
 
 ## Step 7 — 運用面の改善（完了）
 
