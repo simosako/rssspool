@@ -15,15 +15,16 @@
 
 Step 18 のうち、[免責事項](../DISCLAIMER_ja.md)と[貢献ガイド](../CONTRIBUTING_ja.md)は英語正本と日本語訳を作成済み。
 
-## Step 17 — 英語・日本語対応（実装済み・一部表示検証待ち）
+## Step 17 — 英語・日本語対応（実装・レビュー中）
 
 [add-localization](../openspec/changes/add-localization/proposal.md) に沿って `src/i18n.js` を追加し、サイトの表示言語と CLI の操作言語を独立して選べるようにした。
 
 - サイトは `rssspool.json` の `language`（`en` / `ja`）を優先し、省略時は RSS の `channel/language`（`ja-JP`、`JA-jp` などの地域付きタグを含む）を参照し、欠落・不正・未対応なら英語にする。トップ・追加一覧・各回の `lang`、固定文言、`aria-label` を切り替え、原文・独自ラベル・共有情報・URL を保持する。
 - 解析形式版（`parserVersion`）を 4、HTML 描画形式版（`htmlFormat`）を 3 に進め、解決後の表示言語をトップ・追加一覧・各回の指紋に含めて `style.css` の指紋から外した。HTTP 304 時の明示指定解除・RSS での言語変更・分割中変更では全 HTML を再生成して CSS を再利用し、同じ解決言語へのタグ変更や明示指定では書き直さない。
 - CLI は `--lang`、`RSSSPOOL_LANG`、`LC_ALL` / `LC_MESSAGES` / `LANG`（未設定時のみ端末の `Intl` ロケール）、英語の順で操作言語を決め、ヘルプ・`init`・`preview`・`doctor`・`deploy`・`sync` の案内・確認・結果・エラーを英日で提供する。共有処理は `AppError` の識別子と引数でエラーを返し、外部 `cf` のエラー原文は利用者に転送せず安全なメタデータだけを示す。`init` は端末言語をサイト設定に固定しない。
-- `npm pack`（17 ファイル）の独立環境導入で、日本語 CLI × 英語サイト／英語 CLI × 日本語サイトの初期化・プレビュー・公開用バンドル（`buildWorkerBundle`）と CLI 言語変更時の出力同一性を確認した。生成先プロジェクト内での `cf@1.4.0` のレジストリ導入は未実施。
-- 検証結果：`npm test` 74 件、`npm run test:workers` 70 件（ベンチマーク 2 件＋サイト 68 件）、`npm run pagination:verify` 1 件、`openspec validate --all --strict` 7 件が成功。未確認範囲：幅 360 CSS ピクセルの Chromium 表示検証（タスク 4.2）は実行環境の制約（`/snap/bin/chromium` は snap のシステムプロファイル更新待ちで終了コード 46、本体直起動は `GLIBC_2.42`/`GLIBC_2.43` 不足）により未完了。Cloudflare 実機での検証も未実施。
+- `npm pack`（17 ファイル）の独立環境導入で、日本語 CLI × 英語サイト／英語 CLI × 日本語サイトの初期化・プレビュー・公開用バンドル（`buildWorkerBundle`）と CLI 言語変更時の出力同一性を確認した。生成先にも `cf@1.4.0` と tarball をインストールし、両言語の組み合わせで deploy の dry-run に成功した。
+- 検証結果：`npm test` 74 件、`npm run test:workers` 70 件（ベンチマーク 2 件＋サイト 68 件）、`npm run pagination:verify` 1 件、`openspec validate --all --strict` 7 件が成功。Cloudflare 実機での検証は未実施。
+- Linux 上の Chromium 158 で幅 360 CSS ピクセル、タッチ操作を有効にし、合成 RSS 10 回を各 2 件ずつ表示した。RSS 由来の日本語と設定による英語の両方で、トップと追加一覧の全 5 ページ、音源あり・なしの各回が横スクロールなしで表示された。lang、ページ移動の aria-label、前後・先頭・末尾の移動、一覧へ戻るリンク、音源なしの案内、合成無音 WAV の再生と 1 秒地点へのシークを確認した。CLI 言語だけを切り替えたときは全 HTML と CSS のハッシュが一致した。
 - v1.0 では閲覧者による切り替え、ブラウザ言語による動的表示、番組内容の機械翻訳は扱わない。
 
 ## Step 16 — Cloudflare 導入の簡略化（完了）
