@@ -220,10 +220,21 @@ it("完成したページと CSS のみを公開し、同じ回の URL を保つ
   expect(await (await get(path)).text()).toContain("訂正");
 });
 
-it("認証前には公開処理を呼ばない", async () => {
-  expect((await publish("")).status).toBe(401);
-  expect((await publish("Bearer local-tesz")).status).toBe(401);
-  expect((await publish("Bearer undefined", {})).status).toBe(503);
+it("認証失敗とトークン未設定では no-store を返し、公開処理と RSS 取得を呼ばない", async () => {
+  const getPublisher = vi.spyOn(bindings.PUBLISHER, "getByName");
+  const request = vi.spyOn(globalThis, "fetch");
+  const { PUBLISH_TOKEN: _, ...withoutToken } = bindings;
+  for (const [response, status] of [
+    [await publish(""), 401],
+    [await publish("Bearer local-tesz"), 401],
+    [await publish("Bearer undefined", withoutToken), 503],
+    [await publish("Bearer ", { ...bindings, PUBLISH_TOKEN: "" }), 503],
+  ]) {
+    expect(response.status).toBe(status);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+  }
+  expect(getPublisher).not.toHaveBeenCalled();
+  expect(request).not.toHaveBeenCalled();
   expect((await env.SITE.list()).objects).toHaveLength(0);
 });
 
@@ -2484,5 +2495,47 @@ it("掲載外の保存済み公開回と非公開回を含めて分割し、旧�
   expect(await (await get("/" + b.path)).text()).toBe("<article>legacy</article>");
   for (const path of ["/page-1.html", "/page-2.html", "/page-3.html"]) {
     expect(await statuses(path), path).toEqual([404, 404]);
+  }
+});
+
+it("手動公開で RSS 未変更時は HTML と CSS を再利用し、対応表と current だけを更新する", async () => {
+  const stub = bindings.PUBLISHER.getByName("show");
+  const xml = feedOf(["a", "b", "c"]);
+  const modified = "Mon, 28 Dec 2026 00:00:00 GMT";
+  const request = vi.spyOn(globalThis, "fetch").mockImplementation(
+    async () => new Response(xml, { headers: { ETag: '"v1"', "Last-Modified": modified } })
+  );
+  await configure(stub, { episodesPerPage: 2 });
+  await tick();
+
+  const pathOf = await pathsOf(xml);
+  const publicPaths = ["index.html", "page-2.html", "style.css", ...pathOf.values()].sort();
+  const firstVersion = parseCurrent(await (await env.SITE.get("current")).text()).version;
+  const before = new Map(await Promise.all(publicPaths.map(async (path) => [path, await (await get("/" + path)).text()])));
+
+  const put = vi.spyOn(Object.getPrototypeOf(env.SITE), "put");
+  request.mockClear();
+
+  const response = await publish();
+  expect(response.status).toBe(200);
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(request.mock.calls[0][1].headers.has("If-None-Match")).toBe(false);
+  expect(request.mock.calls[0][1].headers.has("If-Modified-Since")).toBe(false);
+
+  const second = parseCurrent(await (await env.SITE.get("current")).text());
+  expect(second.format).toBe(2);
+  expect(second.version).not.toBe(firstVersion);
+  expect(put.mock.calls.map(([key]) => key)).toEqual([`${second.version}/manifest.json`, "current"]);
+  expect((await env.SITE.list({ prefix: `${second.version}/` })).objects.map(({ key }) => key)).toEqual([`${second.version}/manifest.json`]);
+
+  const manifest = JSON.parse(await (await env.SITE.get(`${second.version}/manifest.json`)).text());
+  expect(manifest.versions).toEqual([firstVersion]);
+  expect(Object.keys(manifest.files).sort()).toEqual(publicPaths);
+  expect(await (await get("/")).text()).toBe(before.get("index.html"));
+  for (const path of publicPaths) {
+    const res = await get("/" + path);
+    expect(res.status, path).toBe(200);
+    expect(await res.text(), path).toBe(before.get(path));
   }
 });

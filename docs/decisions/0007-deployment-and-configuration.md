@@ -38,9 +38,13 @@ Step 4 では `rssspool.json` に任意の表示名とアクセント色を記�
 
 GitHub と Cloudflare のアカウントが必要になる。ブラウザだけで完結できる手順と、利用者が手動で行う操作の境界を明示する。ローカルプレビューは任意の開発支援として検討する。
 
+## Step 14 — 配布と検証
+
+v1.0 は Git から導入し、公開用の設定を複製して Wrangler でデプロイする。npm への公開は行わない。GitHub Actions は資格情報なしでテストだけを実行する。検証用 Worker の設定は benchmark に置き、番組の公開操作と分ける。
+
 ## Open Questions
 
-本体を npm パッケージで提供するか。Cloudflare の Git 連携、GitHub Actions、Wrangler のどれを導入手順に使うか。R2 作成、DO のマイグレーション、初回同期、設定変更の反映をどこまで自動化できるか。
+R2 作成、DO のマイグレーション、初回同期、設定変更の反映をどこまで自動化できるか。
 
 ## References
 

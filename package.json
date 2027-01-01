@@ -1,10 +1,10 @@
 {
-  "name": "rssspool-feasibility",
+  "name": "rssspool",
   "private": true,
   "type": "module",
   "scripts": {
     "generate": "node src/generate.js",
-    "dev": "wrangler dev --local",
+    "dev": "wrangler dev --local --config benchmark/wrangler.feasibility.jsonc",
     "test": "node --test",
     "measure:fixture": "node benchmark/measure-fixture.js",
     "measure:dev": "wrangler dev --local --config benchmark/wrangler.measurement.jsonc",
@@ -27,5 +27,13 @@
     "@cloudflare/vitest-plugin": "^1.13.2",
     "vitest": "^4.1.12",
     "wrangler": "^4.0.0"
+  },
+  "version": "1.0.0",
+  "license": "MIT",
+  "repository": "https://github.com/simosako/rssspool.git",
+  "overrides": {
+    "miniflare": {
+      "ws": "8.23.4"
+    }
   }
 }

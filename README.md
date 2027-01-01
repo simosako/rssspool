@@ -78,6 +78,8 @@ npm run generate -- 'https://feeds.rebuild.fm/rebuildfm'
 
 `hiddenEpisodes` はサイトから非公開にする各回の相対パス（`episodes/` と小文字の 16 進数 32 桁と `.html`）の配列です。公開ページの URL から対象回のパスを取り出して指定します。省略または空配列では全回を公開対象にします。重複と順序は自動で正規化され、まだ配信されていない有効なパスを先に指定することもできます。形式が不正な場合は設定エラーとなり、前回の生成物・公開版を維持します。
 
+非公開への切り替え後、各回の URL は 404 になります。R2 には直前の公開版が保護されている間、非公開にした回の HTML が残ります。その後も、参照がなくなったファイルは定期実行時に段階的に整理されます。Cron を停止している間、手動公開だけでは自動削除されません。R2 バケットは非公開のまま運用してください。
+
 非公開に指定しても SQLite に保存済みの過去回は削除されません。`hiddenEpisodes` からパスを外して再デプロイすると、次の公開完了時に同じ URL で再公開されます。非公開指定が反映されるのは次の正常な公開切り替え完了時であり、更新失敗時や公開完了までは前回の版が残ります。また、配信元サーバー上の音源ファイルは削除・停止されません。
 
 さらに調整する場合は `custom.css` を編集します。次の例ではラベルだけ色を変えます。
@@ -110,7 +112,9 @@ npx wrangler whoami
 
 ### 初回公開
 
-ルートの `wrangler.jsonc` は技術検証用です。番組用のコマンドでは必ず `-c wrangler.site.local.jsonc` を指定してください。
+`vars.RSS_URL` には公開してよい URL だけを指定してください。テンプレートではトレースが有効で、外部へのリクエスト先が記録される場合があります。アクセス用トークンや署名を含む URL、非公開フィードは使わないでください。
+
+技術検証用の設定は `benchmark/` に分離しています。番組用のコマンドでは必ず `-c wrangler.site.local.jsonc` を指定してください。
 
 1. `cp wrangler.site.jsonc wrangler.site.local.jsonc` で設定を複製します。コピー側の `name` は新しい Worker 名、`routes[0].pattern` はホスト名、`vars.RSS_URL` は公開 RSS の URL、`r2_buckets[0].bucket_name` は新しい専用バケット名にします。バケットは非公開のまま使います。
 2. `npx wrangler deploy -c wrangler.site.local.jsonc --dry-run` で `PUBLISHER`、`SITE` のバケット名、`RSS_URL` を確認します。長い URL は表示が省略されるため、設定ファイルで全文を照合します。実際の権限や接続はデプロイ時に確認します。アカウント、Worker 名、ホスト名、バケット名を撤去用に控えます。
@@ -125,7 +129,7 @@ npx wrangler deploy -c wrangler.site.local.jsonc --secrets-file "$secret_dir/tok
 
 デプロイ後は初回から15分ごとに RSS を確認します。既存環境では `wrangler.site.local.jsonc` にもテンプレートの `triggers` を追加してください。設定変更の反映には時間がかかる場合があります。
 
-すぐに公開するには次のコマンドを使います。保留中の作業があれば1回分進めます。なければ RSS が未変更でも再生成します。別のシェルでは `secret_dir` に保管した `token.json` のディレクトリを指定します。
+すぐに公開するには次のコマンドを使います。保留中の作業があれば1回分進めます。なければ RSS を条件なしで再取得し、変更のない HTML と CSS は再利用します。公開用トークンを送るときは必ず HTTPS を使用してください。別のシェルでは `secret_dir` に保管した `token.json` のディレクトリを指定します。
 
 ```bash
 node -e 'console.log("Authorization: Bearer " + require(process.argv[1]).PUBLISH_TOKEN)' "$secret_dir/token.json" |
@@ -156,6 +160,7 @@ Cloudflare ダッシュボードで対象 Worker の独自ドメイン、Cron �
 |---|---|
 | DNS エラー・1104 | デプロイ直後は少し待って再試行し、ホスト名と Worker の対応を確認 |
 | `/` が 404 | 初回公開前は正常。手動公開の結果と R2 の `current`・対応表を確認 |
+| 公開済みのページが突然 404 | 非公開設定と現在の対応表が参照する R2 キーの有無を確認。手動公開は欠損ファイルを自動修復しない。誤削除時は更新を止め、該当するバックアップから同じキーの内容を復元する。復元元がない場合は既存の保存状態を残して別環境で再構築を検討する |
 | 非公開回がまだ表示される | 次の公開切り替え完了までは旧版が残る。再デプロイ後に公開完了ログを確認 |
 | `page-N.html` が 404、または一覧のページ移動が途中で切れる | 表示件数の変更・非公開指定・切り戻しの後は公開完了時に一覧が減る。先頭の `/` に表示される現在位置（例: `1 / 20`）と実際のページ数を照合し、旧版へ切り戻した場合は表示件数を解除して公開完了を確認 |
 | 手動公開が 401・503 | 公開用トークンの一致・Worker Secret `PUBLISH_TOKEN` の登録を確認 |
@@ -211,7 +216,7 @@ DO のログに `Exceeded allowed rows written in Durable Objects free tier.` �
 3. R2 の専用バケットで `current` と全バージョンのオブジェクトを削除し、空になったバケットを削除します。
 4. Worker、DO、独自ドメイン、DNS、R2 の一覧を再確認します。保管した公開用トークンと一時ファイルを破棄し、この作業専用に発行した API トークンがあれば失効させます。
 
-## v1.0 で目指す使い方
+## 配信者の運用例
 
 1. 自分の GitHub プライベートリポジトリで RSS URL を設定し、Cloudflare にデプロイする。
 2. 番組のカバー、紹介文、エピソード一覧がトップページに表示される。各回のページでは説明文を読み、配信元の音源を再生できる。
@@ -225,3 +230,10 @@ DO のログに `Exceeded allowed rows written in Durable Objects free tier.` �
 - [アーキテクチャと設計判断の一覧](docs/architecture.md)
 - [Cloudflare 利用量の試算ガイド](docs/usage-estimation.md)
 - [開発ルール](AGENTS.md)
+
+## 配布とサポート
+
+RssSpool はソースから導入します。npm パッケージとしては公開しません。公開済みの版は [GitHub Releases](https://github.com/simosako/rssspool/releases)、準備中の変更は[変更履歴](CHANGELOG.md)を参照してください。
+
+- [本体の MIT ライセンス](LICENSE)と[本番依存のライセンス表示](THIRD_PARTY_NOTICES.md)
+- [セキュリティ上の問題の報告方法](SECURITY.md)

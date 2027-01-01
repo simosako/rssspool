@@ -1,6 +1,6 @@
 {
   "name": "rssspool-feasibility",
-  "main": "benchmark/worker.jsx",
+  "main": "worker.jsx",
   "compatibility_date": "2026-12-01",
   "durable_objects": {
     "bindings": [
