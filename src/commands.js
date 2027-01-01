@@ -72,7 +72,7 @@ const syncHelp = [
   "Request authenticated manual publication on the deployed site without redeploying.",
   "",
   "Options:",
-  "  --domain <hostname>   Confirm expected deployed hostname before sending credentials",
+  "  --domain <hostname>   Confirm expected deployed hostname (required with RSSSPOOL_PUBLISH_TOKEN when no local trust record exists)",
   "  -h, --help            Show help",
 ].join("\n");
 

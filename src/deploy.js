@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import {
   CfMissingError,
@@ -33,6 +33,25 @@ const pricingUrls = [
 
 function writeLine(stream, text = "") {
   stream.write(`${text}\n`);
+}
+
+function isNonEmptyString(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+async function writePrivateJsonAtomic(filePath, payload) {
+  const dirPath = dirname(filePath);
+  await mkdir(dirPath, { recursive: true, mode: 0o700 });
+  await chmod(dirPath, 0o700).catch(() => {});
+  const tempPath = join(dirPath, `.tmp-${randomUUID()}.json`);
+  try {
+    await writeFile(tempPath, `${JSON.stringify(payload, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    await chmod(tempPath, 0o600).catch(() => {});
+    await rename(tempPath, filePath);
+  } catch (error) {
+    await rm(tempPath, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 export function validateHostname(value) {
@@ -85,18 +104,12 @@ function isValidDeployState(state) {
     state.schemaVersion === 1 &&
     typeof state.projectId === "string" &&
     uuidPattern.test(state.projectId) &&
-    typeof state.accountId === "string" &&
-    state.accountId.length > 0 &&
-    typeof state.zoneId === "string" &&
-    state.zoneId.length > 0 &&
-    typeof state.zoneName === "string" &&
-    state.zoneName.length > 0 &&
-    typeof state.hostname === "string" &&
-    state.hostname.length > 0 &&
-    typeof state.workerName === "string" &&
-    state.workerName.length > 0 &&
-    typeof state.bucketName === "string" &&
-    state.bucketName.length > 0
+    isNonEmptyString(state.accountId) &&
+    isNonEmptyString(state.zoneId) &&
+    isNonEmptyString(state.zoneName) &&
+    isNonEmptyString(state.hostname) &&
+    isNonEmptyString(state.workerName) &&
+    isNonEmptyString(state.bucketName)
   );
 }
 
@@ -122,10 +135,7 @@ export async function readDeployState(cwd = process.cwd()) {
 }
 
 export async function writeDeployState(cwd, state) {
-  const dirPath = join(cwd, stateDirectoryName);
-  const filePath = join(dirPath, stateFileName);
-  await mkdir(dirPath, { recursive: true, mode: 0o700 });
-  await chmod(dirPath, 0o700).catch(() => {});
+  const filePath = getStatePath(cwd);
   const sanitized = {
     schemaVersion: 1,
     projectId: state.projectId,
@@ -139,16 +149,17 @@ export async function writeDeployState(cwd, state) {
     durableObjectClass: durableObjectClassName,
     durableObjectInstance: durableObjectInstanceName,
     r2Created: Boolean(state.r2Created),
-    r2CreationDate: state.r2CreationDate ?? null,
+    r2CreationDate: isNonEmptyString(state.r2CreationDate) ? state.r2CreationDate : null,
     workerDeployed: Boolean(state.workerDeployed),
-    workerId: state.workerId ?? null,
+    workerId: isNonEmptyString(state.workerId) ? state.workerId : null,
+    workerCreatedOn: isNonEmptyString(state.workerCreatedOn) ? state.workerCreatedOn : null,
+    customDomainId: isNonEmptyString(state.customDomainId) ? state.customDomainId : null,
     secretRegistered: Boolean(state.secretRegistered),
     stage: state.stage ?? "planned",
     rssspoolVersion: state.rssspoolVersion ?? null,
     updatedAt: new Date().toISOString(),
   };
-  await writeFile(filePath, `${JSON.stringify(sanitized, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-  await chmod(filePath, 0o600).catch(() => {});
+  await writePrivateJsonAtomic(filePath, sanitized);
   return sanitized;
 }
 
@@ -163,6 +174,70 @@ function getSecretFilePath(projectId, env = process.env) {
     throw new Error("Invalid project identifier for secret storage.");
   }
   return join(getSecretStoreDir(env), `${projectId}.json`);
+}
+
+function getTrustedTargetFilePath(projectId, env = process.env) {
+  if (!uuidPattern.test(projectId)) {
+    throw new Error("Invalid project identifier for trusted target storage.");
+  }
+  return join(getSecretStoreDir(env), "targets", `${projectId}.json`);
+}
+
+export async function readTrustedTarget(projectId, env = process.env) {
+  if (!projectId || !uuidPattern.test(projectId)) return null;
+  const filePath = getTrustedTargetFilePath(projectId, env);
+  let raw;
+  try {
+    raw = await readFile(filePath, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { corrupt: true };
+  }
+  if (
+    parsed?.schemaVersion !== 1 ||
+    parsed.projectId !== projectId ||
+    !isNonEmptyString(parsed.accountId) ||
+    !isNonEmptyString(parsed.zoneId) ||
+    !isNonEmptyString(parsed.hostname) ||
+    !isNonEmptyString(parsed.workerName) ||
+    !isNonEmptyString(parsed.workerId)
+  ) {
+    return { corrupt: true };
+  }
+  return parsed;
+}
+
+export async function writeTrustedTarget(state, env = process.env) {
+  const filePath = getTrustedTargetFilePath(state.projectId, env);
+  const payload = {
+    schemaVersion: 1,
+    projectId: state.projectId,
+    accountId: state.accountId,
+    zoneId: state.zoneId,
+    hostname: state.hostname,
+    workerName: state.workerName,
+    workerId: state.workerId,
+  };
+  await writePrivateJsonAtomic(filePath, payload);
+  return filePath;
+}
+
+function trustedTargetMatchesState(trusted, state) {
+  if (!trusted || trusted.corrupt) return false;
+  return (
+    trusted.projectId === state.projectId &&
+    trusted.accountId === state.accountId &&
+    trusted.zoneId === state.zoneId &&
+    trusted.hostname === state.hostname &&
+    trusted.workerName === state.workerName &&
+    (!state.workerId || trusted.workerId === state.workerId)
+  );
 }
 
 export async function readLocalPublishSecret(state, env = process.env) {
@@ -187,29 +262,29 @@ export async function readLocalPublishSecret(state, env = process.env) {
     parsed.accountId !== state.accountId ||
     parsed.hostname !== state.hostname ||
     parsed.workerName !== state.workerName ||
-    typeof parsed.publishToken !== "string" ||
-    !parsed.publishToken
+    !isNonEmptyString(parsed.publishToken)
   ) {
+    return null;
+  }
+  if (isNonEmptyString(parsed.workerId) && isNonEmptyString(state.workerId) && parsed.workerId !== state.workerId) {
     return null;
   }
   return parsed.publishToken;
 }
 
 export async function writeLocalPublishSecret(state, publishToken, env = process.env) {
-  const dirPath = getSecretStoreDir(env);
   const filePath = getSecretFilePath(state.projectId, env);
-  await mkdir(dirPath, { recursive: true, mode: 0o700 });
-  await chmod(dirPath, 0o700).catch(() => {});
   const payload = {
     schemaVersion: 1,
     projectId: state.projectId,
     accountId: state.accountId,
+    zoneId: state.zoneId,
     hostname: state.hostname,
     workerName: state.workerName,
+    workerId: isNonEmptyString(state.workerId) ? state.workerId : null,
     publishToken,
   };
-  await writeFile(filePath, `${JSON.stringify(payload, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-  await chmod(filePath, 0o600).catch(() => {});
+  await writePrivateJsonAtomic(filePath, payload);
   return filePath;
 }
 
@@ -236,17 +311,35 @@ function findMatchingZone(hostname, zones) {
   return matches[0] ?? null;
 }
 
-function isWorkerCustomDomainRecord(record, state) {
+function findMatchingWorkerCustomDomain(worker, hostname, zoneId, recordedDomainId) {
+  const domains = worker?.references?.domains;
+  if (!Array.isArray(domains)) {
+    return { status: "unverifiable", domain: null };
+  }
+  const matches = domains.filter(
+    (entry) =>
+      entry &&
+      typeof entry === "object" &&
+      typeof entry.hostname === "string" &&
+      entry.hostname.toLowerCase() === hostname &&
+      entry.zone_id === zoneId
+  );
+  if (matches.length !== 1) {
+    return { status: "missing", domain: null };
+  }
+  const matched = matches[0];
+  if (isNonEmptyString(recordedDomainId) && matched.id !== recordedDomainId) {
+    return { status: "id_mismatch", domain: matched };
+  }
+  return { status: "verified", domain: matched };
+}
+
+function isDnsRecordAttributedToVerifiedWorker(record, verifiedWorker) {
   if (!record || typeof record !== "object") return false;
-  const originWorker = record.meta?.origin_worker_id;
-  if (typeof originWorker === "string" && originWorker.length > 0) {
-    if (state?.workerId && originWorker !== state.workerId) return false;
-    return true;
-  }
-  if (record.type === "AAAA" && record.content === "100::" && record.proxied === true) {
-    return true;
-  }
-  return false;
+  if (!isNonEmptyString(verifiedWorker?.id)) return false;
+  const originWorkerId = record.meta?.origin_worker_id;
+  if (!isNonEmptyString(originWorkerId)) return false;
+  return originWorkerId === verifiedWorker.id;
 }
 
 function createPrompter(stdin, stdout) {
@@ -351,6 +444,292 @@ function checkProjectHygiene(rawConfig) {
   return warnings;
 }
 
+async function verifyTargetResources({
+  cf,
+  accountId,
+  zoneId,
+  hostname,
+  workerName,
+  bucketName,
+  stateRecord,
+  r2Buckets,
+  checks,
+  issues,
+  warnings,
+}) {
+  const remote = {
+    dnsRecords: [],
+    worker: null,
+    customDomain: null,
+    bucket: null,
+    doNamespaces: [],
+    r2Public: false,
+  };
+
+  const isOwnedState = stateRecord.status === "valid" &&
+    stateRecord.state.accountId === accountId &&
+    stateRecord.state.zoneId === zoneId &&
+    stateRecord.state.hostname === hostname &&
+    stateRecord.state.workerName === workerName &&
+    stateRecord.state.bucketName === bucketName;
+
+  let verifiedOwnedWorker = null;
+  let workerInspectionOk = false;
+
+  try {
+    let existingWorker = await cf.getWorker(accountId, workerName);
+    const allWorkers = await cf.listWorkers(accountId);
+    if (!existingWorker) {
+      existingWorker = allWorkers.find((item) => item?.name === workerName || item?.id === workerName) ?? null;
+    }
+    remote.worker = existingWorker;
+
+    for (const candidate of allWorkers) {
+      if (!candidate || candidate.name === workerName) continue;
+      const otherDomains = candidate.references?.domains;
+      if (
+        Array.isArray(otherDomains) &&
+        otherDomains.some((d) => typeof d?.hostname === "string" && d.hostname.toLowerCase() === hostname)
+      ) {
+        const message = `Custom domain conflict: "${hostname}" is attached to another Worker "${candidate.name ?? candidate.id}".`;
+        checks.push({ name: "worker-domain-conflict", ok: false, detail: message });
+        issues.push({
+          code: "target_conflict",
+          message,
+          remediation: "Choose an unused subdomain or detach the custom domain from the other Worker manually.",
+        });
+      }
+    }
+
+    if (existingWorker) {
+      const hasRecordedWorkerProof = isOwnedState &&
+        stateRecord.state.workerDeployed === true &&
+        isNonEmptyString(stateRecord.state.workerId) &&
+        isNonEmptyString(existingWorker.id) &&
+        existingWorker.id === stateRecord.state.workerId &&
+        (!isNonEmptyString(stateRecord.state.workerCreatedOn) ||
+          (isNonEmptyString(existingWorker.created_on) && existingWorker.created_on === stateRecord.state.workerCreatedOn));
+
+      if (!hasRecordedWorkerProof) {
+        const interruptedDeployHint = isOwnedState && stateRecord.state.stage === "deploy_worker"
+          ? ` A previous deploy stopped at stage "deploy_worker" before the Worker ID could be verified.`
+          : "";
+        const message = `Worker conflict: "${workerName}" already exists in account "${accountId}" and its immutable ID cannot be verified against this project's deployment record.${interruptedDeployHint}`;
+        checks.push({ name: "worker-conflict", ok: false, detail: message });
+        issues.push({
+          code: "target_conflict",
+          message,
+          remediation: `Inspect Worker "${workerName}" in the Cloudflare Dashboard. If it is a leftover from an interrupted first deploy, remove it manually (or choose a different subdomain) before retrying.`,
+        });
+      } else {
+        const domainCheck = findMatchingWorkerCustomDomain(
+          existingWorker,
+          hostname,
+          zoneId,
+          stateRecord.state.customDomainId
+        );
+        if (domainCheck.status !== "verified") {
+          const reason = domainCheck.status === "unverifiable"
+            ? `Worker "${workerName}" response did not include verifiable custom domain references.`
+            : domainCheck.status === "id_mismatch"
+              ? `Custom domain "${hostname}" on Worker "${workerName}" has a different domain ID than recorded.`
+              : `Worker "${workerName}" is not attached to custom domain "${hostname}" in zone "${zoneId}".`;
+          checks.push({ name: "worker-domain", ok: false, detail: reason });
+          issues.push({
+            code: "target_conflict",
+            message: `Custom domain verification failed: ${reason}`,
+            remediation: "Inspect the Worker's custom domains in the Cloudflare Dashboard before redeploying.",
+          });
+        } else {
+          verifiedOwnedWorker = existingWorker;
+          remote.customDomain = domainCheck.domain;
+          workerInspectionOk = true;
+          checks.push({
+            name: "worker-conflict",
+            ok: true,
+            detail: `Verified ownership of Worker "${workerName}" (${existingWorker.id}) and custom domain "${hostname}"`,
+          });
+        }
+      }
+    } else if (isOwnedState && stateRecord.state.workerDeployed) {
+      const message = `Recorded Worker "${workerName}" was not found in account "${accountId}".`;
+      checks.push({ name: "worker-conflict", ok: false, detail: message });
+      issues.push({
+        code: "target_conflict",
+        message,
+        remediation: "Inspect your Cloudflare account manually before recreating or moving resources to avoid losing episode history.",
+      });
+    } else {
+      workerInspectionOk = true;
+      checks.push({ name: "worker-conflict", ok: true, detail: `Worker name "${workerName}" is available` });
+    }
+  } catch (error) {
+    const kind = classifyCfError(error);
+    const message = kind === "forbidden"
+      ? "Missing permission to inspect Workers (Workers Scripts:Read/Edit required)."
+      : `Failed to inspect Worker "${workerName}": ${redactText(error.message)}`;
+    checks.push({ name: "worker-conflict", ok: false, detail: message });
+    issues.push({
+      code: kind === "forbidden" ? "forbidden" : "worker_error",
+      message,
+      remediation: "Grant Workers Scripts:Edit (or Read for doctor) permission and retry.",
+    });
+  }
+
+  try {
+    const records = await cf.listDnsRecords(zoneId, hostname, accountId);
+    remote.dnsRecords = records;
+    if (records.length > 0) {
+      const conflicting = verifiedOwnedWorker && workerInspectionOk
+        ? records.filter((record) => !isDnsRecordAttributedToVerifiedWorker(record, verifiedOwnedWorker))
+        : records;
+      if (conflicting.length > 0) {
+        const summary = conflicting.map((r) => `${r.type ?? "RECORD"} ${r.name ?? hostname}`).join(", ");
+        const message = `DNS conflict for "${hostname}": existing record(s) found (${summary}) that cannot be attributed to verified Worker "${workerName}".`;
+        checks.push({ name: "dns-conflict", ok: false, detail: message });
+        issues.push({
+          code: "target_conflict",
+          message,
+          remediation: "Choose an unused subdomain or inspect the existing DNS records manually. RssSpool will not overwrite unverified DNS records.",
+        });
+      } else {
+        checks.push({
+          name: "dns-conflict",
+          ok: true,
+          detail: `Existing DNS record(s) for ${hostname} match verified Worker "${workerName}" (${verifiedOwnedWorker.id})`,
+        });
+      }
+    } else {
+      checks.push({ name: "dns-conflict", ok: true, detail: `No conflicting DNS records found for ${hostname}` });
+    }
+  } catch (error) {
+    const kind = classifyCfError(error);
+    const message = kind === "forbidden"
+      ? "Missing permission to inspect DNS records (DNS:Read required)."
+      : `Failed to inspect DNS records for ${hostname}: ${redactText(error.message)}`;
+    checks.push({ name: "dns-conflict", ok: false, detail: message });
+    issues.push({
+      code: kind === "forbidden" ? "forbidden" : "dns_error",
+      message,
+      remediation: "Grant DNS:Read permission for the target zone and retry.",
+    });
+  }
+
+  if (r2Buckets !== null) {
+    try {
+      let existingBucket = r2Buckets.find((bucket) => bucket?.name === bucketName) ?? null;
+      if (!existingBucket) {
+        existingBucket = await cf.getR2Bucket(accountId, bucketName);
+      }
+      remote.bucket = existingBucket;
+      if (existingBucket) {
+        const hasImmutableR2Proof = isOwnedState &&
+          stateRecord.state.r2Created === true &&
+          isNonEmptyString(stateRecord.state.r2CreationDate) &&
+          isNonEmptyString(existingBucket.creation_date) &&
+          existingBucket.creation_date === stateRecord.state.r2CreationDate;
+
+        if (!hasImmutableR2Proof) {
+          const message = `R2 bucket conflict: "${bucketName}" already exists and its creation_date cannot be verified against this project's deployment record.`;
+          checks.push({ name: "r2-conflict", ok: false, detail: message });
+          issues.push({
+            code: "target_conflict",
+            message,
+            remediation: "Inspect the existing R2 bucket manually. RssSpool will not adopt an existing bucket by name alone or when creation_date is missing.",
+          });
+        } else {
+          try {
+            const [managed, customDomains] = await Promise.all([
+              cf.getR2ManagedDomain(accountId, bucketName),
+              cf.listR2CustomDomains(accountId, bucketName),
+            ]);
+            if (managed.enabled === true || customDomains.length > 0) {
+              remote.r2Public = true;
+              const message = `R2 bucket "${bucketName}" has public access enabled (r2.dev or custom domain). RssSpool requires a private R2 bucket.`;
+              checks.push({ name: "r2-privacy", ok: false, detail: message });
+              issues.push({
+                code: "r2_not_private",
+                message,
+                remediation: "Disable public r2.dev and R2 custom domain access on the bucket in the Cloudflare Dashboard.",
+              });
+            } else {
+              checks.push({ name: "r2-conflict", ok: true, detail: `Verified private R2 bucket "${bucketName}"` });
+            }
+          } catch (privacyError) {
+            const kind = classifyCfError(privacyError);
+            const message = kind === "forbidden"
+              ? `Cannot verify R2 bucket "${bucketName}" privacy due to missing permissions.`
+              : `Cannot verify R2 bucket "${bucketName}" privacy (${redactText(privacyError.message)}).`;
+            checks.push({ name: "r2-privacy", ok: false, detail: message });
+            issues.push({
+              code: kind === "forbidden" ? "forbidden" : "r2_privacy_unverified",
+              message,
+              remediation: "Grant Workers R2 Storage:Read/Edit permissions and confirm r2.dev and custom domains are disabled on the bucket before retrying.",
+            });
+          }
+        }
+      } else if (isOwnedState && stateRecord.state.r2Created && stateRecord.state.workerDeployed) {
+        const message = `Recorded R2 bucket "${bucketName}" was not found in account "${accountId}".`;
+        checks.push({ name: "r2-conflict", ok: false, detail: message });
+        issues.push({
+          code: "target_conflict",
+          message,
+          remediation: "Inspect your Cloudflare R2 buckets manually before redeploying.",
+        });
+      } else {
+        checks.push({ name: "r2-conflict", ok: true, detail: `R2 bucket name "${bucketName}" is available` });
+      }
+    } catch (error) {
+      const kind = classifyCfError(error);
+      const message = `Failed to inspect R2 bucket "${bucketName}": ${redactText(error.message)}`;
+      checks.push({ name: "r2-conflict", ok: false, detail: message });
+      issues.push({
+        code: kind === "forbidden" ? "forbidden" : "r2_error",
+        message,
+        remediation: "Verify R2 permissions and retry.",
+      });
+    }
+  }
+
+  try {
+    const namespaces = await cf.listDurableObjectNamespaces(accountId);
+    const matchedDo = namespaces.filter((ns) => ns?.script === workerName);
+    remote.doNamespaces = matchedDo;
+    if (matchedDo.length > 0) {
+      if (!verifiedOwnedWorker) {
+        const message = `Durable Object namespace conflict: namespace already exists for Worker "${workerName}" without verified Worker ownership.`;
+        checks.push({ name: "do-conflict", ok: false, detail: message });
+        issues.push({
+          code: "target_conflict",
+          message,
+          remediation: "Inspect existing Durable Object namespaces manually. RssSpool will not adopt legacy or external Durable Objects.",
+        });
+      } else if (matchedDo.some((ns) => ns.class === durableObjectClassName && ns.use_sqlite === false)) {
+        const message = `Durable Object "${durableObjectClassName}" for "${workerName}" does not use SQLite storage.`;
+        checks.push({ name: "do-conflict", ok: false, detail: message });
+        issues.push({
+          code: "target_conflict",
+          message,
+          remediation: "v1.0 requires a fresh SQLite-backed Publisher Durable Object. Migration from pre-v1.0 legacy DOs is not supported.",
+        });
+      } else {
+        checks.push({ name: "do-conflict", ok: true, detail: `Verified SQLite Durable Object "${durableObjectClassName}" for "${workerName}"` });
+      }
+    } else {
+      checks.push({ name: "do-conflict", ok: true, detail: `No conflicting Durable Object namespaces found for "${workerName}"` });
+    }
+  } catch (error) {
+    const kind = classifyCfError(error);
+    if (kind === "forbidden") {
+      warnings.push("Durable Object namespace list permission unavailable; skipped pre-check.");
+    } else {
+      warnings.push(`Could not list Durable Object namespaces: ${redactText(error.message)}`);
+    }
+  }
+
+  return remote;
+}
+
 async function inspectPreflight({
   cwd,
   env,
@@ -373,7 +752,7 @@ async function inspectPreflight({
   let projectInputs = null;
   try {
     projectInputs = await loadValidatedProjectInputs(cwd);
-    checks.push({ name: "project-config", ok: true, detail: `Validated rssspool.feed.json, rssspool.json, and custom.css` });
+    checks.push({ name: "project-config", ok: true, detail: "Validated rssspool.feed.json, rssspool.json, and custom.css" });
     warnings.push(...checkProjectHygiene(projectInputs.rawConfig));
   } catch (error) {
     const message = redactText(error.message, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN]);
@@ -413,6 +792,16 @@ async function inspectPreflight({
       ok: true,
       detail: `Recorded deployment for ${stateRecord.state.hostname} (worker: ${stateRecord.state.workerName}, bucket: ${stateRecord.state.bucketName}, stage: ${stateRecord.state.stage})`,
     });
+    const trusted = await readTrustedTarget(stateRecord.state.projectId, env);
+    if (trusted && !trustedTargetMatchesState(trusted, stateRecord.state)) {
+      const message = "Project deployment state does not match the out-of-project trusted target record.";
+      checks.push({ name: "trusted-target", ok: false, detail: message });
+      issues.push({
+        code: "target_conflict",
+        message,
+        remediation: "Inspect .rssspool-state/deploy.json for tampering or unexpected edits before proceeding.",
+      });
+    }
   } else {
     checks.push({ name: "deploy-state", ok: true, detail: "No prior deployment recorded (fresh setup)" });
   }
@@ -798,9 +1187,10 @@ async function inspectPreflight({
 
   let workerName = null;
   let bucketName = null;
-  const remote = {
+  let remote = {
     dnsRecords: [],
     worker: null,
+    customDomain: null,
     bucket: null,
     doNamespaces: [],
     r2Public: false,
@@ -810,196 +1200,19 @@ async function inspectPreflight({
     const derived = deriveResourceNames(hostname);
     workerName = stateRecord.status === "valid" ? stateRecord.state.workerName : derived.workerName;
     bucketName = stateRecord.status === "valid" ? stateRecord.state.bucketName : derived.bucketName;
-    const isOwnedState = stateRecord.status === "valid" &&
-      stateRecord.state.accountId === selectedAccount.id &&
-      stateRecord.state.zoneId === matchedZone.id &&
-      stateRecord.state.hostname === hostname;
-
-    try {
-      const records = await cf.listDnsRecords(matchedZone.id, hostname, selectedAccount.id);
-      remote.dnsRecords = records;
-      if (records.length > 0) {
-        const ownedDeployed = isOwnedState && stateRecord.state.workerDeployed;
-        const conflicting = ownedDeployed
-          ? records.filter((record) => !isWorkerCustomDomainRecord(record, stateRecord.state))
-          : records;
-        if (conflicting.length > 0) {
-          const summary = conflicting.map((r) => `${r.type ?? "RECORD"} ${r.name ?? hostname}`).join(", ");
-          const message = `DNS conflict for "${hostname}": existing record(s) found (${summary}) that cannot be attributed to this RssSpool project.`;
-          checks.push({ name: "dns-conflict", ok: false, detail: message });
-          issues.push({
-            code: "target_conflict",
-            message,
-            remediation: "Choose an unused subdomain or inspect the existing DNS records manually. RssSpool will not overwrite existing DNS records.",
-          });
-        } else {
-          checks.push({ name: "dns-conflict", ok: true, detail: `Existing DNS record for ${hostname} matches recorded Worker custom domain` });
-        }
-      } else {
-        checks.push({ name: "dns-conflict", ok: true, detail: `No conflicting DNS records found for ${hostname}` });
-      }
-    } catch (error) {
-      const kind = classifyCfError(error);
-      const message = kind === "forbidden"
-        ? "Missing permission to inspect DNS records (DNS:Read required)."
-        : `Failed to inspect DNS records for ${hostname}: ${redactText(error.message)}`;
-      checks.push({ name: "dns-conflict", ok: false, detail: message });
-      issues.push({
-        code: kind === "forbidden" ? "forbidden" : "dns_error",
-        message,
-        remediation: "Grant DNS:Read permission for the target zone and retry.",
-      });
-    }
-
-    try {
-      let existingWorker = await cf.getWorker(selectedAccount.id, workerName);
-      if (!existingWorker) {
-        const allWorkers = await cf.listWorkers(selectedAccount.id);
-        existingWorker = allWorkers.find((item) => item?.name === workerName || item?.id === workerName) ?? null;
-      }
-      remote.worker = existingWorker;
-      const canReuseWorker = isOwnedState && (
-        stateRecord.state.workerDeployed ||
-        stateRecord.state.stage === "deploy_worker" ||
-        stateRecord.state.stage === "worker_deployed" ||
-        stateRecord.state.stage === "complete" ||
-        stateRecord.state.stage === "accepted"
-      );
-      if (existingWorker) {
-        const idMismatch = Boolean(stateRecord.state?.workerId && existingWorker.id && existingWorker.id !== stateRecord.state.workerId);
-        if (!canReuseWorker || idMismatch) {
-          const message = `Worker conflict: "${workerName}" already exists in account "${selectedAccount.id}" and cannot be verified as owned by this project.`;
-          checks.push({ name: "worker-conflict", ok: false, detail: message });
-          issues.push({
-            code: "target_conflict",
-            message,
-            remediation: "Inspect the existing Worker manually. RssSpool will not adopt or overwrite an existing Worker by name alone.",
-          });
-        } else {
-          checks.push({ name: "worker-conflict", ok: true, detail: `Verified ownership of existing Worker "${workerName}"` });
-        }
-      } else if (isOwnedState && stateRecord.state.workerDeployed) {
-        const message = `Recorded Worker "${workerName}" was not found in account "${selectedAccount.id}".`;
-        checks.push({ name: "worker-conflict", ok: false, detail: message });
-        issues.push({
-          code: "target_conflict",
-          message,
-          remediation: "Inspect your Cloudflare account manually before recreating or moving resources to avoid losing episode history.",
-        });
-      } else {
-        checks.push({ name: "worker-conflict", ok: true, detail: `Worker name "${workerName}" is available` });
-      }
-    } catch (error) {
-      const kind = classifyCfError(error);
-      const message = kind === "forbidden"
-        ? "Missing permission to inspect Workers (Workers Scripts:Read/Edit required)."
-        : `Failed to inspect Worker "${workerName}": ${redactText(error.message)}`;
-      checks.push({ name: "worker-conflict", ok: false, detail: message });
-      issues.push({
-        code: kind === "forbidden" ? "forbidden" : "worker_error",
-        message,
-        remediation: "Grant Workers Scripts:Edit (or Read for doctor) permission and retry.",
-      });
-    }
-
-    if (r2Buckets !== null) {
-      try {
-        let existingBucket = r2Buckets.find((bucket) => bucket?.name === bucketName) ?? null;
-        if (!existingBucket) {
-          existingBucket = await cf.getR2Bucket(selectedAccount.id, bucketName);
-        }
-        remote.bucket = existingBucket;
-        const canReuseBucket = isOwnedState && stateRecord.state.r2Created === true;
-        if (existingBucket) {
-          const dateMismatch = Boolean(
-            stateRecord.state?.r2CreationDate &&
-            existingBucket.creation_date &&
-            existingBucket.creation_date !== stateRecord.state.r2CreationDate
-          );
-          if (!canReuseBucket || dateMismatch) {
-            const message = `R2 bucket conflict: "${bucketName}" already exists and cannot be verified as owned by this project.`;
-            checks.push({ name: "r2-conflict", ok: false, detail: message });
-            issues.push({
-              code: "target_conflict",
-              message,
-              remediation: "Inspect the existing R2 bucket manually. RssSpool will not adopt an existing bucket by name alone.",
-            });
-          } else {
-            const [managed, customDomains] = await Promise.all([
-              cf.getR2ManagedDomain(selectedAccount.id, bucketName).catch(() => null),
-              cf.listR2CustomDomains(selectedAccount.id, bucketName).catch(() => []),
-            ]);
-            if (managed?.enabled === true || customDomains.length > 0) {
-              remote.r2Public = true;
-              const message = `R2 bucket "${bucketName}" has public access enabled (r2.dev or custom domain). RssSpool requires a private R2 bucket.`;
-              checks.push({ name: "r2-privacy", ok: false, detail: message });
-              issues.push({
-                code: "r2_not_private",
-                message,
-                remediation: "Disable public r2.dev and R2 custom domain access on the bucket in the Cloudflare Dashboard.",
-              });
-            } else {
-              checks.push({ name: "r2-conflict", ok: true, detail: `Verified private R2 bucket "${bucketName}"` });
-            }
-          }
-        } else if (isOwnedState && stateRecord.state.r2Created && stateRecord.state.workerDeployed) {
-          const message = `Recorded R2 bucket "${bucketName}" was not found in account "${selectedAccount.id}".`;
-          checks.push({ name: "r2-conflict", ok: false, detail: message });
-          issues.push({
-            code: "target_conflict",
-            message,
-            remediation: "Inspect your Cloudflare R2 buckets manually before redeploying.",
-          });
-        } else {
-          checks.push({ name: "r2-conflict", ok: true, detail: `R2 bucket name "${bucketName}" is available` });
-        }
-      } catch (error) {
-        const kind = classifyCfError(error);
-        const message = `Failed to inspect R2 bucket "${bucketName}": ${redactText(error.message)}`;
-        checks.push({ name: "r2-conflict", ok: false, detail: message });
-        issues.push({
-          code: kind === "forbidden" ? "forbidden" : "r2_error",
-          message,
-          remediation: "Verify R2 permissions and retry.",
-        });
-      }
-    }
-
-    try {
-      const namespaces = await cf.listDurableObjectNamespaces(selectedAccount.id);
-      const matchedDo = namespaces.filter((ns) => ns?.script === workerName);
-      remote.doNamespaces = matchedDo;
-      if (matchedDo.length > 0) {
-        if (!isOwnedState || !stateRecord.state.workerDeployed) {
-          const message = `Durable Object namespace conflict: namespace already exists for Worker "${workerName}" without a matching deployment record.`;
-          checks.push({ name: "do-conflict", ok: false, detail: message });
-          issues.push({
-            code: "target_conflict",
-            message,
-            remediation: "Inspect existing Durable Object namespaces manually. RssSpool will not adopt legacy or external Durable Objects.",
-          });
-        } else if (matchedDo.some((ns) => ns.class === durableObjectClassName && ns.use_sqlite === false)) {
-          const message = `Durable Object "${durableObjectClassName}" for "${workerName}" does not use SQLite storage.`;
-          checks.push({ name: "do-conflict", ok: false, detail: message });
-          issues.push({
-            code: "target_conflict",
-            message,
-            remediation: "v1.0 requires a fresh SQLite-backed Publisher Durable Object. Migration from pre-v1.0 legacy DOs is not supported.",
-          });
-        } else {
-          checks.push({ name: "do-conflict", ok: true, detail: `Verified SQLite Durable Object "${durableObjectClassName}" for "${workerName}"` });
-        }
-      } else {
-        checks.push({ name: "do-conflict", ok: true, detail: `No conflicting Durable Object namespaces found for "${workerName}"` });
-      }
-    } catch (error) {
-      const kind = classifyCfError(error);
-      if (kind === "forbidden") {
-        warnings.push("Durable Object namespace list permission unavailable; skipped pre-check.");
-      } else {
-        warnings.push(`Could not list Durable Object namespaces: ${redactText(error.message)}`);
-      }
-    }
+    remote = await verifyTargetResources({
+      cf,
+      accountId: selectedAccount.id,
+      zoneId: matchedZone.id,
+      hostname,
+      workerName,
+      bucketName,
+      stateRecord,
+      r2Buckets,
+      checks,
+      issues,
+      warnings,
+    });
   }
 
   let localPublishToken = null;
@@ -1046,6 +1259,63 @@ async function inspectPreflight({
     envPublishToken,
     localPublishToken,
   };
+}
+
+async function reverifyBeforeWrite({ cf, report }) {
+  const recheckChecks = [];
+  const recheckIssues = [];
+  const recheckWarnings = [];
+  const r2Buckets = await cf.listR2Buckets(report.account.id);
+  const liveRemote = await verifyTargetResources({
+    cf,
+    accountId: report.account.id,
+    zoneId: report.zone.id,
+    hostname: report.hostname,
+    workerName: report.workerName,
+    bucketName: report.bucketName,
+    stateRecord: report.stateRecord,
+    r2Buckets,
+    checks: recheckChecks,
+    issues: recheckIssues,
+    warnings: recheckWarnings,
+  });
+
+  if (recheckIssues.length > 0) {
+    return { ok: false, issues: recheckIssues, remote: liveRemote };
+  }
+
+  const approvedHadBucket = Boolean(report.remote.bucket);
+  const liveHasBucket = Boolean(liveRemote.bucket);
+  if (approvedHadBucket !== liveHasBucket) {
+    return {
+      ok: false,
+      issues: [{
+        code: "state_drift",
+        message: `R2 bucket "${report.bucketName}" state changed between approval and deployment.`,
+        remediation: "Re-run `npm run doctor` and inspect your Cloudflare account before retrying.",
+      }],
+      remote: liveRemote,
+    };
+  }
+
+  const approvedHadWorker = Boolean(report.remote.worker);
+  const liveHasWorker = Boolean(liveRemote.worker);
+  if (
+    approvedHadWorker !== liveHasWorker ||
+    (approvedHadWorker && report.remote.worker.id !== liveRemote.worker.id)
+  ) {
+    return {
+      ok: false,
+      issues: [{
+        code: "state_drift",
+        message: `Worker "${report.workerName}" state changed between approval and deployment.`,
+        remediation: "Re-run `npm run doctor` and inspect your Cloudflare account before retrying.",
+      }],
+      remote: liveRemote,
+    };
+  }
+
+  return { ok: true, issues: [], remote: liveRemote };
 }
 
 function printPreflightReport(report, stdout, stderr) {
@@ -1111,7 +1381,7 @@ export async function executePublishRequest({
   stderr = process.stderr,
 } = {}) {
   const normalizedHost = validateHostname(hostname);
-  if (typeof token !== "string" || !token) {
+  if (!isNonEmptyString(token)) {
     writeLine(stderr, "Manual publish token is missing. Refusing to send an unauthenticated publish request.");
     writeLine(stderr, 'Next step: Set RSSSPOOL_PUBLISH_TOKEN or run "npm run deploy -- --rotate-publish-token" after verifying your target.');
     return { ok: false, code: 1, reason: "missing_token" };
@@ -1370,6 +1640,24 @@ export async function runDeploy({
     prompter?.close();
   }
 
+  let preWriteCheck;
+  try {
+    preWriteCheck = await reverifyBeforeWrite({ cf, report });
+  } catch (error) {
+    writeLine(stderr, `Pre-write verification failed: ${redactText(error.message, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN])}`);
+    writeLine(stderr, "No Cloudflare resources were created or modified.");
+    return 1;
+  }
+
+  if (!preWriteCheck.ok) {
+    writeLine(stderr, "Target state changed or failed verification before writing. Aborting without modifying Cloudflare resources:");
+    for (const issue of preWriteCheck.issues) {
+      writeLine(stderr, `  - ${issue.message}`);
+      writeLine(stderr, `    Next step: ${issue.remediation}`);
+    }
+    return 1;
+  }
+
   let state = await writeDeployState(cwd, {
     projectId: existingState?.projectId ?? randomUUID(),
     accountId: report.account.id,
@@ -1379,11 +1667,13 @@ export async function runDeploy({
     hostname: report.hostname,
     workerName: report.workerName,
     bucketName: report.bucketName,
-    r2Created: Boolean(existingState?.r2Created && report.remote.bucket),
-    r2CreationDate: report.remote.bucket?.creation_date ?? existingState?.r2CreationDate ?? null,
-    workerDeployed: Boolean(existingState?.workerDeployed && report.remote.worker),
-    workerId: report.remote.worker?.id ?? existingState?.workerId ?? null,
-    secretRegistered: Boolean(existingState?.secretRegistered && !rotatePublishToken),
+    r2Created: Boolean(existingState?.r2Created && preWriteCheck.remote.bucket),
+    r2CreationDate: preWriteCheck.remote.bucket?.creation_date ?? existingState?.r2CreationDate ?? null,
+    workerDeployed: Boolean(existingState?.workerDeployed && preWriteCheck.remote.worker),
+    workerId: preWriteCheck.remote.worker?.id ?? existingState?.workerId ?? null,
+    workerCreatedOn: preWriteCheck.remote.worker?.created_on ?? existingState?.workerCreatedOn ?? null,
+    customDomainId: preWriteCheck.remote.customDomain?.id ?? existingState?.customDomainId ?? null,
+    secretRegistered: Boolean(existingState?.secretRegistered),
     stage: "planned",
     rssspoolVersion: version,
   });
@@ -1399,6 +1689,7 @@ export async function runDeploy({
   let bundle = null;
   let tempSecrets = null;
   let publishToken = existingToken;
+  let generatedLocalTokenToPersist = null;
 
   try {
     bundle = await buildWorkerBundle({
@@ -1415,19 +1706,18 @@ export async function runDeploy({
     });
 
     stage = "ensure_r2";
-    if (!report.remote.bucket) {
-      const createdBucket = await cf.createR2Bucket(state.accountId, state.bucketName);
+    if (!preWriteCheck.remote.bucket) {
+      let createdBucket = await cf.createR2Bucket(state.accountId, state.bucketName);
+      if (!isNonEmptyString(createdBucket?.creation_date)) {
+        createdBucket = await cf.getR2Bucket(state.accountId, state.bucketName);
+      }
+      if (!isNonEmptyString(createdBucket?.creation_date)) {
+        throw new Error(`Created R2 bucket "${state.bucketName}" did not return creation_date; cannot establish verified bucket ownership.`);
+      }
       state = await writeDeployState(cwd, {
         ...state,
         r2Created: true,
-        r2CreationDate: createdBucket?.creation_date ?? null,
-        stage: "r2_ready",
-      });
-    } else if (!state.r2Created) {
-      state = await writeDeployState(cwd, {
-        ...state,
-        r2Created: true,
-        r2CreationDate: report.remote.bucket.creation_date ?? state.r2CreationDate,
+        r2CreationDate: createdBucket.creation_date,
         stage: "r2_ready",
       });
     }
@@ -1436,11 +1726,9 @@ export async function runDeploy({
     if (needsSecretRegistration) {
       if (report.envPublishToken) {
         publishToken = report.envPublishToken;
-      } else if (!rotatePublishToken && report.localPublishToken) {
-        publishToken = report.localPublishToken;
       } else {
         publishToken = generatePublishToken();
-        await writeLocalPublishSecret(state, publishToken, env);
+        generatedLocalTokenToPersist = publishToken;
       }
       tempSecrets = await createTempSecretsFile(cwd, publishToken);
     }
@@ -1454,26 +1742,43 @@ export async function runDeploy({
       dryRun: false,
     });
 
-    let remoteWorker = null;
-    try {
-      remoteWorker = await cf.getWorker(state.accountId, state.workerName);
-    } catch {
-      remoteWorker = null;
+    if (generatedLocalTokenToPersist) {
+      await writeLocalPublishSecret(state, generatedLocalTokenToPersist, env);
+    }
+
+    stage = "verify_worker";
+    const remoteWorker = await cf.getWorker(state.accountId, state.workerName);
+    if (!remoteWorker || !isNonEmptyString(remoteWorker.id)) {
+      throw new Error(`Could not confirm immutable Worker ID for "${state.workerName}" after deployment.`);
+    }
+    const postDomainCheck = findMatchingWorkerCustomDomain(remoteWorker, state.hostname, state.zoneId, null);
+    if (postDomainCheck.status !== "verified") {
+      throw new Error(`Could not confirm custom domain "${state.hostname}" attachment on Worker "${state.workerName}" after deployment.`);
     }
 
     state = await writeDeployState(cwd, {
       ...state,
       workerDeployed: true,
-      workerId: remoteWorker?.id ?? state.workerId,
+      workerId: remoteWorker.id,
+      workerCreatedOn: isNonEmptyString(remoteWorker.created_on) ? remoteWorker.created_on : state.workerCreatedOn,
+      customDomainId: isNonEmptyString(postDomainCheck.domain?.id) ? postDomainCheck.domain.id : state.customDomainId,
       secretRegistered: true,
       stage: "worker_deployed",
     });
+
+    if (generatedLocalTokenToPersist) {
+      await writeLocalPublishSecret(state, generatedLocalTokenToPersist, env);
+    }
+    await writeTrustedTarget(state, env);
   } catch (error) {
     const safeMessage = redactText(error.message, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN, publishToken]);
     writeLine(stderr, `Deployment failed at stage "${stage}": ${safeMessage}`);
     writeLine(stderr, `Created/verified resources: ${createdSummary()}`);
+    if (rotatePublishToken && stage !== "verify_worker") {
+      writeLine(stderr, "The previous local PUBLISH_TOKEN was preserved unchanged.");
+    }
     writeLine(stderr, "Any previously published site remains unchanged.");
-    writeLine(stderr, 'Next step: Resolve the issue above and re-run "npm run deploy" to resume safely using verified resources.');
+    writeLine(stderr, 'Next step: Resolve the issue above and re-run "npm run deploy" (or inspect your Cloudflare Dashboard if the failure occurred during Worker upload).');
     return 1;
   } finally {
     if (tempSecrets) await tempSecrets.cleanup();
@@ -1523,8 +1828,15 @@ export async function runSync({
   }
 
   const state = stateRecord.state;
+  const trusted = await readTrustedTarget(state.projectId, env);
+  if (trusted && !trustedTargetMatchesState(trusted, state)) {
+    writeLine(stderr, "Project deployment state does not match the out-of-project trusted target record. Refusing to send PUBLISH_TOKEN.");
+    writeLine(stderr, "Next step: Inspect .rssspool-state/deploy.json for unauthorized edits before running sync.");
+    return 1;
+  }
+
+  let requested = null;
   if (domain !== undefined) {
-    let requested;
     try {
       requested = validateHostname(domain);
     } catch (error) {
@@ -1533,7 +1845,7 @@ export async function runSync({
     }
     if (requested !== state.hostname) {
       writeLine(stderr, `Destination mismatch: project is deployed to "${state.hostname}", not "${requested}". Refusing to send PUBLISH_TOKEN.`);
-      writeLine(stderr, `Next step: Run "npm run sync" without changing the domain, or deploy the new domain in its own project.`);
+      writeLine(stderr, "Next step: Run \"npm run sync\" without changing the domain, or deploy the new domain in its own project.");
       return 1;
     }
   }
@@ -1546,10 +1858,18 @@ export async function runSync({
     return 1;
   }
 
+  if (envToken) {
+    if (!trusted && !requested) {
+      writeLine(stderr, "Using RSSSPOOL_PUBLISH_TOKEN without an out-of-project trusted target record requires an explicit --domain <hostname> to prevent sending the token to a tampered project state.");
+      writeLine(stderr, `Next step: Run "npm run sync -- --domain ${state.hostname}" after confirming the destination.`);
+      return 1;
+    }
+  }
+
   const token = envToken ?? await readLocalPublishSecret(state, env);
   if (!token) {
     writeLine(stderr, "Manual publish token is not available locally. Refusing to publish without authentication or silently rotate the secret.");
-    writeLine(stderr, 'Next step: Set RSSSPOOL_PUBLISH_TOKEN or run "npm run deploy -- --rotate-publish-token" after verifying your target.');
+    writeLine(stderr, 'Next step: Set RSSSPOOL_PUBLISH_TOKEN (with --domain <hostname> in CI) or run "npm run deploy -- --rotate-publish-token" after verifying your target.');
     return 1;
   }
 

@@ -199,11 +199,14 @@ function extractResultList(payload) {
   return [];
 }
 
-function extractResultObject(payload) {
-  if (payload && typeof payload === "object" && "result" in payload && payload.result && typeof payload.result === "object") {
-    return payload.result;
+function extractResultObject(payload, commandLabel) {
+  const candidate = payload && typeof payload === "object" && !Array.isArray(payload) && "result" in payload
+    ? payload.result
+    : payload;
+  if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
+    throw new CfCommandError(`Unexpected JSON object response from cf ${commandLabel}.`);
   }
-  return payload;
+  return candidate;
 }
 
 export function createCfClient({ cwd = process.cwd(), env = process.env, runner } = {}) {
@@ -356,7 +359,7 @@ export function createCfClient({ cwd = process.cwd(), env = process.env, runner 
     async getWorker(accountId, workerName) {
       try {
         const { stdout } = await execCf(["workers", "get", workerName, "-q"], { accountId });
-        return extractResultObject(parseJsonPayload(stdout, "workers get"));
+        return extractResultObject(parseJsonPayload(stdout, "workers get"), "workers get");
       } catch (error) {
         if (classifyCfError(error) === "not_found") return null;
         throw error;
@@ -365,13 +368,22 @@ export function createCfClient({ cwd = process.cwd(), env = process.env, runner 
 
     async listR2Buckets(accountId) {
       const { stdout } = await execCf(["r2", "buckets", "list", "--per-page", "100", "-q"], { accountId });
-      return extractResultList(parseJsonPayload(stdout, "r2 buckets list"));
+      const parsed = parseJsonPayload(stdout, "r2 buckets list");
+      if (
+        !Array.isArray(parsed) &&
+        !Array.isArray(parsed?.result) &&
+        !Array.isArray(parsed?.buckets) &&
+        !Array.isArray(parsed?.result?.buckets)
+      ) {
+        throw new CfCommandError("Unexpected JSON response from cf r2 buckets list.");
+      }
+      return extractResultList(parsed);
     },
 
     async getR2Bucket(accountId, bucketName) {
       try {
         const { stdout } = await execCf(["r2", "buckets", "get", bucketName, "-q"], { accountId });
-        return extractResultObject(parseJsonPayload(stdout, "r2 buckets get"));
+        return extractResultObject(parseJsonPayload(stdout, "r2 buckets get"), "r2 buckets get");
       } catch (error) {
         if (classifyCfError(error) === "not_found") return null;
         throw error;
@@ -380,33 +392,32 @@ export function createCfClient({ cwd = process.cwd(), env = process.env, runner 
 
     async createR2Bucket(accountId, bucketName) {
       const { stdout } = await execCf(["r2", "buckets", "create", "--name", bucketName, "-q"], { accountId });
-      return extractResultObject(parseJsonPayload(stdout, "r2 buckets create"));
+      return extractResultObject(parseJsonPayload(stdout, "r2 buckets create"), "r2 buckets create");
     },
 
     async getR2ManagedDomain(accountId, bucketName) {
-      try {
-        const { stdout } = await execCf(["r2", "buckets", "domains", "managed", "get", bucketName, "-q"], { accountId });
-        return extractResultObject(parseJsonPayload(stdout, "r2 buckets domains managed get"));
-      } catch (error) {
-        if (classifyCfError(error) === "not_found") return null;
-        throw error;
+      const { stdout } = await execCf(["r2", "buckets", "domains", "managed", "get", bucketName, "-q"], { accountId });
+      const parsed = extractResultObject(
+        parseJsonPayload(stdout, "r2 buckets domains managed get"),
+        "r2 buckets domains managed get"
+      );
+      if (typeof parsed.enabled !== "boolean") {
+        throw new CfCommandError("Unexpected JSON response from cf r2 buckets domains managed get.");
       }
+      return parsed;
     },
 
     async listR2CustomDomains(accountId, bucketName) {
-      try {
-        const { stdout } = await execCf(
-          ["r2", "buckets", "domains", "custom", "list", "--bucket-name", bucketName, "-q"],
-          { accountId }
-        );
-        const parsed = parseJsonPayload(stdout, "r2 buckets domains custom list");
-        if (Array.isArray(parsed?.domains)) return parsed.domains;
-        if (Array.isArray(parsed?.result?.domains)) return parsed.result.domains;
-        return extractResultList(parsed);
-      } catch (error) {
-        if (classifyCfError(error) === "not_found") return [];
-        throw error;
-      }
+      const { stdout } = await execCf(
+        ["r2", "buckets", "domains", "custom", "list", "--bucket-name", bucketName, "-q"],
+        { accountId }
+      );
+      const parsed = parseJsonPayload(stdout, "r2 buckets domains custom list");
+      if (Array.isArray(parsed)) return parsed;
+      if (Array.isArray(parsed?.domains)) return parsed.domains;
+      if (Array.isArray(parsed?.result?.domains)) return parsed.result.domains;
+      if (Array.isArray(parsed?.result)) return parsed.result;
+      throw new CfCommandError("Unexpected JSON response from cf r2 buckets domains custom list.");
     },
 
     async listDurableObjectNamespaces(accountId) {

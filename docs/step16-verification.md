@@ -10,7 +10,7 @@
   - ビルド：`esbuild@0.28.2` により番組内一時ディレクトリ `.rssspool-build-*` に Build Output Specification v1（`.cloudflare/output/v1/`）を出力し、`rssspool.json`・`custom.css`・`src/style.css` を純粋なデータモジュールとして同梱。`node_modules` は書き換えない。
   - 配布物（`npm pack`）：16 ファイル（圧縮約 55.9 kB / 展開約 222.0 kB）。`src/worker.js`、テスト、開発用資料、シークレット、生成物は含まない。
 - 自動テスト結果：
-  - `npm test`：59 件成功（模擬 `cf` と模擬 HTTP による未認証、権限不足、ローカル `cf` 欠落時の PATH 回避、DNS/Worker/R2/DO 衝突、`--yes` 時の衝突保護、公開済み R2 拒否、不完全状態ファイル保護、対話ログイン・アカウント選択・費用案内・承認/中止、途中失敗からの安全再開、同一版再デプロイ、`--rotate-publish-token`、環境入力 `RSSSPOOL_PUBLISH_TOKEN` の非永続化、リダイレクト拒否、200/202/409/401/422/502/通信失敗の各応答・終了コード、秘密漏えい防止を含む）
+  - `npm test`：64 件成功（模擬 `cf` と模擬 HTTP による未認証、権限不足、ローカル `cf` 欠落時の PATH 回避、DNS/Worker/R2/DO 衝突、`--yes` 時の衝突保護、公開済み R2・非公開確認不能・`creation_date` 欠落の停止、`deploy_worker` 途中失敗後の同名 Worker 上書き防止とデプロイ後 `workers get` 失敗の検出、Worker `references.domains`＋`meta.origin_worker_id` 照合・承認後の状態変化（TOCTOU）検出、不完全状態ファイル保護、対話ログイン・アカウント選択・費用案内・承認/中止、途中失敗からの安全再開、同一版再デプロイ、`--rotate-publish-token` 失敗時の既存ローカル秘密保持、環境入力 `RSSSPOOL_PUBLISH_TOKEN` の非永続化とプロジェクト外信頼済み宛先・`--domain` 照合、リダイレクト拒否、200/202/409/401/422/502/通信失敗の各応答・終了コード、秘密漏えい防止を含む）
   - `npm run test:workers`：67 件成功（ベンチマーク 2 件＋サイト 65 件）
   - `npm run pagination:verify`：1 件成功
   - `openspec validate --all --strict`：全件成功
@@ -24,6 +24,7 @@
 
 以下はローカル検証では確認できないため、Cloudflare Free の専用検証先で実測・確認する必要がある。
 
+- `cf@1.4.0` の `cf workers get` 実応答（`id`、`created_on`、`references.domains` の `id`/`hostname`/`zone_id`）、`cf dns records list` の `meta.origin_worker_id`、`cf r2 buckets create`/`get` の `creation_date`、および `cf r2 buckets domains managed get`/`custom list` の実応答形式が再デプロイ照合と一致すること
 - `cf@1.4.0` の Build Output Specification v1（`exports.Publisher` による宣言的 `storage: "sqlite"`）で新規環境に SQLite 付き Durable Object が作成され、同一版の再デプロイで SQLite 内の過去回・公開版情報が保持されること
 - `cf r2 buckets create` で作成した非公開 R2 バケットに `r2.dev`・カスタムドメインが付かず、`cf deploy --prebuilt --provision=false --secrets-file ...` で独自ドメイン・Cron（`*/15 * * * *`）・`workers.dev` 無効・プレビュー URL 無効・`PUBLISH_TOKEN` 登録が一貫して反映されること
 - 最小権限 API トークン（または `cf auth login` OAuth）での初回構築、手動 `npm run sync`、実 Cron による定期同期、21 件以上の分割公開（HTTP 202 + Alarm 完了）の成立
@@ -99,7 +100,7 @@ rm -rf "$WORK_DIR/show/dist"
   - Durable Objects 名前空間 `Publisher` が SQLite バックエンドであること
   - Worker の `workers.dev` とプレビュー URL が無効であること
   - Cron トリガー `*/15 * * * *` が設定されていること
-- 配信元 RSS を更新して手動 `npm run sync` を実行し、反映を確認する。さらに RSS を更新し、15 分後の実 Cron で自動反映されることを確認する。
+- 配信元 RSS を更新して手動 `npm run sync` を実行し、反映を確認する（別環境で `RSSSPOOL_PUBLISH_TOKEN` を使う場合は `npm run sync -- --domain "$TEST_DOMAIN"` のように独立した明示宛先を指定する）。さらに RSS を更新し、15 分後の実 Cron で自動反映されることを確認する。
 
 ### 手順 C：過去回保持・CSS 変更・同一版再デプロイの確認（タスク 3.4）
 
@@ -137,6 +138,7 @@ R2 バケット内の検証用オブジェクトをすべて削除した後、�
 
 ```bash
 rm -f "${XDG_STATE_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}}/rssspool/secrets/${PROJECT_ID}.json"
+rm -f "${XDG_STATE_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}}/rssspool/secrets/targets/${PROJECT_ID}.json"
 rm -rf "$WORK_DIR"
 ```
 
