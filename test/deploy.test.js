@@ -507,7 +507,7 @@ test("buildWorkerBundle は node_modules を書き換えずに設定と CSS を�
       assert.match(cssBody, /#245abc/);
       assert.match(cssBody, /box-sizing/);
 
-      const epMatch = homeHtml.match(/href="(episodes\/[0-9a-f]{32}\.html)"/);
+      const epMatch = homeHtml.match(/href="([0-9a-f]{12}\.html)"/);
       assert.ok(epMatch);
       const epRes = await mf.dispatchFetch(`https://podcast.example.com/${epMatch[1]}`);
       assert.equal(epRes.status, 200);

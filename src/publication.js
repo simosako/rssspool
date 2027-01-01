@@ -1,7 +1,8 @@
 import { resolveSiteLanguage } from "./i18n.js";
-import { defaultPodcastLabel, episodePathPattern, episodeSocialImage, listPath, listPathPattern, paginate, visibleEpisodes } from "./site.js";
+import { isReservedEpisodePath, isValidEpisodePath, listPath, listPathPattern, redirectsEqual } from "./naming.js";
+import { defaultPodcastLabel, episodeSocialImage, paginate, visibleEpisodes } from "./site.js";
 
-export const htmlFormat = 3;
+export const htmlFormat = 4;
 
 const versionIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 
@@ -11,7 +12,7 @@ export function isVersionId(value) {
 
 export function isPublicPath(path) {
   return path === "index.html" || path === "style.css" ||
-    (typeof path === "string" && (episodePathPattern.test(path) || listPathPattern.test(path)));
+    (typeof path === "string" && (listPathPattern.test(path) || (isValidEpisodePath(path) && !isReservedEpisodePath(path))));
 }
 
 export function isOwnedKey(key, version) {
@@ -42,7 +43,19 @@ export function parseCurrent(raw) {
   return null;
 }
 
-export function buildManifest(version, fileOwners) {
+function validateManifestRedirects(redirects) {
+  if (!redirects || typeof redirects !== "object" || Array.isArray(redirects)) return null;
+  const entries = Object.entries(redirects);
+  if (entries.length > 10000) return null;
+  for (const [from, to] of entries) {
+    if (typeof to !== "string" || !from.startsWith("/") || !to.startsWith("/")) return null;
+    if (from.includes("//") || to.includes("//")) return null;
+    if (/[\p{Cc}\\%?#\s]/u.test(from) || /[\p{Cc}\\%?#\s]/u.test(to)) return null;
+  }
+  return { ...redirects };
+}
+
+export function buildManifest(version, fileOwners, redirects = {}) {
   if (!isVersionId(version)) throw new Error("Invalid version identifier");
   const versionIndex = new Map();
   const versions = [];
@@ -60,7 +73,12 @@ export function buildManifest(version, fileOwners) {
     }
     files[path] = index;
   }
-  return { format: 2, version, versions, files };
+  const manifest = { format: 2, version, versions, files };
+  if (Object.keys(redirects).length) {
+    if (!validateManifestRedirects(redirects)) throw new Error("Invalid manifest redirects");
+    manifest.redirects = redirects;
+  }
+  return manifest;
 }
 
 export function parseManifest(raw, expectedVersion) {
@@ -81,6 +99,7 @@ export function parseManifest(raw, expectedVersion) {
       return null;
     }
   }
+  if (parsed.redirects !== undefined && !validateManifestRedirects(parsed.redirects)) return null;
   return parsed;
 }
 
@@ -189,13 +208,14 @@ export function episodeFingerprint(format, info, episode, theme, html = htmlForm
   ]));
 }
 
-export async function planPublication({ version, format, htmlFormat: html = htmlFormat, info, episodes, theme, baseVersion, publishedFiles }) {
+export async function planPublication({ version, format, htmlFormat: html = htmlFormat, info, episodes, theme, baseVersion, publishedFiles, redirects = {}, previousRedirects = {}, regenerateAll = false }) {
   const canReuse = isVersionId(baseVersion) && publishedFiles instanceof Map;
   const visible = visibleEpisodes(episodes, theme.hiddenEpisodes);
   const positionOf = new Map(episodes.map((episode, index) => [episode, index]));
   const cssFp = await cssFingerprint(format, theme);
   const reuseOwner = (path, fingerprint) => {
     if (!canReuse) return null;
+    if (regenerateAll && path.endsWith(".html")) return null;
     const entry = publishedFiles.get(path);
     if (entry && isVersionId(entry.owner_version) && entry.fingerprint === fingerprint) {
       return entry.owner_version;
@@ -250,8 +270,9 @@ export async function planPublication({ version, format, htmlFormat: html = html
     }
   }
 
-  const manifest = JSON.stringify(buildManifest(version, fileOwners));
-  const changed = dirtyLists.length > 0 || css.dirty || dirtyEpisodes.length > 0 || removedPaths.length > 0;
+  const manifest = JSON.stringify(buildManifest(version, fileOwners, redirects));
+  const redirectsChanged = !redirectsEqual(redirects, previousRedirects);
+  const changed = dirtyLists.length > 0 || css.dirty || dirtyEpisodes.length > 0 || removedPaths.length > 0 || redirectsChanged;
   return {
     changed,
     dirtyLists,

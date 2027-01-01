@@ -36,9 +36,17 @@
 
 ### 過去回の保持（Cloudflare 版とローカル生成の差）
 
-- **Cloudflare 版:** RSS から外れた回も Durable Object の SQLite に保持され、既存 URL（`episodes/<32桁>.html`）のまま閲覧できます。ただし、初回同期より**前**に RSS から外れた回は復元できません。`<guid>` がない回は音源 URL が変わると別 URL になります。
-- **ローカル `npm run preview`:** 履歴データベースを持たず、`dist/` を現在の RSS のみで置き換えます。`channel/lastBuildDate` による巻き戻り防止も適用されません。
+- **Cloudflare 版:** RSS から外れた回も Durable Object の SQLite に保持され、既存 URL のまま閲覧できます。ただし、初回同期より**前**に RSS から外れた回は復元できません。`<guid>` がない回は音源 URL が変わると別 URL になります。
+- **ローカル `npm run preview`:** 履歴データベースを持たず、`dist/` を現在の RSS のみで置き換えます。`channel/lastBuildDate` による巻き戻り防止も適用されません。各回の URL は現在の命名規則から新たに割り当てられるため、履歴がある場合は Cloudflare の公開 URL と異なることがあります。`.rssspool/episodes.csv`（題名・公開日・非公開キー・パス）は URL 確認用のローカル専用ファイルです（[既存サイトからの移行](migration_ja.md)参照）。
 - v1.0 では音声ファイルとカバー画像は常に配信元サーバーから読み込みます。
+
+### 各回 URL と訂正
+
+各回の URL は `episodeUrlPattern` に従います（[設定ガイド](configuration_ja.md#episodeurlpattern)参照）。既定では番号を優先し（`/ep8.html`、`/s2-ep8.html`）、番号がない回は短縮 ID に代替します。割当は SQLite に保存され、同期や再起動をまたいで維持されます。番号の訂正（および命名規則が使う値の訂正）を行うと対象回は改名され、全 HTML が再生成されます。旧 URL は `redirects.txt` に明記しない限り消失します。規則の変更は、RSS 掲載外の回も保存済み履歴で改名します。改名中の公開失敗では前の公開版が配信され続け、再試行は重複なく再開します。
+
+### 旧 URL の転送
+
+`redirects.txt` は旧パスから新パスへの転送を `GET`/`HEAD` の HTTP 301（クエリ保持）で実現します。書式は[設定ガイド](configuration_ja.md#redirectstxt-省略可)、手順は[既存サイトからの移行](migration_ja.md)を参照してください。不正な転送設定があると公開は失敗し、前の公開版が使われ続けます。構造化ログには失敗した項目（`redirects.txt`）が記録されます。
 
 ### 設定・CSS の変更
 
@@ -94,10 +102,10 @@ npm run deploy
 
 ### 緊急でエピソードを非公開にする手順
 
-1. 対象回の公開 URL から相対パス（`episodes/<小文字16進数32桁>.html`）を控えます。
-2. `rssspool.json` の `hiddenEpisodes` にそのパスを追加します。
+1. 対象回の非公開キー（`id:`＋小文字16進数32桁）を控えます。最容易な方法は `npm run preview` で生成される `.rssspool/episodes.csv` の `hiddenKey` 列です。従来形式の `episodes/<小文字16進数32桁>.html`（現在の URL のパス）も指定できます。
+2. `rssspool.json` の `hiddenEpisodes` にそのキーを追加します。
 3. `npm run deploy` を実行します（HTTP 202 の場合は `publication_completed` まで待機）。
-4. 対象 URL が **HTTP 404** を返すこと、および `index.html`・`page-N.html` から消えたことを確認します。
+4. 対象 URL が **HTTP 404** を返すこと、および `index.html`・`page-N.html` から消えたことを確認します。非公開化により転送元からも除外されるため、旧リンクは転送先を開示せず 404 になります。
 
 非公開指定の限界:
 

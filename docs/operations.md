@@ -36,9 +36,17 @@ Every deployed Worker registers a Cron trigger on `*/15 * * * *` (every 15 minut
 
 ### Episode retention (Cloudflare vs local preview)
 
-- **Cloudflare deployment:** Episodes remain stored in Durable Object SQLite after they leave the RSS feed, keeping their existing URLs live (`episodes/<32-hex>.html`). Episodes removed from the feed *before* the first Cloudflare sync cannot be recovered. Episodes without a `<guid>` change URL if their enclosure audio URL changes.
-- **Local `npm run preview`:** Rebuilds `dist/` strictly from the current RSS feed with no history database and no `channel/lastBuildDate` rollback protection.
+- **Cloudflare deployment:** Episodes remain stored in Durable Object SQLite after they leave the RSS feed, keeping their existing URLs live. Episodes removed from the feed *before* the first Cloudflare sync cannot be recovered. Episodes without a `<guid>` change URL if their enclosure audio URL changes.
+- **Local `npm run preview`:** Rebuilds `dist/` strictly from the current RSS feed with no history database and no `channel/lastBuildDate` rollback protection. Episode URLs are allocated fresh from the current naming rule, so they can differ from the published Cloudflare URLs when history exists. `.rssspool/episodes.csv` (title, pubDate, hidden key, path) is a local-only aid for checking URLs; see [Migration from an existing site](migration.md).
 - Audio files and cover images are always loaded from the original host in v1.0.
+
+### Episode URLs and corrections
+
+Episode URLs follow `episodeUrlPattern` (see [Configuration](configuration.md#episodeurlpattern)); by default episode numbers are preferred (`/ep8.html`, `/s2-ep8.html`) with a short-ID fallback. Assignments are stored in SQLite and kept stable across syncs and restarts. When you correct an episode number (or any value the naming rule uses), affected episodes are renamed, all HTML is regenerated, and the old URLs disappear unless you list them in `redirects.txt`. A rule change also renames episodes, including those no longer in the RSS feed, using the stored history. Publication failures during a rename keep serving the previous version; the retry resumes without duplicating work.
+
+### Redirects for old URLs
+
+`redirects.txt` maps old paths to new ones with HTTP 301 on `GET`/`HEAD` (query preserved). See [Configuration](configuration.md#redirects_txt-optional) for the format and [Migration from an existing site](migration.md) for the workflow. Invalid redirect configurations fail publication while the previous version keeps serving, and the structured log shows the failing field (`redirects.txt`).
 
 ### Configuration and CSS updates
 
@@ -96,10 +104,10 @@ During the very first publication, visitors see HTTP 404 until completion. Durin
 
 If you must hide an episode immediately:
 
-1. Find the episode's relative path from its URL: `episodes/<32 lowercase hex chars>.html`.
+1. Find the episode's hidden key (`id:` + 32 lowercase hex chars). Easiest source: the `hiddenKey` column of `.rssspool/episodes.csv` from `npm run preview`. The legacy form `episodes/<32 lowercase hex chars>.html` (the path in the current URL) is also accepted.
 2. Add it to `hiddenEpisodes` in `rssspool.json`.
 3. Run `npm run deploy` (if `202`, wait for `publication_completed`).
-4. Confirm with a direct request that the episode URL returns **HTTP 404** and that it no longer appears on `index.html` or `page-N.html`.
+4. Confirm with a direct request that the episode URL returns **HTTP 404** and that it no longer appears on `index.html` or `page-N.html`. Hiding also removes the episode from any redirect source, so old links return 404 without disclosing the target.
 
 Limits to remember:
 

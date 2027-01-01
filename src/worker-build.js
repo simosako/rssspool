@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { validateRssUrl } from "./generate.js";
 import { AppError } from "./i18n.js";
+import { parseRedirectsText } from "./naming.js";
 import { appearance } from "./site.js";
 
 export const workerCompatibilityDate = "2026-12-28";
@@ -54,12 +55,22 @@ export async function readProjectFeedUrl(cwd = process.cwd()) {
   return validateRssUrl(parsed.rssUrl);
 }
 
+async function readOptionalFile(filePath) {
+  try {
+    return await readFile(filePath, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  }
+}
+
 export async function loadValidatedProjectInputs(cwd = process.cwd()) {
-  const [feedUrl, configRaw, customCss, baseCss] = await Promise.all([
+  const [feedUrl, configRaw, customCss, baseCss, redirectsText] = await Promise.all([
     readProjectFeedUrl(cwd),
     readRequiredFile(join(cwd, "rssspool.json"), "rssspool.json"),
     readRequiredFile(join(cwd, "custom.css"), "custom.css"),
     readFile(new URL("./style.css", import.meta.url), "utf8"),
+    readOptionalFile(join(cwd, "redirects.txt")),
   ]);
   let rawConfig;
   try {
@@ -71,7 +82,8 @@ export async function loadValidatedProjectInputs(cwd = process.cwd()) {
     throw new AppError("config_not_object");
   }
   const theme = appearance(rawConfig, baseCss, customCss);
-  return { feedUrl, rawConfig, customCss, baseCss, theme };
+  parseRedirectsText(redirectsText);
+  return { feedUrl, rawConfig, customCss, baseCss, redirectsText, theme };
 }
 
 export async function buildWorkerBundle({
@@ -84,6 +96,7 @@ export async function buildWorkerBundle({
   rawConfig,
   customCss,
   baseCss,
+  redirectsText = "",
   version,
   buildId = randomUUID(),
 }) {
@@ -140,6 +153,7 @@ export async function buildWorkerBundle({
       writeFile(join(buildDir, "style.css"), baseCss, "utf8"),
       writeFile(join(buildDir, "custom.css"), customCss, "utf8"),
       writeFile(join(buildDir, "site-config.json"), `${JSON.stringify(rawConfig, null, 2)}\n`, "utf8"),
+      writeFile(join(buildDir, "site-redirects.txt"), redirectsText, "utf8"),
     ]);
 
     const workerCorePath = fileURLToPath(new URL("./worker-core.js", import.meta.url));
@@ -147,9 +161,10 @@ export async function buildWorkerBundle({
       'import css from "./style.css";',
       'import config from "./site-config.json";',
       'import custom from "./custom.css";',
+      'import redirects from "./site-redirects.txt";',
       `import { createPublisher, createWorker } from ${JSON.stringify(workerCorePath)};`,
       `const buildId = ${JSON.stringify(buildId)};`,
-      "export const Publisher = createPublisher({ config, custom, css, buildId });",
+      "export const Publisher = createPublisher({ config, custom, css, redirects, buildId });",
       "export default createWorker({ buildId });",
       "",
     ].join("\n");
@@ -169,6 +184,7 @@ export async function buildWorkerBundle({
       loader: {
         ".css": "text",
         ".json": "json",
+        ".txt": "text",
       },
       minify: false,
       logLevel: "silent",

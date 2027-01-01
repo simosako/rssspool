@@ -1,5 +1,6 @@
 import { episodeDescription } from "./description.js";
 import { AppError, isTimeoutError, safeErrorCode } from "./i18n.js";
+import { assignEpisodePaths, identifierKey, normalizeEpisodeNumber, parseBuildDate } from "./naming.js";
 import { XMLParser, XMLValidator } from "fast-xml-parser";
 
 const parser = new XMLParser({
@@ -35,97 +36,6 @@ function showDescription(entry) {
     .trim();
 }
 
-async function episodePath(id) {
-  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(id));
-  const slug = Array.from(new Uint8Array(hash, 0, 16), (byte) => byte.toString(16).padStart(2, "0")).join("");
-  return `episodes/${slug}.html`;
-}
-
-const maxFutureSkewMs = 15 * 60 * 1000;
-
-const months = {
-  jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
-  jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11,
-};
-
-const timeZones = {
-  ut: 0, utc: 0, gmt: 0, z: 0,
-  edt: -240, est: -300, cdt: -300, cst: -360,
-  mdt: -360, mst: -420, pdt: -420, pst: -480,
-};
-
-const rfc822DatePattern = /^(?:(?:mon|tue|wed|thu|fri|sat|sun)\s*,\s*)?(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+(\d{2}|\d{4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s+(ut|utc|gmt|z|est|edt|cst|cdt|mst|mdt|pst|pdt|[+-]\d{2}:?\d{2})$/i;
-const iso8601DatePattern = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:?\d{2})$/i;
-
-function parseOffsetMinutes(zone) {
-  const named = timeZones[zone.toLowerCase()];
-  if (named !== undefined) return named;
-  const sign = zone[0] === "-" ? -1 : 1;
-  const digits = zone.slice(1).replace(":", "");
-  const hours = Number(digits.slice(0, 2));
-  const minutes = Number(digits.slice(2, 4));
-  if (hours > 23 || minutes > 59) return null;
-  return sign * (hours * 60 + minutes);
-}
-
-function toUtcTimestamp(year, month, day, hour, minute, second, millisecond, offsetMinutes) {
-  if (hour > 23 || minute > 59 || second > 59 || day < 1 || day > 31) return null;
-  const localAsUtc = Date.UTC(year, month, day, hour, minute, second, millisecond);
-  const check = new Date(localAsUtc);
-  if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month || check.getUTCDate() !== day) {
-    return null;
-  }
-  return localAsUtc - offsetMinutes * 60_000;
-}
-
-export function parseBuildDate(value, now = Date.now()) {
-  if (typeof value !== "string" || !Number.isFinite(now)) return null;
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-
-  let timestamp = null;
-  const rfc822 = rfc822DatePattern.exec(trimmed);
-  if (rfc822) {
-    const [, rawDay, rawMonth, rawYear, rawHour, rawMinute, rawSecond = "0", zone] = rfc822;
-    const offset = parseOffsetMinutes(zone);
-    if (offset === null) return null;
-    const numericYear = Number(rawYear);
-    const year = rawYear.length === 2 ? (numericYear < 50 ? 2000 + numericYear : 1900 + numericYear) : numericYear;
-    timestamp = toUtcTimestamp(
-      year,
-      months[rawMonth.toLowerCase()],
-      Number(rawDay),
-      Number(rawHour),
-      Number(rawMinute),
-      Number(rawSecond),
-      0,
-      offset
-    );
-  } else {
-    const iso8601 = iso8601DatePattern.exec(trimmed);
-    if (!iso8601) return null;
-    const [, rawYear, rawMonth, rawDay, rawHour, rawMinute, rawSecond = "0", rawMs = "0", zone] = iso8601;
-    const offset = parseOffsetMinutes(zone);
-    if (offset === null) return null;
-    const millisecond = Number(rawMs.padEnd(3, "0").slice(0, 3));
-    timestamp = toUtcTimestamp(
-      Number(rawYear),
-      Number(rawMonth) - 1,
-      Number(rawDay),
-      Number(rawHour),
-      Number(rawMinute),
-      Number(rawSecond),
-      millisecond,
-      offset
-    );
-  }
-
-  if (timestamp === null || !Number.isFinite(timestamp) || timestamp > now + maxFutureSkewMs) {
-    return null;
-  }
-  return timestamp;
-}
-
 export async function parseFeedDocument(xml, now = Date.now()) {
   if (/<!DOCTYPE/i.test(xml) || XMLValidator.validate(xml) !== true) {
     throw new AppError("feed_invalid_xml");
@@ -143,8 +53,12 @@ export async function parseFeedDocument(xml, now = Date.now()) {
     if (seen.has(id)) throw new AppError("feed_duplicate_episode_id");
     seen.add(id);
     const image = mediaUrl(item["itunes:image"]?.["@_href"]);
+    const season = normalizeEpisodeNumber(text(item["itunes:season"]));
+    const number = normalizeEpisodeNumber(text(item["itunes:episode"]));
     episodes.push({
-      id, audio, path: await episodePath(id),
+      id, audio, key: await identifierKey(id),
+      ...(season ? { season } : {}),
+      ...(number ? { episode: number } : {}),
       title: text(item.title),
       ...episodeDescription(description(item)),
       date: text(item.pubDate),
@@ -152,6 +66,7 @@ export async function parseFeedDocument(xml, now = Date.now()) {
     });
   }
   const language = text(channel.language);
+  await assignEpisodePaths(episodes);
   return {
     show: {
       title, episodes,

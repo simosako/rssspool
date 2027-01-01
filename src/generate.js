@@ -1,9 +1,10 @@
 import { realpathSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fetchFeed } from "./feed.js";
 import { AppError } from "./i18n.js";
+import { assignEpisodePaths, parseRedirectsText, validateRedirects } from "./naming.js";
 import { appearance, pages, visibleEpisodes } from "./site.js";
 
 export function validateRssUrl(value) {
@@ -40,6 +41,15 @@ async function readProjectFile(filePath, label) {
   }
 }
 
+async function readOptionalProjectFile(filePath) {
+  try {
+    return await readFile(filePath, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  }
+}
+
 async function inspectOutputDirectory(distDir) {
   let stats;
   try {
@@ -58,12 +68,60 @@ async function inspectOutputDirectory(distDir) {
   return entries;
 }
 
+async function inspectCsvDirectory(csvDir) {
+  let stats;
+  try {
+    stats = await lstat(csvDir);
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+  if (stats.isSymbolicLink() || !stats.isDirectory()) {
+    throw new AppError("csv_not_directory");
+  }
+  const entries = await readdir(csvDir);
+  if (entries.length && !entries.every((entry) => entry === "episodes.csv")) {
+    throw new AppError("csv_unmanaged");
+  }
+  return entries;
+}
+
+function csvField(value) {
+  let field = String(value ?? "");
+  if (/^[=+\-@\t\r]/.test(field)) field = `'${field}`;
+  if (/[",\r\n]/.test(field)) field = `"${field.replaceAll('"', '""')}"`;
+  return field;
+}
+
+function csvRows(show) {
+  return show.episodes.map((episode) =>
+    [
+      episode.title,
+      episode.date,
+      `id:${episode.key}`,
+      episode.path,
+    ].map(csvField).join(",")
+  );
+}
+
+async function writeEpisodeCsv(cwd, show) {
+  const csvDir = join(cwd, ".rssspool");
+  await inspectCsvDirectory(csvDir);
+  await mkdir(csvDir, { recursive: true });
+  const header = "title,pubDate,hiddenKey,path";
+  const body = csvRows(show);
+  const csvPath = join(csvDir, "episodes.csv");
+  await writeFile(csvPath, `${[header, ...body].join("\n")}\n`, "utf8");
+  return csvPath;
+}
+
 export async function generateSite(url, { cwd = process.cwd() } = {}) {
   const feedUrl = validateRssUrl(url);
-  const [json, base, custom] = await Promise.all([
+  const [json, base, custom, redirectsText] = await Promise.all([
     readProjectFile(join(cwd, "rssspool.json"), "rssspool.json"),
     readFile(new URL("./style.css", import.meta.url), "utf8"),
     readProjectFile(join(cwd, "custom.css"), "custom.css"),
+    readOptionalProjectFile(join(cwd, "redirects.txt")),
   ]);
   let config;
   try {
@@ -72,16 +130,20 @@ export async function generateSite(url, { cwd = process.cwd() } = {}) {
     throw new AppError("generate_invalid_json", { label: "rssspool.json" });
   }
   const theme = appearance(config, base, custom);
+  const redirectRules = parseRedirectsText(redirectsText);
   const distDir = join(cwd, "dist");
   await inspectOutputDirectory(distDir);
   const show = await fetchFeed(feedUrl);
+  await assignEpisodePaths(show.episodes, theme.episodeUrlPattern);
+  validateRedirects(redirectRules, ["index.html", "style.css", ...show.episodes.map(({ path }) => path)]);
   const work = await mkdtemp(join(cwd, ".rssspool-"));
   const next = join(work, "site");
   const previous = join(work, "previous");
   try {
-    await mkdir(join(next, "episodes"), { recursive: true });
+    await mkdir(join(next), { recursive: true });
     await writeFile(join(next, "style.css"), theme.css);
     for (const page of pages(show, theme)) {
+      await mkdir(join(next, dirname(page.path)), { recursive: true });
       await writeFile(join(next, page.path), page.content);
     }
     await writeFile(join(next, ".rssspool"), "");
@@ -95,10 +157,12 @@ export async function generateSite(url, { cwd = process.cwd() } = {}) {
     }
     await rm(previous, { recursive: true, force: true });
     const visible = visibleEpisodes(show.episodes, theme.hiddenEpisodes);
+    const csvPath = await writeEpisodeCsv(cwd, show);
     return {
       title: theme.title ?? show.title,
       episodeCount: visible.length,
       outputPath: join(distDir, "index.html"),
+      csvPath,
     };
   } finally {
     await rm(next, { recursive: true, force: true });

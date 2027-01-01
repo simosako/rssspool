@@ -1764,6 +1764,7 @@ export async function runDeploy({
       rawConfig: projectInputs.rawConfig,
       customCss: projectInputs.customCss,
       baseCss: projectInputs.baseCss,
+      redirectsText: projectInputs.redirectsText,
       version,
     });
     try {
@@ -1929,6 +1930,7 @@ export async function runDeploy({
       rawConfig: report.projectInputs.rawConfig,
       customCss: report.projectInputs.customCss,
       baseCss: report.projectInputs.baseCss,
+      redirectsText: report.projectInputs.redirectsText,
       version,
     });
     deployedBuildId = bundle.buildId;

@@ -27,6 +27,7 @@ const helpKeyMap = {
 const projectGitignore = [
   "node_modules/",
   "/dist/",
+  "/.rssspool/",
   "/.rssspool-*/",
   ".wrangler/",
   ".cloudflare/",
@@ -356,6 +357,7 @@ export async function runCli(
       writeLine(stdout, [
         cliText(lang, "preview_generated", { title: result.title, count: result.episodeCount, unit }),
         cliText(lang, "preview_output"),
+        cliText(lang, "preview_csv", { path: result.csvPath }),
         cliText(lang, "preview_open", { url: pathToFileURL(resolve(result.outputPath)).href }),
       ].join("\n"));
       return 0;

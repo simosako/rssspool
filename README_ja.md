@@ -73,7 +73,8 @@ npm run preview
 ## 公開ガイド
 
 - [Quick Start（Part 1: 手元で試す / Part 2: Cloudflare で公開する）](docs/quick-start_ja.md)（[English](docs/quick-start.md)）
-- [設定ガイド（`rssspool.feed.json`、`rssspool.json`、`custom.css`、言語設定）](docs/configuration_ja.md)（[English](docs/configuration.md)）
+- [設定ガイド（`rssspool.feed.json`、`rssspool.json`、`custom.css`、`redirects.txt`、言語設定）](docs/configuration_ja.md)（[English](docs/configuration.md)）
+- [既存サイトからの移行ガイド（URL 照合、転送、DNS 切替、切り戻し）](docs/migration_ja.md)（[English](docs/migration.md)）
 - [運用・トラブルシューティング・秘密保護・撤去ガイド](docs/operations_ja.md)（[English](docs/operations.md)）
 - [料金と Cloudflare 無料枠ガイド](docs/costs_ja.md)（[English](docs/costs.md)）
 

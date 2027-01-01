@@ -2,13 +2,14 @@
 
 [English (Original)](configuration.md)
 
-各番組プロジェクトには、利用者が編集できる 3 つの設定ファイルがあります。
+各番組プロジェクトには、利用者が編集できる 4 つの設定ファイルがあります。
 
 - `rssspool.feed.json` — 公開 RSS 2.0 フィード URL。
-- `rssspool.json` — サイト設定（全 7 項目とも省略可能）。
+- `rssspool.json` — サイト設定（全 8 項目とも省略可能）。
 - `custom.css` — 標準 CSS とアクセント色の後に追加される CSS。
+- `redirects.txt` — 旧 URL の転送設定（省略可、下記参照）。
 
-`rssspool.json` が `{}`、`custom.css` が空であっても、3 つのファイルは削除せずにプロジェクト直下に残してください。`rssspool.json` や `custom.css` を変更したら、`npm run preview` で手元確認し、`npm run deploy` で Cloudflare へ反映します。
+`rssspool.json` が `{}`、`custom.css` が空であっても、最初の 3 ファイルは削除せずにプロジェクト直下に残してください。`rssspool.json` や `custom.css` を変更したら、`npm run preview` で手元確認し、`npm run deploy` で Cloudflare へ反映します。
 
 > **秘密情報を書かないでください。** API トークン、`PUBLISH_TOKEN`、非公開フィード URL、署名付き URL を `rssspool.feed.json`、`rssspool.json`、`custom.css` に含めないでください。
 
@@ -39,8 +40,9 @@
   "accentColor": "#245abc",
   "siteUrl": "https://podcast.example.com",
   "episodesPerPage": 25,
+  "episodeUrlPattern": "/{year}/{month}/ep{episode}.html",
   "hiddenEpisodes": [
-    "episodes/0123456789abcdef0123456789abcdef.html"
+    "id:0123456789abcdef0123456789abcdef"
   ],
   "language": "en"
 }
@@ -55,7 +57,8 @@
 | `accentColor` | `#RRGGBB` 形式 | `#a53a18`（標準 CSS） | `accentColor` を省略 |
 | `siteUrl` | HTTPS オリジン文字列 | 未設定（`og:url` を省略） | `siteUrl` を省略 |
 | `episodesPerPage` | 正の安全な整数 | 全件を `index.html` に表示 | `episodesPerPage` を省略 |
-| `hiddenEpisodes` | エピソードパスの配列 | `[]`（非公開なし） | 省略または `[]` |
+| `episodeUrlPattern` | サイト内 `.html` パスのテンプレート | 番号による命名（`/ep8.html`、`/s2-ep8.html`） | `episodeUrlPattern` を省略 |
+| `hiddenEpisodes` | 非公開キー（`id:`＋32桁16進）または従来パスの配列 | `[]`（非公開なし） | 省略または `[]` |
 | `language` | `"en"` または `"ja"` | RSS の `channel/language`、なければ `"en"` | `language` を省略 |
 
 すべての設定を標準に戻すには、`rssspool.json` を `{}`、`custom.css` を空にして再デプロイします。
@@ -106,14 +109,38 @@
 - ページ番号は掲載順の位置を表すため、先頭に新着が追加されると後続のすべてのページがずれて再生成対象になります（[料金ガイド](costs_ja.md#ページ分割と再試行の影響)参照）。大規模番組での極端に小さい値（例: `1`）は推奨しません。
 - 件数の増加・解除によって不要になった `page-N.html` は、次の公開完了後に HTTP 404 になります。
 
+### `episodeUrlPattern`
+
+各回の公開 URL を制御します。`/` で始まり `.html` で終わるサイト内のパスで、次の変数を組み合わせて指定します。
+
+| 変数 | 値 | 値がないとき |
+| --- | --- | --- |
+| `{id}` | GUID（なければ音源 URL）から導いた 12 桁の16進数 | 常に存在 |
+| `{episode}` | `itunes:episode` を先頭ゼロなしの十進整数に正規化した値 | `{id}` に代替 |
+| `{season}` | `itunes:season` を同じ方法で正規化した値 | `{id}` に代替 |
+| `{year}`、`{month}`、`{day}` | `pubDate` を UTC に変換した値（年4桁、月日2桁） | `{id}` に代替 |
+| `{slug}` | 題名を NFKC 正規化・小文字化し、文字と数字以外の連続を `-` に置き換えて両端を整え、80 文字に抑えた値 | `{id}` に代替 |
+
+```json
+{ "episodeUrlPattern": "/{year}/{month}/ep{episode}.html" }
+```
+
+- テンプレートが使う値のどれかが欠けている回は `/{id}.html` に代替されるため、すべての回が必ず一意な URL を持ちます。
+- **省略時の既定:** 番号があれば `/ep8.html`、シーズン2 なら `/s2-ep8.html`。番号がない回は `ep8` の部分が短縮 ID になります（`/s2-4f2a839c12b7.html`）。RSS の並び順を番号の代わりには使いません。
+- **割当の維持:** 命名規則とその規則が使う値が変わらない限り、各回の URL は変わりません。テンプレートが使わない値の訂正（例: `{slug}` テンプレート中の番号訂正）では改名しません。
+- **重複:** 同じ候補パスが競合したときは既存の割当を優先し、もう一方の回は拡張子の直前に `-<短縮 ID>` を付けて割り当てます（例: `/s2-ep56-4f2a839c12b7.html`）。それでも重複する場合は上書きせずに公開を中止します。
+- **規則の変更は改名を伴います。** 全 HTML を再生成し、旧 URL は `redirects.txt` に明記しない限り消えます（[既存サイトからの移行](migration_ja.md)参照）。番号の訂正も同じ改名動作になります。
+- **予約名**（`index.html`、`page-N.html`、`style.css`、`manifest.json`、`redirects.txt`、`current`、`publish`）や危険な値（`.`、`..`、`%`、`\`、制御文字、`?`、`#`、未知の変数、外部 URL）は出力変更の前に拒否されます。
+- 相対リンク（CSS、一覧へ戻るリンク）はパスの深さから生成されるため、`/{year}/{month}/ep{episode}.html` のような階層付きテンプレートもローカル preview と Cloudflare の両方で機能します。
+
 ### `hiddenEpisodes`
 
-`episodes/<小文字16進数32桁>.html` 形式の相対パス配列です。公開ページの URL から対象パスを取り出して指定します。
+`id:`＋小文字16進数32桁の安定した非公開キー、または従来の `episodes/<小文字16進数32桁>.html` パスの配列です。両形式は同じ回を表し、内部的に同じキーに正規化されるため、改名や規則変更で非公開が解除されることはありません。キーは preview の CSV（[既存サイトからの移行](migration_ja.md)参照）の `hiddenKey` 列からコピーできます。
 
 - 重複排除とソートは自動で行われます。
-- まだ配信されていない有効なパスを先に指定しておくこともできます。
-- 公開完了後、一覧から除外され、直接アクセス（GET / HEAD）は HTTP 404 になります。
-- **SQLite 内の過去回メタデータは削除されません。** パスを外して再デプロイすると同じ URL で再公開されます。
+- まだ配信されていない回のキーを先に指定しておくこともできます。
+- 公開完了後、一覧と転送元から除外され、直接アクセス（GET / HEAD）は HTTP 404 になります。
+- **SQLite 内の過去回メタデータは削除されません。** キーを外して再デプロイすると、その回の現在の URL で再公開されます。
 - 非公開指定しても、配信元サーバー上の音声・画像や外部サービス・SNS のキャッシュは削除されません。
 
 ### `language`
@@ -185,6 +212,24 @@ small { color: #82349b; }
 - 空であってもプロジェクト直下に残してください。
 - CSS から外部通信（Web フォントや背景画像など）が発生し得るため、信頼できる CSS だけを使い、秘密情報を含めないでください。
 
+## `redirects.txt`（省略可）
+
+旧 URL からの転送を1行1件で記述する UTF-8 テキストファイルです（省略可）。
+
+```text
+# 旧パス -> 新パス（どちらもサイト内の絶対パス）
+/old/show/ep8.html -> /2024/11/ep8.html
+/legacy -> /
+```
+
+- 転送は `GET` と `HEAD` のみで、クエリを保持した HTTP 301 で応答します（`/old?ref=blog` → `/2024/11/ep8.html?ref=blog`）。似たパスは転送されません。
+- 空行と `#` で始まる行は無視され、行の前後の空白は除去されます。
+- 両側ともサイト内の絶対パス（`/...`）で指定します。転送先の `/` はトップページを表します。外部宛先、連鎖や循環、転送元の重複、管理用パス、生成ページとの転送元衝突は公開前に拒否されます。
+- 生成ページが常に優先されます。生成ページと同じ転送元は設定エラーとして拒否されます。
+- 転送先が存在しないか非公開になった場合、転送元も転送先を開示せず HTTP 404 を返します。
+- 記述を削除（またはファイル削除）して再デプロイすると、その旧パスは HTTP 404 に戻ります。転送設定は版ごとに保存されるため、失敗した更新の間は前の版の転送が使われ続けます。
+- このファイルは `preview` で読み込まれ、`deploy` で Worker に同梱されます。サイトのファイルとして公開・配信されることはなく、`/redirects.txt` への要求は HTTP 404 になります。
+
 ## Cloudflare での再生成範囲
 
 初回移行後の通常更新では、描画入力が変わったファイルだけを再生成します。
@@ -198,6 +243,8 @@ small { color: #82349b; }
 | ページ分割中の先頭への新着追加 | ずれた全一覧ページ + 新着各回 HTML | 未変更の各回 HTML、`style.css` |
 | `accentColor` または `custom.css` のみ | `style.css` のみ | 全 HTML |
 | 単一回の概要欄・個別 `itunes:image` の変更 | 対象回 HTML のみ（題名・日付変更時は含まれる一覧も） | その他の全 HTML、`style.css` |
+| `episodeUrlPattern` の変更や改名（番号訂正を含む） | 全 HTML | 未変更なら `style.css` |
+| `redirects.txt` の変更 | `manifest.json` のみ | 全 HTML、`style.css` |
 
 ## 概要欄リンクと共有プレビュー
 
