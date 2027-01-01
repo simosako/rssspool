@@ -17,6 +17,8 @@ import {
   defaultLanguage,
   formatCfDetail,
   formatCliError,
+  isTimeoutError,
+  safeErrorCode,
 } from "./i18n.js";
 import {
   buildWorkerBundle,
@@ -62,6 +64,12 @@ async function writePrivateJsonAtomic(filePath, payload) {
     await rm(tempPath, { force: true }).catch(() => {});
     throw error;
   }
+}
+
+function networkErrorDetail(error, lang) {
+  if (isTimeoutError(error)) return cliText(lang, "error_timeout");
+  const code = safeErrorCode(error);
+  return code ? cliText(lang, "error_network_code", { code }) : cliText(lang, "error_network");
 }
 
 function errorDetail(error, lang, extraSecrets = []) {
@@ -1481,7 +1489,7 @@ export async function waitForBuildPropagation({
         redirect: "manual",
       });
     } catch (error) {
-      const safeError = redactText(error?.message ?? cliText(lang, "error_network"), [token, apiToken]);
+      const safeError = networkErrorDetail(error, lang);
       lastReason = "network_error";
       lastDetail = cliText(lang, "ready_network_error", { endpoint, detail: safeError });
       const remaining = deadline - nowImpl();
@@ -1593,7 +1601,7 @@ export async function executePublishRequest({
       redirect: "manual",
     });
   } catch (error) {
-    const safeError = redactText(error?.message ?? cliText(lang, "error_network"), [token, apiToken]);
+    const safeError = networkErrorDetail(error, lang);
     writeLine(stderr, cliText(lang, "publish_network_error", { endpoint, detail: safeError }));
     writeLine(stderr, cliText(lang, "publish_network_unknown"));
     writeLine(stderr, cliText(lang, "publish_network_rem", { hostname: normalizedHost }));

@@ -1,20 +1,58 @@
 export const supportedLanguages = ["en", "ja"];
 export const defaultLanguage = "en";
 
-const feedLanguagePattern = /^([a-z]{2,3})(?:-[a-z0-9]{1,8})*$/i;
 const localeLanguagePattern = /^([a-z]{2,3})(?:[-_][a-z0-9]{1,8})*(?:\.[a-z0-9._-]+)?(?:@[a-z0-9._-]+)?$/i;
 const posixLocalePattern = /^(?:c|posix)(?:\.[a-z0-9._-]+)?$/i;
+const safeCodePattern = /^[A-Z][A-Z0-9_]{1,40}$/;
+
+const systemErrorCodeMap = {
+  EACCES: "error_permission",
+  EPERM: "error_permission",
+  EROFS: "error_read_only",
+  ENOSPC: "error_disk_full",
+  ENOENT: "error_not_found",
+  ENOTDIR: "error_invalid_path",
+  EISDIR: "error_invalid_path",
+};
+
+const timeoutErrorCodes = new Set([
+  "ETIMEDOUT",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+]);
 
 export function isSupportedLanguage(value) {
   return value === "en" || value === "ja";
+}
+
+export function isTimeoutError(error) {
+  return error?.name === "TimeoutError" || error?.name === "AbortError" ||
+    timeoutErrorCodes.has(error?.code) || timeoutErrorCodes.has(error?.cause?.code);
+}
+
+export function safeErrorCode(error) {
+  for (const candidate of [error?.cause?.code, error?.code]) {
+    if (typeof candidate === "string" && safeCodePattern.test(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
 }
 
 export function parseFeedLanguage(value) {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   if (!trimmed) return null;
-  const match = feedLanguagePattern.exec(trimmed);
-  return match ? match[1].toLowerCase() : null;
+  let canonical;
+  try {
+    [canonical] = Intl.getCanonicalLocales(trimmed);
+  } catch {
+    return null;
+  }
+  if (!canonical) return null;
+  const primary = canonical.split("-")[0].toLowerCase();
+  return /^[a-z]{2,3}$/.test(primary) ? primary : null;
 }
 
 export function resolveSiteLanguage(configLanguage, feedLanguage) {
@@ -27,9 +65,9 @@ export function parseLocaleLanguage(value) {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   if (!trimmed || posixLocalePattern.test(trimmed)) return null;
-  const match = localeLanguagePattern.exec(trimmed);
-  if (!match) return null;
-  const primary = match[1].toLowerCase();
+  if (!localeLanguagePattern.test(trimmed)) return null;
+  const normalized = trimmed.split("@")[0].split(".")[0].replaceAll("_", "-");
+  const primary = parseFeedLanguage(normalized);
   return isSupportedLanguage(primary) ? primary : null;
 }
 
@@ -188,6 +226,11 @@ export const cliMessages = {
     feed_duplicate_episode_id: "Duplicate episode identifier found in RSS feed.",
     feed_invalid_url: "Provide a public HTTP(S) RSS URL.",
     feed_http_error: "Failed to fetch RSS feed (HTTP {status}).",
+    feed_network_error: "Failed to connect to the RSS feed URL. Check the URL, network connection, and server availability.",
+    feed_network_error_code: "Failed to connect to the RSS feed URL ({code}). Check the URL, network connection, and server availability.",
+    feed_timeout: "Timed out while fetching the RSS feed. Check the URL and server responsiveness, then try again.",
+    feed_read_error: "Failed to read the RSS feed response body. Check the server response and try again.",
+    feed_read_error_code: "Failed to read the RSS feed response body ({code}). Check the server response and try again.",
 
     config_not_object: "rssspool.json: Expected a JSON object.",
     config_unknown_key: "rssspool.json: Unknown property \"{field}\".",
@@ -471,6 +514,14 @@ export const cliMessages = {
     sync_missing_local_token_rem: "Next step: Set RSSSPOOL_PUBLISH_TOKEN (with --domain <hostname> in CI) or run \"npm run deploy -- --rotate-publish-token\" after verifying your target.",
 
     error_network: "Network error",
+    error_network_code: "Network error ({code})",
+    error_timeout: "The operation timed out. Check your network connection and try again.",
+    error_permission: "Permission denied ({code}). Check file permissions and try again.",
+    error_read_only: "The filesystem is read-only ({code}). Choose a writable directory and try again.",
+    error_disk_full: "Not enough disk space ({code}). Free up space and try again.",
+    error_not_found: "Required file or directory was not found ({code}).",
+    error_invalid_path: "Invalid file or directory path ({code}).",
+    error_unexpected_code: "Unexpected error ({code}).",
     error_unexpected: "Unexpected error.",
   },
   ja: {
@@ -585,6 +636,11 @@ export const cliMessages = {
     feed_duplicate_episode_id: "エピソードの識別子が重複しています。",
     feed_invalid_url: "公開 RSS の HTTP(S) URL を指定してください。",
     feed_http_error: "RSS の取得に失敗しました (HTTP {status})。",
+    feed_network_error: "RSS フィードへの接続に失敗しました。URL、ネットワーク接続、配信元サーバーの状態を確認してください。",
+    feed_network_error_code: "RSS フィードへの接続に失敗しました（{code}）。URL、ネットワーク接続、配信元サーバーの状態を確認してください。",
+    feed_timeout: "RSS フィードの取得がタイムアウトしました。URL と配信元サーバーの応答を確認して再試行してください。",
+    feed_read_error: "RSS フィードの応答本文を読み込めませんでした。配信元サーバーの応答を確認して再試行してください。",
+    feed_read_error_code: "RSS フィードの応答本文を読み込めませんでした（{code}）。配信元サーバーの応答を確認して再試行してください。",
 
     config_not_object: "rssspool.json: オブジェクトを指定してください。",
     config_unknown_key: "rssspool.json: 未知の項目 \"{field}\" があります。",
@@ -868,6 +924,14 @@ export const cliMessages = {
     sync_missing_local_token_rem: "次の手順: 対象を確認したうえで RSSSPOOL_PUBLISH_TOKEN（CI では --domain <hostname> と併用）を設定するか、\"npm run deploy -- --rotate-publish-token\" を実行してください。",
 
     error_network: "通信エラー",
+    error_network_code: "通信エラー（{code}）",
+    error_timeout: "処理がタイムアウトしました。ネットワーク接続を確認して再試行してください。",
+    error_permission: "アクセス権限がありません（{code}）。ファイルの権限を確認して再試行してください。",
+    error_read_only: "読み取り専用のファイルシステムです（{code}）。書き込み可能なディレクトリを指定して再試行してください。",
+    error_disk_full: "ディスクの空き容量が不足しています（{code}）。容量を確保して再試行してください。",
+    error_not_found: "必要なファイルまたはディレクトリが見つかりませんでした（{code}）。",
+    error_invalid_path: "ファイルまたはディレクトリのパスが不正です（{code}）。",
+    error_unexpected_code: "予期しないエラーが発生しました（{code}）。",
     error_unexpected: "予期しないエラーが発生しました。",
   },
 };
@@ -916,5 +980,15 @@ export function formatCliError(error, lang, extraSecrets = [], redact = (value) 
       : error.params;
     return redact(cliText(lang, error.code, params), extraSecrets);
   }
-  return redact(error?.message ?? cliText(lang, "error_unexpected"), extraSecrets);
+  if (isTimeoutError(error)) {
+    return cliText(lang, "error_timeout");
+  }
+  if (typeof error?.code === "string" && Object.hasOwn(systemErrorCodeMap, error.code)) {
+    return cliText(lang, systemErrorCodeMap[error.code], { code: error.code });
+  }
+  const code = safeErrorCode(error);
+  if (code) {
+    return cliText(lang, "error_unexpected_code", { code });
+  }
+  return cliText(lang, "error_unexpected");
 }

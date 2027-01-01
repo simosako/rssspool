@@ -1,5 +1,5 @@
 import { episodeDescription } from "./description.js";
-import { AppError } from "./i18n.js";
+import { AppError, isTimeoutError, safeErrorCode } from "./i18n.js";
 import { XMLParser, XMLValidator } from "fast-xml-parser";
 
 const parser = new XMLParser({
@@ -178,10 +178,29 @@ export async function requestFeed(url, validators = {}) {
   const headers = new Headers();
   if (validators.etag) headers.set("If-None-Match", validators.etag);
   else if (validators.modified) headers.set("If-Modified-Since", validators.modified);
-  const response = await fetch(url, { headers, signal: AbortSignal.timeout(30000) });
+  let response;
+  try {
+    response = await fetch(url, { headers, signal: AbortSignal.timeout(30000) });
+  } catch (error) {
+    if (isTimeoutError(error)) {
+      throw new AppError("feed_timeout", {}, { cause: error });
+    }
+    const code = safeErrorCode(error);
+    throw new AppError(code ? "feed_network_error_code" : "feed_network_error", code ? { code } : {}, { cause: error });
+  }
   if (response.status === 304 && (validators.etag || validators.modified)) return null;
   if (!response.ok) throw new AppError("feed_http_error", { status: response.status });
-  const { show, lastBuildDate } = await parseFeedDocument(await response.text(), Date.now());
+  let xml;
+  try {
+    xml = await response.text();
+  } catch (error) {
+    if (isTimeoutError(error)) {
+      throw new AppError("feed_timeout", {}, { cause: error });
+    }
+    const code = safeErrorCode(error);
+    throw new AppError(code ? "feed_read_error_code" : "feed_read_error", code ? { code } : {}, { cause: error });
+  }
+  const { show, lastBuildDate } = await parseFeedDocument(xml, Date.now());
   return {
     show,
     lastBuildDate,

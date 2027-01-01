@@ -1006,9 +1006,60 @@ test("サイト表示は英語・日本語を切り替え、原文・独自ラ�
     assert.doesNotMatch(hiddenLabelHome, /<small>/);
   }
 
-  for (const tag of ["en-US", "fr", " ", "ja_JP", "ja-"]) {
+  for (const tag of ["en-US", "fr", " ", "ja_JP", "ja-", "ja-1", "ja-x", "ja-JP-JP"]) {
     const parsed = await parseFeed(xml.replace("JA-jp", tag));
     const [home] = pages(parsed);
     assert.match(home.content, /^<!doctype html><html lang="en">/, tag);
   }
+});
+
+test("requestFeed はネットワーク障害・タイムアウト・本文読込失敗を構造化エラーに変換する", async (t) => {
+  const url = "https://example.org/feed.xml";
+
+  t.mock.method(globalThis, "fetch", async () => {
+    throw new TypeError("fetch failed", {
+      cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:1"), { code: "ECONNREFUSED" }),
+    });
+  });
+  await assert.rejects(
+    requestFeed(url),
+    (error) => error.code === "feed_network_error_code" && error.params.code === "ECONNREFUSED"
+  );
+
+  t.mock.restoreAll();
+  t.mock.method(globalThis, "fetch", async () => {
+    throw new TypeError("fetch failed");
+  });
+  await assert.rejects(requestFeed(url), (error) => error.code === "feed_network_error");
+
+  t.mock.restoreAll();
+  t.mock.method(globalThis, "fetch", async () => {
+    throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+  });
+  await assert.rejects(requestFeed(url), (error) => error.code === "feed_timeout");
+
+  t.mock.restoreAll();
+  t.mock.method(globalThis, "fetch", async () => ({
+    ok: true,
+    status: 200,
+    headers: new Headers(),
+    text: async () => {
+      throw Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
+    },
+  }));
+  await assert.rejects(
+    requestFeed(url),
+    (error) => error.code === "feed_read_error_code" && error.params.code === "ECONNRESET"
+  );
+
+  t.mock.restoreAll();
+  t.mock.method(globalThis, "fetch", async () => ({
+    ok: true,
+    status: 200,
+    headers: new Headers(),
+    text: async () => {
+      throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    },
+  }));
+  await assert.rejects(requestFeed(url), (error) => error.code === "feed_timeout");
 });

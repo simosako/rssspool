@@ -42,7 +42,10 @@ test("サイトの表示言語は設定、RSS の channel/language、英語の�
   assert.equal(parseFeedLanguage("en-US"), "en");
   assert.equal(parseFeedLanguage("fr"), "fr");
   assert.equal(parseFeedLanguage("zh-Hant-TW"), "zh");
-  for (const invalid of ["", "   ", null, undefined, 123, "ja_JP", "ja JP", "ja-", "-ja", "ja--JP", "123", "japanese", "a", "<ja>"]) {
+  for (const invalid of [
+    "", "   ", null, undefined, 123, "ja_JP", "ja JP", "ja-", "-ja", "ja--JP", "123",
+    "japanese", "a", "<ja>", "ja-1", "ja-x", "ja-1x", "ja-x-", "ja-u-", "ja-JP-x-", "ja-a-b", "ja-JP-JP",
+  ]) {
     assert.equal(parseFeedLanguage(invalid), null, String(invalid));
   }
 
@@ -52,6 +55,11 @@ test("サイトの表示言語は設定、RSS の channel/language、英語の�
   assert.equal(resolveSiteLanguage(undefined, "JA-jp"), "ja");
   assert.equal(resolveSiteLanguage(undefined, "ja-JP"), "ja");
   assert.equal(resolveSiteLanguage(undefined, "  ja  "), "ja");
+  assert.equal(resolveSiteLanguage(undefined, "ja-x-custom"), "ja");
+  assert.equal(resolveSiteLanguage(undefined, "ja-Latn-JP"), "ja");
+  assert.equal(resolveSiteLanguage(undefined, "ja-1"), "en");
+  assert.equal(resolveSiteLanguage(undefined, "ja-x"), "en");
+  assert.equal(resolveSiteLanguage(undefined, "ja-JP-JP"), "en");
   assert.equal(resolveSiteLanguage(undefined, "en-US"), "en");
   assert.equal(resolveSiteLanguage(undefined, "fr"), "en");
   assert.equal(resolveSiteLanguage(undefined, "fr-FR"), "en");
@@ -69,7 +77,7 @@ test("CLI の操作言語は --lang、RSSSPOOL_LANG、OS ロケール、英語�
   assert.equal(parseLocaleLanguage("ja_JP.eucJP@mod"), "ja");
   assert.equal(parseLocaleLanguage("en"), "en");
   assert.equal(parseLocaleLanguage("en_US.UTF-8"), "en");
-  for (const unsupported of ["", "   ", "C", "C.UTF-8", "POSIX", "fr", "fr_FR.UTF-8", "invalid!", null, undefined]) {
+  for (const unsupported of ["", "   ", "C", "C.UTF-8", "POSIX", "fr", "fr_FR.UTF-8", "invalid!", "ja-1", "ja-x", null, undefined]) {
     assert.equal(parseLocaleLanguage(unsupported), null, String(unsupported));
   }
 
@@ -98,6 +106,23 @@ test("AppError は構造化識別子で英日に翻訳し、秘密情報をマ�
 
   const secret = "super-secret-token-12345";
   const leaked = new Error(`Failed with Bearer ${secret}`);
+  assert.equal(formatCliError(leaked, "en", [secret], redactText), "Unexpected error.");
+  assert.equal(formatCliError(leaked, "ja", [secret], redactText), "予期しないエラーが発生しました。");
   assert.ok(!formatCliError(leaked, "en", [secret], redactText).includes(secret));
   assert.ok(!formatCliError(leaked, "ja", [secret], redactText).includes(secret));
+
+  const fsDenied = Object.assign(new Error(`/secret/path/${secret}`), { code: "EACCES" });
+  const fsDeniedJa = formatCliError(fsDenied, "ja", [secret], redactText);
+  assert.match(fsDeniedJa, /アクセス権限.*EACCES/);
+  assert.ok(!fsDeniedJa.includes(secret));
+  assert.ok(!fsDeniedJa.includes("/secret/path"));
+
+  const netCause = new TypeError("fetch failed", { cause: Object.assign(new Error("connect failed"), { code: "ECONNREFUSED" }) });
+  assert.match(formatCliError(netCause, "ja", [], redactText), /ECONNREFUSED/);
+  assert.match(formatCliError(netCause, "en", [], redactText), /ECONNREFUSED/);
+  assert.ok(!formatCliError(netCause, "ja", [], redactText).includes("fetch failed"));
+
+  const timeoutErr = new DOMException("The operation was aborted due to timeout", "TimeoutError");
+  assert.match(formatCliError(timeoutErr, "ja", [], redactText), /タイムアウト/);
+  assert.match(formatCliError(timeoutErr, "en", [], redactText), /timed out/i);
 });

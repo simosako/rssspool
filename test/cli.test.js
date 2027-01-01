@@ -571,4 +571,16 @@ test("CLI の操作言語はサイトから独立し、優先順位・前後指�
   assert.notEqual(syncJa.code, 0);
   assert.match(syncJa.stderr, /公開先は記録されていません/);
   assert.match(syncEn.stderr, /No deployed target/);
+
+  await writeFile(join(projectDir, "rssspool.json"), "{}");
+  const netJa = await runSubprocess(["preview", "--lang", "ja", "--rss", "http://127.0.0.1:1/test"], projectDir);
+  const netEn = await runSubprocess(["preview", "--lang", "en", "--rss", "http://127.0.0.1:1/test"], projectDir);
+  assert.equal(netJa.code, 1);
+  assert.equal(netEn.code, 1);
+  assert.match(netJa.stderr, /RSS フィードへの接続に失敗しました/);
+  assert.match(netJa.stderr, /URL/);
+  assert.ok(!netJa.stderr.includes("fetch failed"));
+  assert.match(netEn.stderr, /Failed to connect to the RSS feed URL/);
+  assert.match(netEn.stderr, /URL/);
+  assert.ok(!netEn.stderr.includes("fetch failed"));
 });
