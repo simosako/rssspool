@@ -83,4 +83,4 @@ Cron Trigger --> Worker --> Durable Object <--> Podcast RSS
 | [0005](decisions/0005-static-site-generation.md) | Proposed | DO での静的生成と R2 への公開 |
 | [0006](decisions/0006-media-storage.md) | Accepted | 音源モードと v1.0 の範囲 |
 | [0007](decisions/0007-deployment-and-configuration.md) | Proposed | 導入・設定・更新方法 |
-| [0008](decisions/0008-episode-urls.md) | Proposed | エピソードの識別と公開 URL |
+| [0008](decisions/0008-episode-urls.md) | Accepted | エピソードの識別と公開 URL |
