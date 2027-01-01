@@ -24,6 +24,7 @@
 - Define and refine behavior in OpenSpec before implementation. Link relevant ADRs from each change's `design.md`. Start with the Step 0 feasibility study.
 - If `.codegraph/` exists, use CodeGraph first for code navigation. Use `rg` for searches outside the index. Keep project skills local.
 - Run applicable formatting, lint, and test checks once configured. For platform limits, distinguish local results from measurements on the target Cloudflare plan.
+- Prefer an available integrated browser over downloading standalone browsers for verification.
 
 ## Rules
 

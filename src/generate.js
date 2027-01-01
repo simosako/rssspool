@@ -3,27 +3,28 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fetchFeed } from "./feed.js";
+import { AppError } from "./i18n.js";
 import { appearance, pages, visibleEpisodes } from "./site.js";
 
 export function validateRssUrl(value) {
   if (typeof value !== "string" || !value) {
-    throw new Error("Invalid RSS URL. Provide a public http:// or https:// URL.");
+    throw new AppError("generate_invalid_rss_url");
   }
   if (/[\s\\\p{Cc}]/u.test(value) || !/^https?:\/\/[^/?#]/i.test(value)) {
-    throw new Error("Invalid RSS URL. Provide a public http:// or https:// URL.");
+    throw new AppError("generate_invalid_rss_url");
   }
   const afterScheme = value.slice(value.indexOf("://") + 3);
   const authorityEnd = afterScheme.search(/[/?#]/);
   const authority = authorityEnd === -1 ? afterScheme : afterScheme.slice(0, authorityEnd);
   if (authority.includes("@")) {
-    throw new Error("RSS URL must not include credentials.");
+    throw new AppError("generate_rss_credentials");
   }
   if (!URL.canParse(value)) {
-    throw new Error("Invalid RSS URL. Provide a public http:// or https:// URL.");
+    throw new AppError("generate_invalid_rss_url");
   }
   const url = new URL(value);
   if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password || !url.hostname) {
-    throw new Error("Invalid RSS URL. Provide a public http:// or https:// URL.");
+    throw new AppError("generate_invalid_rss_url");
   }
   return url.href;
 }
@@ -33,7 +34,7 @@ async function readProjectFile(filePath, label) {
     return await readFile(filePath, "utf8");
   } catch (error) {
     if (error.code === "ENOENT") {
-      throw new Error(`${label}: File not found.`);
+      throw new AppError("generate_file_not_found", { label });
     }
     throw error;
   }
@@ -48,11 +49,11 @@ async function inspectOutputDirectory(distDir) {
     throw error;
   }
   if (stats.isSymbolicLink() || !stats.isDirectory()) {
-    throw new Error("Existing dist is not a managed directory. Move or remove it before generating.");
+    throw new AppError("generate_dist_not_directory");
   }
   const entries = await readdir(distDir);
   if (entries.length && !entries.includes(".rssspool")) {
-    throw new Error("Existing dist/ contains unmanaged files. Move or remove it before generating.");
+    throw new AppError("generate_dist_unmanaged");
   }
   return entries;
 }
@@ -68,7 +69,7 @@ export async function generateSite(url, { cwd = process.cwd() } = {}) {
   try {
     config = JSON.parse(json);
   } catch {
-    throw new Error("rssspool.json: Invalid JSON format.");
+    throw new AppError("generate_invalid_json", { label: "rssspool.json" });
   }
   const theme = appearance(config, base, custom);
   const distDir = join(cwd, "dist");

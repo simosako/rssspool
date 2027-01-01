@@ -1,4 +1,5 @@
 import { episodeDescription } from "./description.js";
+import { AppError, isTimeoutError, safeErrorCode } from "./i18n.js";
 import { XMLParser, XMLValidator } from "fast-xml-parser";
 
 const parser = new XMLParser({
@@ -127,19 +128,19 @@ export function parseBuildDate(value, now = Date.now()) {
 
 export async function parseFeedDocument(xml, now = Date.now()) {
   if (/<!DOCTYPE/i.test(xml) || XMLValidator.validate(xml) !== true) {
-    throw new Error("RSS の XML が不正か、未対応の文書型宣言を含んでいます。");
+    throw new AppError("feed_invalid_xml");
   }
   const channel = parser.parse(xml)?.rss?.channel;
   const title = text(channel?.title);
-  if (!title || !channel.item?.length) throw new Error("番組名またはエピソードがありません。");
+  if (!title || !channel.item?.length) throw new AppError("feed_missing_channel");
 
   const episodes = [];
   const seen = new Set();
   for (const item of channel.item) {
     const audio = mediaUrl(item.enclosure?.["@_url"]);
     const id = text(item.guid) || audio;
-    if (!id || !text(item.title)) throw new Error("各回には識別子とタイトルが必要です。");
-    if (seen.has(id)) throw new Error("エピソードの識別子が重複しています。");
+    if (!id || !text(item.title)) throw new AppError("feed_missing_episode_fields");
+    if (seen.has(id)) throw new AppError("feed_duplicate_episode_id");
     seen.add(id);
     const image = mediaUrl(item["itunes:image"]?.["@_href"]);
     episodes.push({
@@ -150,12 +151,14 @@ export async function parseFeedDocument(xml, now = Date.now()) {
       ...(image ? { image } : {}),
     });
   }
+  const language = text(channel.language);
   return {
     show: {
       title, episodes,
       description: showDescription(channel),
       author: text(channel["itunes:author"]),
       cover: mediaUrl(channel["itunes:image"]?.["@_href"]) || mediaUrl(text(channel.image?.url)),
+      ...(language ? { language } : {}),
     },
     lastBuildDate: parseBuildDate(text(channel.lastBuildDate), now),
   };
@@ -171,14 +174,33 @@ export function mergeEpisodes(latest, saved) {
 }
 
 export async function requestFeed(url, validators = {}) {
-  if (!mediaUrl(url)) throw new Error("公開 RSS の HTTP(S) URL を指定してください。");
+  if (!mediaUrl(url)) throw new AppError("feed_invalid_url");
   const headers = new Headers();
   if (validators.etag) headers.set("If-None-Match", validators.etag);
   else if (validators.modified) headers.set("If-Modified-Since", validators.modified);
-  const response = await fetch(url, { headers, signal: AbortSignal.timeout(30000) });
+  let response;
+  try {
+    response = await fetch(url, { headers, signal: AbortSignal.timeout(30000) });
+  } catch (error) {
+    if (isTimeoutError(error)) {
+      throw new AppError("feed_timeout", {}, { cause: error });
+    }
+    const code = safeErrorCode(error);
+    throw new AppError(code ? "feed_network_error_code" : "feed_network_error", code ? { code } : {}, { cause: error });
+  }
   if (response.status === 304 && (validators.etag || validators.modified)) return null;
-  if (!response.ok) throw new Error(`RSS の取得に失敗しました (HTTP ${response.status})`);
-  const { show, lastBuildDate } = await parseFeedDocument(await response.text(), Date.now());
+  if (!response.ok) throw new AppError("feed_http_error", { status: response.status });
+  let xml;
+  try {
+    xml = await response.text();
+  } catch (error) {
+    if (isTimeoutError(error)) {
+      throw new AppError("feed_timeout", {}, { cause: error });
+    }
+    const code = safeErrorCode(error);
+    throw new AppError(code ? "feed_read_error_code" : "feed_read_error", code ? { code } : {}, { cause: error });
+  }
+  const { show, lastBuildDate } = await parseFeedDocument(xml, Date.now());
   return {
     show,
     lastBuildDate,

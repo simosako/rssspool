@@ -80,3 +80,11 @@ Node.js 24.24.0 / npm 11.21.3（Linux）の独立環境でローカル導入し�
   - 対話利用では `cf auth login`（OAuth）、非対話利用では環境変数 `CLOUDFLARE_API_TOKEN` と `CLOUDFLARE_ACCOUNT_ID` を使用する。認証状態は `cf auth whoami --json -q`（stdout が JSON、stderr は無加工転送しない）で確認する。
   - 必要な API トークン権限の目安は、アカウント権限で `Workers Scripts: Edit`、`Workers R2 Storage: Edit`（診断のみは Read）、`Account Settings: Read`（アカウント一覧照合用）、対象ゾーン権限で `Zone: Read`、`DNS: Read`、`Workers Routes: Edit`（独自ドメイン付与）。読み取り専用の診断では書き込み権限や無料枠残量は保証できない。
 - **ローカル検証の記録**: 認証なしの独立環境で RssSpool の実モジュールをバンドルし、`cf deploy --prebuilt --dry-run --provision=false`（`--secrets-file` 有無とも）、`cf workers triggers deploy --prebuilt --dry-run`（独自ドメインと `*/15 * * * *` の Cron）、`cf workers check --prebuilt`（`workerd` での起動計測、合計約 322 KiB / gzip 約 87 KiB）の成功を確認した。Cloudflare Free での初回構築、定期同期、再デプロイの結果と未確認範囲は [Step 16 検証記録](../step16-verification.md) を参照。
+
+## Step 17 — サイトと CLI の英日対応
+
+番組サイトの表示言語と CLI の操作言語を独立させる。
+
+- **サイト**: `rssspool.json` に任意の `language`（厳密に `"en"` または `"ja"` のみ）を追加する。省略時は RSS の `channel/language` の BCP 47 主言語（大文字小文字不問）を使い、欠落・不正・未対応なら `"en"` にする（従来の言語なし時の日本語既定から変更）。`language` を省略した場合はテーマ直列化に含めない。
+- **CLI**: `--lang`（`"en"` / `"ja"` のみ、サブコマンド前後および `--lang=` 形式に対応）、環境変数 `RSSSPOOL_LANG`（未対応なら次候補へ進む）、OS ロケール（`LC_ALL` → `LC_MESSAGES` → `LANG`、POSIX の `C` / `POSIX` は英語）、英語の順で操作言語を決める。明示 `--lang` の不正値は操作を開始せず、秘密を含めない案内で非ゼロ終了する。`init` は端末言語を `rssspool.json` に書き込まない。
+- **辞書とエラー**: `src/i18n.js` に英語正本と日本語の辞書（サイト用・CLI 用）を置き、外部翻訳依存を追加しない。共有処理は `AppError` の識別子と引数でエラーを返し、CLI 出力時に翻訳する。外部 `cf` のエラー原文は利用者に転送せず、コマンド名・HTTP ステータス・API コードなどの安全な情報だけを表示する。`src/i18n.js` を `package.json` の `files` に追加する。

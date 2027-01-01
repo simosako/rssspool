@@ -1,27 +1,29 @@
 # RssSpool ロードマップ
 
-現在地：Step 16 まで実装と実機検証を完了した。v1.0 公開までの残作業は Step 17〜20。
+現在地：Step 17 まで実装とローカル検証を完了した（Step 16 までは実機検証済み）。v1.0 公開までの残作業は Step 18〜20。
 
 ## v1.0 公開までの残作業
 
 | Step | Change | 完了の目安 |
 |---|---|---|
-| 17 | `add-localization` | サイトの言語属性と表示、CLI の案内とエラーに英語・日本語で対応し、番組に合わせて表示言語を選べる |
 | 18 | `prepare-public-documentation` | 英語正本と日本語訳で README、Quick Start、設定・料金・更新・復旧・撤去手順、画面例、免責・貢献案内を揃え、ライセンスと報告窓口を確認する |
 | 19 | `verify-public-installation` | Node.js と npm のみ導入済みの環境で、配布物と公開ガイドだけで導入・公開・更新・撤去し、Linux、macOS、Windows での検証範囲を明記する |
 | 20 | `publish-v1-release` | 残るリスク、配布内容、権限を確認し、公開判断後に npm、タグ、GitHub Release を公開して導入を確認する |
 
 [v1.0 の導入方針](decisions/0007-deployment-and-configuration.md)では、利用者による `cf` や Wrangler の個別導入・直接操作を不要とする。Step 16 で新規環境での SQLite 付き DO の作成と再デプロイを検証した。v1.0 未満の開発版からの移行は公開条件に含めない。
 
-Step 18 のうち、[免責事項](../DISCLAIMER_ja.md)と[貢献ガイド](../CONTRIBUTING_ja.md)は英語正本と日本語訳を作成済み。
+[Step 18 の作業案](step18-plan.md)のうち、[免責事項](../DISCLAIMER_ja.md)と[貢献ガイド](../CONTRIBUTING_ja.md)は英語正本と日本語訳を作成済み。
 
-## Step 17 — 英語・日本語対応（方針決定）
+## Step 17 — 英語・日本語対応（実装・ローカル検証完了）
 
-サイトの表示言語と CLI の操作言語を独立して選べるようにする。例えば、日本語の CLI で英語の番組サイトを運用できる。
+[add-localization](../openspec/changes/archive/2027-01-01-add-localization/proposal.md) に沿って `src/i18n.js` を追加し、サイトの表示言語と CLI の操作言語を独立して選べるようにした。
 
-- サイトは `rssspool.json` の `language`（`en` / `ja`）を優先する。省略時は RSS の `channel/language`（`ja-JP`、`en-US` などの地域付きも含む）を参照し、欠落・未対応なら英語にする。HTML の言語属性、見出し、再生案内、ページ移動、支援技術向けのラベルを揃える。番組名、概要、各回のタイトル、独自ラベルは原文を保つ。
-- CLI は `--lang`、環境変数 `RSSSPOOL_LANG`、OS ロケール、英語の順で決める。ヘルプ、対話、診断、公開操作、エラーを対象とし、CLI の言語だけを変えても公開内容は変えない。
-- 英語を正本とし、日本語の辞書を用意する。翻訳ライブラリは追加しない。RSS が HTTP 304 でも表示言語の変更時は全 HTML を再生成し、変更のない CSS を再利用する。両言語でモバイル表示を検証する。
+- サイトは `rssspool.json` の `language`（`en` / `ja`）を優先し、省略時は RSS の `channel/language`（`ja-JP`、`JA-jp` などの地域付きタグを含む）を参照し、欠落・不正・未対応なら英語にする。トップ・追加一覧・各回の `lang`、固定文言、`aria-label` を切り替え、原文・独自ラベル・共有情報・URL を保持する。
+- 解析形式版（`parserVersion`）を 4、HTML 描画形式版（`htmlFormat`）を 3 に進め、解決後の表示言語をトップ・追加一覧・各回の指紋に含めて `style.css` の指紋から外した。HTTP 304 時の明示指定解除・RSS での言語変更・分割中変更では全 HTML を再生成して CSS を再利用し、同じ解決言語へのタグ変更や明示指定では書き直さない。
+- CLI は `--lang`、`RSSSPOOL_LANG`、`LC_ALL` / `LC_MESSAGES` / `LANG`（未設定時のみ端末の `Intl` ロケール）、英語の順で操作言語を決め、ヘルプ・`init`・`preview`・`doctor`・`deploy`・`sync` の案内・確認・結果・エラーを英日で提供する。共有処理は `AppError` の識別子と引数でエラーを返し、外部 `cf` のエラー原文は利用者に転送せず安全なメタデータだけを示す。`init` は端末言語をサイト設定に固定しない。
+- `npm pack`（17 ファイル）の独立環境導入で、日本語 CLI × 英語サイト／英語 CLI × 日本語サイトの初期化・プレビュー・公開用バンドル（`buildWorkerBundle`）と CLI 言語変更時の出力同一性を確認した。生成先にも `cf@1.4.0` と tarball をインストールし、両言語の組み合わせで deploy の dry-run に成功した。
+- 検証結果：`npm test` 75 件、`npm run test:workers` 70 件（ベンチマーク 2 件＋サイト 68 件）、`npm run pagination:verify` 1 件、`openspec validate --all --strict` 7 件が成功。Cloudflare 実機での検証は未実施。
+- Linux 上の Chromium 158 で幅 360 CSS ピクセル、タッチ操作を有効にし、合成 RSS 10 回を各 2 件ずつ表示した。RSS 由来の日本語と設定による英語の両方で、トップと追加一覧の全 5 ページ、音源あり・なしの各回が横スクロールなしで表示された。lang、ページ移動の aria-label、前後・先頭・末尾の移動、一覧へ戻るリンク、音源なしの案内、合成無音 WAV の再生と 1 秒地点へのシークを確認した。CLI 言語だけを切り替えたときは全 HTML と CSS のハッシュが一致した。
 - v1.0 では閲覧者による切り替え、ブラウザ言語による動的表示、番組内容の機械翻訳は扱わない。
 
 ## Step 16 — Cloudflare 導入の簡略化（完了）

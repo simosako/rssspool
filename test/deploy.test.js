@@ -2186,3 +2186,122 @@ test("反映確認中に応答が止まっても期限で通信を中止する",
   assert.equal(result.ok, false);
   assert.equal(result.reason, "network_error");
 });
+
+test("doctor、deploy、sync は日本語でも診断・確認・結果・エラーを案内し、外部原文や秘密を転送せず承認前に変更しない", async (t) => {
+  const { projectDir, secretDir } = await setupProject(t);
+  const apiToken = "cf-secret-api-token-value-ja";
+  const rawExternalMsg = "RAW_CF_INTERNAL_DETAIL_DO_NOT_FORWARD";
+  const env = {
+    RSSSPOOL_SECRET_DIR: secretDir,
+    CLOUDFLARE_API_TOKEN: apiToken,
+    CLOUDFLARE_ACCOUNT_ID: "acc-1",
+    RSSSPOOL_LANG: "ja",
+  };
+  const zones = [{ id: "zone-1", name: "podcast.test", status: "active" }];
+
+  {
+    const mock = createMockCloudflare({
+      authenticated: true,
+      zones,
+      errors: {
+        "zones list": { statusCode: 500, code: 9999, message: `${rawExternalMsg} ${apiToken}` },
+      },
+    });
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["doctor"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.equal(code, 1);
+    assert.match(out.text(), /RssSpool Cloudflare 診断/);
+    assert.match(out.text(), /読み取り専用診断では未確認の項目:/);
+    assert.match(err.text(), /ゾーン一覧の取得に失敗しました/);
+    assert.match(err.text(), /HTTP 500/);
+    assert.ok(!err.text().includes(rawExternalMsg));
+    assert.ok(!err.text().includes(apiToken));
+    assert.ok(!out.text().includes(apiToken));
+  }
+
+  {
+    const mock = createMockCloudflare({
+      authenticated: true,
+      zones,
+      dnsRecords: [{ id: "dns-other", name: "show.podcast.test", type: "A", content: "203.0.113.1" }],
+    });
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "show.podcast.test", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.equal(code, 1);
+    assert.match(err.text(), /DNS 衝突/);
+    assert.ok(!mock.state.calls.some((c) => c.args[0] === "deploy"));
+    assert.ok(!mock.state.calls.some((c) => c.args[0] === "r2" && c.args[2] === "create"));
+  }
+
+  {
+    const mock = createMockCloudflare({ authenticated: true, zones });
+    const tty = createTtyPair(["no"]);
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "show.podcast.test"], {
+      cwd: projectDir,
+      env: { RSSSPOOL_SECRET_DIR: secretDir, RSSSPOOL_LANG: "ja" },
+      stdin: tty.stdin,
+      stdout: tty.stdout,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.equal(code, 1);
+    assert.match(tty.text(), /公開計画:/);
+    assert.match(tty.text(), /費用と課金の注意:/);
+    assert.match(err.text(), /公開を中止しました/);
+    assert.ok(!mock.state.calls.some((c) => c.args[0] === "deploy"));
+    assert.ok(!mock.state.calls.some((c) => c.args[0] === "r2" && c.args[2] === "create"));
+  }
+
+  {
+    const mock = createMockCloudflare({ authenticated: true, zones });
+    const out = createCapture();
+    const err = createCapture();
+    const uuid = "22222222-2222-4222-8222-222222222222";
+    const deployCode = await runCli(["deploy", "--domain", "show.podcast.test", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      fetchImpl: createReadyPublishFetch(mock, (_, __, buildId) =>
+        new Response(`公開処理中です。照合用 ID: ${uuid}`, {
+          status: 202,
+          headers: buildId ? { "x-rssspool-build-id": buildId } : {},
+        })),
+    });
+    assert.equal(deployCode, 0, err.text());
+    assert.match(out.text(), /公開リクエストを受け付けました/);
+    assert.match(out.text(), new RegExp(`照合用 ID: ${uuid}`));
+    assert.ok(!out.text().includes("公開が完了しました"));
+    assert.ok(!out.text().includes(apiToken));
+    assert.ok(!err.text().includes(apiToken));
+
+    const syncOut = createCapture();
+    const syncErr = createCapture();
+    const syncCode = await runCli(["sync"], {
+      cwd: projectDir,
+      env,
+      stdout: syncOut.stream,
+      stderr: syncErr.stream,
+      fetchImpl: async () => new Response("公開しました。", { status: 200 }),
+    });
+    assert.equal(syncCode, 0, syncErr.text());
+    assert.match(syncOut.text(), /公開が完了しました: https:\/\/show\.podcast\.test\//);
+    assert.ok(!syncOut.text().includes(apiToken));
+  }
+});

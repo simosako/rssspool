@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { validateRssUrl } from "./generate.js";
+import { AppError } from "./i18n.js";
 import { appearance } from "./site.js";
 
 export const workerCompatibilityDate = "2026-12-28";
@@ -16,7 +17,7 @@ async function readRequiredFile(filePath, label) {
     return await readFile(filePath, "utf8");
   } catch (error) {
     if (error.code === "ENOENT") {
-      throw new Error(`${label}: File not found.`);
+      throw new AppError("generate_file_not_found", { label });
     }
     throw error;
   }
@@ -29,7 +30,7 @@ export async function readProjectFeedUrl(cwd = process.cwd()) {
     raw = await readFile(filePath, "utf8");
   } catch (error) {
     if (error.code === "ENOENT") {
-      throw new Error('rssspool.feed.json: File not found. Run "rssspool init <directory>" first.');
+      throw new AppError("project_feed_missing");
     }
     throw error;
   }
@@ -37,18 +38,18 @@ export async function readProjectFeedUrl(cwd = process.cwd()) {
   try {
     parsed = JSON.parse(raw);
   } catch {
-    throw new Error("rssspool.feed.json: Invalid JSON format.");
+    throw new AppError("project_feed_invalid_json");
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("rssspool.feed.json: Expected a JSON object.");
+    throw new AppError("project_feed_not_object");
   }
   for (const key of Object.keys(parsed)) {
     if (key !== "rssUrl") {
-      throw new Error(`rssspool.feed.json: Unknown property "${key}".`);
+      throw new AppError("project_feed_unknown_key", { field: key });
     }
   }
   if (typeof parsed.rssUrl !== "string" || !parsed.rssUrl) {
-    throw new Error("rssspool.feed.json: rssUrl must be a public http:// or https:// URL.");
+    throw new AppError("project_feed_invalid_url");
   }
   return validateRssUrl(parsed.rssUrl);
 }
@@ -64,10 +65,10 @@ export async function loadValidatedProjectInputs(cwd = process.cwd()) {
   try {
     rawConfig = JSON.parse(configRaw);
   } catch {
-    throw new Error("rssspool.json: Invalid JSON format.");
+    throw new AppError("generate_invalid_json", { label: "rssspool.json" });
   }
   if (!rawConfig || typeof rawConfig !== "object" || Array.isArray(rawConfig)) {
-    throw new Error("rssspool.json: Expected a JSON object.");
+    throw new AppError("config_not_object");
   }
   const theme = appearance(rawConfig, baseCss, customCss);
   return { feedUrl, rawConfig, customCss, baseCss, theme };
