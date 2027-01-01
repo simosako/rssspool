@@ -26,7 +26,7 @@ Step 18 のうち、[免責事項](../DISCLAIMER_ja.md)と[貢献ガイド](../C
 
 ## Step 16 — Cloudflare 導入の簡略化（完了）
 
-[提案](../openspec/changes/simplify-cloudflare-setup/proposal.md) に沿って番組プロジェクトの npm 依存に cf を追加し、doctor、deploy、sync を実装した。[実機検証](step16-verification.md) で分割公開、定期更新、過去回保持、Worker と Publisher のビルド照合後の公開を確認した。
+[提案](../openspec/changes/archive/2027-01-01-simplify-cloudflare-setup/proposal.md) に沿って番組プロジェクトの npm 依存に cf を追加し、doctor、deploy、sync を実装した。[実機検証](step16-verification.md) で分割公開、定期更新、過去回保持、Worker と Publisher のビルド照合後の公開を確認した。
 
 ## Step 15 — npm 配布と CLI の基盤（実装・ローカル検証完了）
 

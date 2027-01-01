@@ -2,7 +2,7 @@
 
 ## Context
 
-[ADR 0007](../../../docs/decisions/0007-deployment-and-configuration.md) の npm 導入方針に従う。現在の配布物には Worker と publication.js がなく、src/worker.js はリポジトリ直下の設定と CSS を静的に読み込む。開発者向けの wrangler.site.jsonc は独自ドメイン、Cron、Publisher、SITE を定義する。[ADR 0003](../../../docs/decisions/0003-cloudflare-architecture.md)、[ADR 0004](../../../docs/decisions/0004-rss-synchronization.md)、[ADR 0005](../../../docs/decisions/0005-static-site-generation.md) の同期・配信構成を維持する。
+[ADR 0007](../../../../docs/decisions/0007-deployment-and-configuration.md) の npm 導入方針に従う。現在の配布物には Worker と publication.js がなく、src/worker.js はリポジトリ直下の設定と CSS を静的に読み込む。開発者向けの wrangler.site.jsonc は独自ドメイン、Cron、Publisher、SITE を定義する。[ADR 0003](../../../../docs/decisions/0003-cloudflare-architecture.md)、[ADR 0004](../../../../docs/decisions/0004-rss-synchronization.md)、[ADR 0005](../../../../docs/decisions/0005-static-site-generation.md) の同期・配信構成を維持する。
 
 ## Goals / Non-Goals
 

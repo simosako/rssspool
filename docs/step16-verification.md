@@ -1,6 +1,6 @@
 # Step 16 検証記録と Cloudflare Free 実機検証手順
 
-`simplify-cloudflare-setup` のローカル検証結果（タスク 1.1〜3.2）と、 Cloudflare Free 実機検証（タスク 3.3〜3.4）の再現手順を記録する。ローカル結果と Cloudflare Free 実機の結果は明確に分けて管理する。
+`simplify-cloudflare-setup` のローカル検証結果（タスク 1.1〜3.2）と、Cloudflare Free 実機検証（タスク 3.3〜3.4）の再現手順を記録する。ローカル結果と Cloudflare Free 実機の結果は明確に分けて管理する。
 
 ## ローカル検証の結果（完了・タスク 1.1〜3.2）
 
