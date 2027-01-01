@@ -50,6 +50,8 @@ function createTtyInput(lines) {
   return Object.assign(Readable.from(lines), { isTTY: true });
 }
 
+const listedPaths = (html) => [...html.matchAll(/<li><a href="([^"]+)"/g)].map((match) => match[1]);
+
 async function runSubprocess(args, cwd, extraEnv = {}) {
   const env = {
     ...process.env,
@@ -339,8 +341,9 @@ test("rssspool preview は利用者の設定と CSS で生成し、失敗時は�
   assert.ok(firstRun.stdout.includes(pathToFileURL(join(projectDir, "dist", "index.html")).href));
 
   const distDir = join(projectDir, "dist");
-  assert.deepEqual((await readdir(distDir)).sort(), [".rssspool", "episodes", "index.html", "style.css"]);
-  const episodes = (await readdir(join(distDir, "episodes"))).sort();
+  const episodeFiles = async () => (await readdir(distDir)).filter((name) => name.endsWith(".html") && name !== "index.html" && !name.startsWith("page-")).sort();
+  const episodes = await episodeFiles();
+  assert.deepEqual((await readdir(distDir)).sort(), [".rssspool", ...episodes, "index.html", "style.css"]);
   assert.equal(episodes.length, 2);
   assert.match(await readFile(join(distDir, "style.css"), "utf8"), /box-sizing/);
 
@@ -357,13 +360,13 @@ test("rssspool preview は利用者の設定と CSS で生成し、失敗時は�
 
   const customRun = await runSubprocess(["preview"], projectDir);
   assert.equal(customRun.code, 0, customRun.stderr);
-  assert.deepEqual((await readdir(distDir)).sort(), [".rssspool", "episodes", "index.html", "page-2.html", "style.css"]);
+  assert.deepEqual((await readdir(distDir)).filter((name) => !name.endsWith(".html") || name === "index.html" || name.startsWith("page-")).sort(), [".rssspool", "index.html", "page-2.html", "style.css"]);
 
   const snapshot = async () => ({
     index: await readFile(join(distDir, "index.html"), "utf8"),
     page2: await readFile(join(distDir, "page-2.html"), "utf8"),
     css: await readFile(join(distDir, "style.css"), "utf8"),
-    ep0: await readFile(join(distDir, "episodes", episodes[0]), "utf8"),
+    ep0: await readFile(join(distDir, episodes[0]), "utf8"),
   });
   const before = await snapshot();
   assert.match(before.index, /<h1>Custom Show Title<\/h1>/);
@@ -425,6 +428,135 @@ test("rssspool preview は利用者の設定と CSS で生成し、失敗時は�
   assert.ok(!projectEntries.some((entry) => entry.startsWith(".rssspool-")));
 });
 
+test("preview はネストした命名規則と相対リンク、CSV 対応表をローカルに出力する", async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "rssspool-cli-nested-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  function parseCsvRecords(text) {
+    const rows = [];
+    let row = [];
+    let field = "";
+    let quoted = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (quoted) {
+        if (ch === '"' && text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else if (ch === '"') {
+          quoted = false;
+        } else {
+          field += ch;
+        }
+      } else if (ch === '"') {
+        quoted = true;
+      } else if (ch === ",") {
+        row.push(field);
+        field = "";
+      } else if (ch === "\n") {
+        row.push(field);
+        rows.push(row);
+        row = [];
+        field = "";
+      } else {
+        field += ch;
+      }
+    }
+    return rows;
+  }
+  const body = `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+  <title>Nested Show</title>
+  <item><guid>n-1</guid><title>2024-11 &amp; 特別回</title><pubDate>Tue, 05 Nov 2024 10:00:00 GMT</pubDate><itunes:episode>8</itunes:episode><enclosure url="https://example.org/8.mp3"/></item>
+  <item><guid>n-2</guid><title>=Oops 顶部</title><enclosure url="https://example.org/9.mp3"/></item>
+  <item><guid>n-3</guid><title>Quotes, "quotes"
+and newline</title><enclosure url="https://example.org/10.mp3"/></item>
+</channel></rss>`;
+  const server = createServer((_, response) => response.end(body));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const projectDir = join(cwd, "nested");
+  await runSubprocess(["init", "nested", "--rss", `http://127.0.0.1:${server.address().port}/feed.xml`], cwd);
+  await writeFile(join(projectDir, "rssspool.json"), JSON.stringify({ episodeUrlPattern: "/{year}/{month}/ep{episode}.html" }));
+  const run = await runSubprocess(["preview"], projectDir);
+  assert.equal(run.code, 0, run.stderr);
+  assert.match(run.stdout, /Episode list CSV/);
+  const distDir = join(projectDir, "dist");
+  const nestedHtml = await readFile(join(distDir, "2024", "11", "ep8.html"), "utf8");
+  assert.match(nestedHtml, /<link rel="stylesheet" href="\.\.\/\.\.\/style\.css"\/>/);
+  assert.match(nestedHtml, /<nav><a href="\.\.\/\.\.\/index\.html">/);
+  const csv = await readFile(join(projectDir, ".rssspool", "episodes.csv"), "utf8");
+  const records = parseCsvRecords(csv);
+  assert.deepEqual(records[0], ["title", "pubDate", "hiddenKey", "path"]);
+  assert.equal(records.length, 4);
+  assert.equal(records[1][0], "2024-11 & 特別回");
+  assert.equal(records[2][0], "'=Oops 顶部");
+  assert.equal(records[3][0], "Quotes, \"quotes\"\nand newline");
+  for (const record of records.slice(1)) assert.match(record[2], /^id:[0-9a-f]{32}$/);
+  const csvPaths = records.slice(1).map((record) => record[3]);
+  const listed = listedPaths(await readFile(join(distDir, "index.html"), "utf8"));
+  assert.deepEqual(listed, csvPaths);
+  assert.ok(csvPaths.includes("2024/11/ep8.html"));
+  assert.equal(csvPaths.filter((path) => /^[0-9a-f]{12}\.html$/.test(path)).length, 2);
+  for (const [from] of [["index.html"], ["2024/11/ep8.html"]]) {
+    const html = await readFile(join(distDir, ...from.split("/")), "utf8");
+    for (const [, href] of html.matchAll(/href="([^"]+)"/g)) {
+      if (/^https?:/.test(href)) continue;
+      const target = decodeURIComponent(new URL(href, `file://${join(distDir, from)}`).pathname);
+      await readFile(target, "utf8");
+    }
+  }
+  const distEntries = await readdir(distDir);
+  assert.ok(!distEntries.includes("episodes.csv"));
+  assert.deepEqual((await readdir(join(projectDir, ".rssspool"))).sort(), [".generated", "episodes.csv"]);
+});
+
+test("preview は管理外の .rssspool を上書きせず、不正な命名規則と転送を出力前に拒否する", async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "rssspool-cli-guard-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const server = createServer((_, response) => response.end(sampleFeed));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const projectDir = join(cwd, "guarded");
+  await runSubprocess(["init", "guarded", "--rss", `http://127.0.0.1:${server.address().port}/feed.xml`], cwd);
+
+  for (const [label, file, content, pattern] of [
+    ["episodeUrlPattern", "rssspool.json", JSON.stringify({ episodeUrlPattern: "/../{id}.html" }), /episodeUrlPattern/],
+    ["redirects", "redirects.txt", "/a -> /b\n/b -> /c", /redirects\.txt/],
+    ["redirects-external", "redirects.txt", "/a -> https://evil.example/", /redirects\.txt/],
+  ]) {
+    await writeFile(join(projectDir, "rssspool.json"), "{}");
+    await writeFile(join(projectDir, file), content);
+    const bad = await runSubprocess(["preview"], projectDir);
+    assert.notEqual(bad.code, 0, label);
+    assert.match(bad.stderr, pattern, label);
+  }
+  const csvGuard = join(projectDir, ".rssspool");
+  await writeFile(join(projectDir, "redirects.txt"), "");
+  await mkdir(csvGuard);
+  await writeFile(join(csvGuard, "user-notes.txt"), "keep me");
+  const unmanaged = await runSubprocess(["preview"], projectDir);
+  assert.notEqual(unmanaged.code, 0);
+  assert.match(unmanaged.stderr, /\.rssspool/);
+  assert.equal(await readFile(join(csvGuard, "user-notes.txt"), "utf8"), "keep me");
+  const csv = join(csvGuard, "episodes.csv");
+  await rm(join(csvGuard, "user-notes.txt"));
+  await writeFile(csv, "keep me");
+  assert.notEqual((await runSubprocess(["preview"], projectDir)).code, 0);
+  assert.equal(await readFile(csv, "utf8"), "keep me");
+  await rm(csv);
+  assert.equal((await runSubprocess(["preview"], projectDir)).code, 0);
+  const index = join(projectDir, "dist", "index.html");
+  const before = await readFile(index, "utf8");
+  await writeFile(join(projectDir, "rssspool.json"), '{"title":"New"}');
+  await writeFile(csv, "edited");
+  assert.notEqual((await runSubprocess(["preview"], projectDir)).code, 0);
+  assert.equal(await readFile(csv, "utf8"), "edited");
+  assert.equal(await readFile(index, "utf8"), before);
+  await rm(csv);
+  await symlink(index, csv);
+  assert.notEqual((await runSubprocess(["preview"], projectDir)).code, 0);
+  assert.equal(await readFile(index, "utf8"), before);
+});
+
 test("npm pack の配布ファイルは必要最小限に限定され、ライセンスと第三者通知を含む", async () => {
   const { stdout } = await execFileAsync("npm", ["pack", "--dry-run", "--json"], { cwd: repoRoot });
   const [packInfo] = JSON.parse(stdout);
@@ -443,6 +575,7 @@ test("npm pack の配布ファイルは必要最小限に限定され、ライ�
     "src/feed.js",
     "src/generate.js",
     "src/i18n.js",
+    "src/naming.js",
     "src/publication.js",
     "src/site.js",
     "src/style.css",
@@ -541,11 +674,11 @@ test("CLI の操作言語はサイトから独立し、優先順位・前後指�
   assert.match(previewJa.stdout, /Sample Show（2 件）を生成しました/);
   const snapshot = async () => {
     const distDir = join(projectDir, "dist");
-    const epFiles = (await readdir(join(distDir, "episodes"))).sort();
+    const epFiles = (await readdir(distDir)).filter((name) => name.endsWith(".html") && name !== "index.html" && !name.startsWith("page-")).sort();
     return {
       index: await readFile(join(distDir, "index.html"), "utf8"),
       css: await readFile(join(distDir, "style.css"), "utf8"),
-      episodes: await Promise.all(epFiles.map((file) => readFile(join(distDir, "episodes", file), "utf8"))),
+      episodes: await Promise.all(epFiles.map((file) => readFile(join(distDir, file), "utf8"))),
     };
   };
   const afterJa = await snapshot();

@@ -79,7 +79,7 @@ npm run doctor はリソースを変更せず、設定、認証、対象アカ�
 
 ### Requirement: 初回構築と再デプロイ
 
-deploy は番組ごとに独自ドメイン、Worker、15 分間隔の Cron、SQLite 付き Publisher、非公開 R2 を構成し、番組プロジェクトの設定で公開を要求する（SHALL）。同一版の再実行で保存済みの過去回と既存 URL を維持する（MUST）。
+deploy は番組ごとに独自ドメイン、Worker、15 分間隔の Cron、SQLite 付き Publisher、非公開 R2 を構成し、番組プロジェクトの設定で公開を要求する（SHALL）。命名規則と命名入力が変わらない同一版の再実行で保存済みの過去回と既存 URL を維持する（MUST）。
 
 #### Scenario: 初回構築
 - **WHEN** 有効な公開 RSS と外観設定で新規サイトをデプロイする
@@ -151,3 +151,17 @@ RssSpool はヘルプ、init、preview、doctor、deploy、sync の案内、対�
 #### Scenario: 失敗時の案内
 - **WHEN** 設定不正、RSS 解析失敗、認証エラー、公開先の衝突を検出する
 - **THEN** 選択言語で原因と対処方法を案内し、どちらの言語でも秘密情報を表示せず非ゼロで終了する
+
+### Requirement: 移行用の対応表と検証
+
+preview はローカルにのみ episodes.csv を生成し、preview と deploy は命名規則と転送設定を検証する（SHALL）。設定ファイルと CSV を配信してはならない（MUST）。
+
+#### Scenario: 既存サイトからの移行
+- **WHEN** 認証なしで preview を実行する
+- **THEN** RSS 掲載回のタイトル、公開日、非公開用キー、生成パスを CSV で照合でき、クラウドの保存履歴による差があり得る旨を確認できる
+
+#### Scenario: 検証と再公開
+- **WHEN** 不正なテンプレートや転送書式を指定する
+- **THEN** ローカル出力の置換やクラウド変更の前に非ゼロ終了し、英日 CLI の選択言語で原因を示す
+- **WHEN** 転送設定だけを変更して再デプロイする
+- **THEN** RSS 未更新でも変更が反映される

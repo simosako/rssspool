@@ -2,13 +2,14 @@
 
 [日本語訳](configuration_ja.md)
 
-Every podcast project contains three user-editable configuration files:
+Every podcast project contains four user-editable configuration files:
 
 - `rssspool.feed.json` — the public RSS 2.0 feed URL.
-- `rssspool.json` — optional site settings (all 7 properties are optional).
+- `rssspool.json` — optional site settings (all 8 properties are optional).
 - `custom.css` — optional CSS appended after the built-in stylesheet and accent color rule.
+- `redirects.txt` — optional old-URL redirects (see below).
 
-Keep all three files in your project directory even when `rssspool.json` is `{}` and `custom.css` is empty. After changing `rssspool.json` or `custom.css`, run `npm run preview` to check locally and `npm run deploy` to update your Cloudflare site.
+Keep the first three files in your project directory even when `rssspool.json` is `{}` and `custom.css` is empty. After changing `rssspool.json` or `custom.css`, run `npm run preview` to check locally and `npm run deploy` to update your Cloudflare site.
 
 > **Never store secrets in these files.** Do not put API tokens, `PUBLISH_TOKEN`, private feed URLs, or signed URLs in `rssspool.feed.json`, `rssspool.json`, or `custom.css`.
 
@@ -39,8 +40,9 @@ All properties are optional. Unknown properties or invalid values fail validatio
   "accentColor": "#245abc",
   "siteUrl": "https://podcast.example.com",
   "episodesPerPage": 25,
+  "episodeUrlPattern": "/{year}/{month}/ep{episode}.html",
   "hiddenEpisodes": [
-    "episodes/0123456789abcdef0123456789abcdef.html"
+    "id:0123456789abcdef0123456789abcdef"
   ],
   "language": "en"
 }
@@ -55,7 +57,8 @@ All properties are optional. Unknown properties or invalid values fail validatio
 | `accentColor` | `#RRGGBB` hex string | `#a53a18` (built-in CSS) | Omit `accentColor` |
 | `siteUrl` | HTTPS origin string | Omitted (`og:url` omitted) | Omit `siteUrl` |
 | `episodesPerPage` | Positive safe integer | All episodes on `index.html` | Omit `episodesPerPage` |
-| `hiddenEpisodes` | Array of episode paths | `[]` (no episodes hidden) | Omit or set `[]` |
+| `episodeUrlPattern` | Site-local `.html` path template | Episode number naming (`/ep8.html`, `/s2-ep8.html`) | Omit `episodeUrlPattern` |
+| `hiddenEpisodes` | Array of hidden keys (`id:` + 32 hex) or legacy paths | `[]` (no episodes hidden) | Omit or set `[]` |
 | `language` | `"en"` or `"ja"` | RSS `channel/language`, else `"en"` | Omit `language` |
 
 To reset all site settings back to defaults, set `rssspool.json` to `{}` and empty `custom.css`, then redeploy.
@@ -88,7 +91,7 @@ Sets `--accent` in the generated CSS (`#` followed by exactly 6 hexadecimal digi
 The HTTPS origin of your published site (for example, `https://podcast.example.com`). A trailing slash is normalized away.
 
 - Paths, query strings, fragments, credentials, and `http://` are rejected.
-- When set, outputs `og:url` as `https://podcast.example.com/` on the home page, `https://podcast.example.com/page-N.html` on paginated archive pages, and `https://podcast.example.com/episodes/<32-hex>.html` on episode pages.
+- When set, outputs `og:url` as `https://podcast.example.com/` on the home page, `https://podcast.example.com/page-N.html` on paginated archive pages, and `https://podcast.example.com/ep56.html` for an episode at `/ep56.html`.
 - When omitted, only `og:url` is omitted — RssSpool never substitutes the RSS URL or a guessed hostname.
 
 ### `episodesPerPage`
@@ -106,14 +109,38 @@ Constraints and behavior:
 - Because page numbers reflect list position, adding a new episode at the top shifts every subsequent list page and regenerates all list pages (see [Costs](costs.md#impact-of-pagination-and-retries)). Avoid extremely small values such as `1` on large shows.
 - Removing or increasing `episodesPerPage` makes obsolete `page-N.html` pages return HTTP 404 after the next completed publication.
 
+### `episodeUrlPattern`
+
+Controls each episode's public URL. The value must be a site-local path starting with `/`, ending with `.html`, and built from these variables:
+
+| Variable | Value | Missing value |
+| --- | --- | --- |
+| `{id}` | 12 hex chars derived from the episode GUID (or audio URL when the GUID is absent) | Always present |
+| `{episode}` | `itunes:episode` normalized to a decimal integer without leading zeros | Falls back to `{id}` |
+| `{season}` | `itunes:season`, normalized the same way | Falls back to `{id}` |
+| `{year}`, `{month}`, `{day}` | `pubDate` converted to UTC (4-digit year, 2-digit month/day) | Falls back to `{id}` |
+| `{slug}` | Title normalized with NFKC, lowercased, runs of non-letter/non-number collapsed to `-`, trimmed, and capped at 80 characters | Falls back to `{id}` |
+
+```json
+{ "episodeUrlPattern": "/{year}/{month}/ep{episode}.html" }
+```
+
+- An episode missing any value its template uses falls back to `/{id}.html`, so every episode always gets a unique URL.
+- **Default (omitted):** `/ep8.html` with a season, `/s2-ep8.html`; without an episode number, the `ep8` part becomes the short ID (`/s2-4f2a839c12b7.html`). RSS order is never used as a substitute for the episode number.
+- **Stable assignments:** An episode keeps its URL unless its rule or the values that rule uses change. Correcting a value the template does not use (for example, the episode number under a `{slug}` template) does not rename the episode.
+- **Duplicates:** When two episodes compete for the same path, the existing assignment wins and the other episode gets `-<short id>` appended before `.html` (for example `/s2-ep56-4f2a839c12b7.html`). If even that collides, publication stops without overwriting anything.
+- **Changing the rule renames episodes.** All HTML is regenerated; old URLs disappear unless you list them in `redirects.txt` (see [Migration from an existing site](migration.md)). Correcting an episode number produces the same rename behavior.
+- **Reserved names** (`index.html`, `page-N.html`, `style.css`, `manifest.json`, `redirects.txt`, `current`, `publish`) and dangerous values (`.`, `..`, `%`, `\`, control characters, `?`, `#`, unknown variables, external URLs) are rejected before any output changes.
+- Relative links (stylesheet, back-to-list) are generated from the path depth, so nested templates such as `/{year}/{month}/ep{episode}.html` work in local preview and on Cloudflare.
+
 ### `hiddenEpisodes`
 
-An array of relative episode paths matching `episodes/<32 lowercase hex chars>.html`. Copy the path from the published episode URL.
+An array of stable hidden keys in `id:` + 32 lowercase hex form, or legacy `episodes/<32 lowercase hex chars>.html` paths. Both forms identify the same episode and are normalized internally, so a rename or rule change never unhides an episode. Copy the key from the `hiddenKey` column of the preview CSV (see [Migration from an existing site](migration.md)).
 
 - Duplicates and order are normalized automatically (deduplicated and sorted).
-- You may pre-register a valid path before that episode appears in the feed.
-- Hidden episodes are removed from list pages and return HTTP 404 on direct GET/HEAD requests after publication completes.
-- **Metadata is retained in SQLite.** Removing a path and redeploying republishes that episode at the same URL.
+- You may pre-register a key before that episode appears in the feed.
+- Hidden episodes are removed from list pages and redirect sources, and return HTTP 404 on direct GET/HEAD requests after publication completes.
+- **Metadata is retained in SQLite.** Removing a key and redeploying republishes that episode at its current URL.
 - Hiding does **not** delete original audio/artwork on the podcast host or clear external caches and social previews.
 
 ### `language`
@@ -185,6 +212,24 @@ small { color: #82349b; }
 - Keep `custom.css` in your project directory even if empty.
 - Only include CSS you trust: CSS can trigger external network requests (such as fonts or background images). Do not put secrets in `custom.css`.
 
+## `redirects.txt` (optional)
+
+An optional UTF-8 text file listing one redirect per line for old episode URLs:
+
+```text
+# Old path -> New path (both are site-local absolute paths)
+/old/show/ep8.html -> /2024/11/ep8.html
+/legacy -> /
+```
+
+- Only `GET` and `HEAD` requests are redirected, with an HTTP 301 that preserves the query string (`/old/show/ep8.html?ref=blog` → `/2024/11/ep8.html?ref=blog`). Similar paths do not match.
+- Blank lines and lines starting with `#` are ignored; surrounding whitespace is trimmed.
+- Both sides must be site-local absolute paths (`/...`). `/` as a destination means the top page. External destinations, chained or cyclic redirects, duplicate sources, management paths, and sources that collide with generated pages are rejected before publication.
+- Generated pages always win: a source that matches a generated page is rejected as a configuration error.
+- If the redirect target is missing or hidden, the source also returns HTTP 404 without disclosing the target.
+- Removing a rule (or the file) and redeploying restores HTTP 404 for that old path. Redirects are stored per published version, so a failed update keeps serving the previous version's redirects.
+- This file is read by `preview` and bundled into the Worker by `deploy`. It is never published or delivered as a site file, and requests for `/redirects.txt` return HTTP 404.
+
 ## Rebuild scope on Cloudflare
 
 After initial migration, Cloudflare deploys only regenerate files whose rendering inputs changed:
@@ -198,6 +243,8 @@ After initial migration, Cloudflare deploys only regenerate files whose renderin
 | Prepending a new episode while paginated | All shifted list pages + new episode HTML | Unchanged episode HTML, `style.css` |
 | `accentColor` or `custom.css` only | `style.css` only | All HTML |
 | Single episode description or `itunes:image` change | That episode HTML only (plus its list page if title/date changed) | All other HTML, `style.css` |
+| `episodeUrlPattern` change or any rename (including an episode-number correction) | All HTML | `style.css` when unchanged |
+| `redirects.txt` change | `manifest.json` only | All HTML and `style.css` |
 
 ## Show-note links and social sharing previews
 

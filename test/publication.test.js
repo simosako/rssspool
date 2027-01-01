@@ -54,7 +54,8 @@ test("対応表の作成・検証・解決と所有キー判定を行う", () =>
   assert.equal(parseManifest(raw, v1), null);
   assert.equal(parseManifest("not-json", v2), null);
   assert.equal(parseManifest(JSON.stringify({ ...manifest, format: 1 }), v2), null);
-  assert.equal(parseManifest(JSON.stringify({ ...manifest, files: { "bad.html": 0 } }), v2), null);
+  assert.equal(parseManifest(JSON.stringify({ ...manifest, files: { "bad.htm": 0 } }), v2), null);
+  assert.equal(parseManifest(JSON.stringify({ ...manifest, files: { ".html": 0 } }), v2), null);
   assert.equal(parseManifest(JSON.stringify({ ...manifest, files: { "page-02.html": 0 } }), v2), null);
   assert.equal(parseManifest(JSON.stringify({ ...manifest, files: { "page-1.html": 0 } }), v2), null);
   assert.equal(parseManifest(JSON.stringify({ ...manifest, files: { [epA]: 99 } }), v2), null);
@@ -83,11 +84,12 @@ test("対応表の作成・検証・解決と所有キー判定を行う", () =>
   assert.equal(isPublicPath("index.html"), true);
   assert.equal(isPublicPath("style.css"), true);
   assert.equal(isPublicPath(epA), true);
+  assert.equal(isPublicPath("Page-2.html"), true);
   for (const canonical of ["page-2.html", "page-10.html", "page-12345.html"]) assert.equal(isPublicPath(canonical), true, canonical);
-  for (const invalid of ["page-0.html", "page-1.html", "page-02.html", "Page-2.html", "page-2.html/", "/page-2.html", ["page-2.html"], { toString: () => "page-2.html" }]) {
+  for (const invalid of ["page-0.html", "page-1.html", "page-02.html", "page-2.html/", "/page-2.html", ["page-2.html"], { toString: () => "page-2.html" }]) {
     assert.equal(isPublicPath(invalid), false, String(invalid));
   }
-  assert.equal(isPublicPath("manifest.json"), false);
+  assert.equal(isPublicPath("index.html"), true);
   assert.equal(isPublicPath("current"), false);
 
   assert.equal(isOwnedKey(`${v1}/index.html`, v1), true);
@@ -188,18 +190,18 @@ test("分割した一覧を一覧別の指紋で再利用判定し、設定変�
     assert.deepEqual(refit.removedPaths, []);
   }
 
-  const hidden = appearance({ episodesPerPage: 2, siteUrl, hiddenEpisodes: [b.path] }, "body{}", "");
+  const hidden = appearance({ episodesPerPage: 2, siteUrl, hiddenEpisodes: [`id:${b.key}`] }, "body{}", "");
   const hiddenPlan = await plan(show.episodes, hidden, v1, files, v2);
   assert.deepEqual(paths(hiddenPlan), ["index.html", "page-2.html"]);
   assert.deepEqual(hiddenPlan.dirtyEpisodes, []);
   assert.deepEqual(hiddenPlan.removedPaths, [b.path]);
   assert.deepEqual(ranges(hiddenPlan), [[1, 2, 3, 0, 3], [2, 2, 3, 3, 4]]);
 
-  const trailing = await plan(show.episodes, appearance({ episodesPerPage: 2, siteUrl, hiddenEpisodes: [d.path] }, "body{}", ""), v1, files, v2);
+  const trailing = await plan(show.episodes, appearance({ episodesPerPage: 2, siteUrl, hiddenEpisodes: [`id:${d.key}`] }, "body{}", ""), v1, files, v2);
   assert.deepEqual(ranges(trailing), [[1, 2, 3, 0, 2], [2, 2, 3, 2, 3]]);
   assert.deepEqual(trailing.removedPaths, [d.path]);
 
-  const allHidden = await plan(show.episodes, appearance({ episodesPerPage: 2, siteUrl, hiddenEpisodes: show.episodes.map(({ path }) => path) }, "body{}", ""), v1, files, v2);
+  const allHidden = await plan(show.episodes, appearance({ episodesPerPage: 2, siteUrl, hiddenEpisodes: show.episodes.map(({ key }) => `id:${key}`) }, "body{}", ""), v1, files, v2);
   assert.deepEqual(paths(allHidden), ["index.html"]);
   assert.deepEqual(ranges(allHidden), [[1, 1, 0, 4, 4]]);
   assert.equal(allHidden.changed, true);

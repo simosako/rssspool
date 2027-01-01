@@ -1,15 +1,23 @@
 import { descriptionParts } from "./description.js";
 import { AppError, isSupportedLanguage, resolveSiteLanguage, siteText } from "./i18n.js";
+import { encodeEpisodePath, listPath, listPathPattern, normalizeHiddenEntries, validateEpisodeUrlPattern } from "./naming.js";
 import { jsx as h } from "hono/jsx";
+
+export { listPath, listPathPattern };
 
 function summary(value) {
   if (typeof value !== "string") return "";
   return Array.from(value.replace(/\s+/g, " ").trim()).slice(0, 200).join("").trimEnd();
 }
 
+function relativePrefix(path) {
+  const depth = path.split("/").length - 1;
+  return depth ? "../".repeat(depth) : "";
+}
+
 function canonicalUrl(siteUrl, path) {
   if (!siteUrl) return;
-  return path === "index.html" ? `${siteUrl}/` : `${siteUrl}/${path}`;
+  return path === "index.html" ? `${siteUrl}/` : `${siteUrl}/${encodeEpisodePath(path)}`;
 }
 
 export function episodeSocialImage(show, episode) {
@@ -49,11 +57,9 @@ function cover(show) {
   return show.cover && h("img", { src: show.cover, alt: "", referrerpolicy: "no-referrer" });
 }
 
-export const defaultPodcastLabel = "PODCAST";
-
 function entries(episodes) {
   return h("ol", null, episodes.map((episode) =>
-    h("li", null, h("a", { href: episode.path },
+    h("li", null, h("a", { href: encodeEpisodePath(episode.path) },
       date(episode), h("b", null, episode.title), h("i", { "aria-hidden": "true" }, "→")))));
 }
 
@@ -85,7 +91,7 @@ function home(show, { page: number, pages, total }, siteUrl, podcastLabel = defa
         h("h1", null, show.title),
         show.author && h("strong", null, show.author),
         h("p", null, show.description),
-        show.episodes[0] && h("a", { class: "listen", href: show.episodes[0].path }, siteText(lang, "listenToEpisode")))),
+        show.episodes[0] && h("a", { class: "listen", href: encodeEpisodePath(show.episodes[0].path) }, siteText(lang, "listenToEpisode")))),
     h("h2", null, siteText(lang, "episodesHeading"), h("span", null, total)),
     pages > 1 && navigation(number, pages, lang),
     entries(show.episodes));
@@ -109,17 +115,18 @@ function archive(show, { page: number, pages }, siteUrl, lang = "en") {
 }
 
 function detail(show, episode, siteUrl, lang = "en") {
+  const prefix = relativePrefix(episode.path);
   return page({
     lang,
     title: `${episode.title} | ${show.title}`,
-    css: "../style.css",
+    css: `${prefix}style.css`,
     type: "article",
     siteName: show.title,
     description: episode.description,
     image: episodeSocialImage(show, episode),
     url: canonicalUrl(siteUrl, episode.path),
   },
-    h("nav", null, h("a", { href: "../index.html" }, siteText(lang, "backArrow"), cover(show), show.title, siteText(lang, "backToListSuffix"))),
+    h("nav", null, h("a", { href: `${prefix}index.html` }, siteText(lang, "backArrow"), cover(show), show.title, siteText(lang, "backToListSuffix"))),
     h("article", null,
       date(episode),
       h("h1", null, episode.title),
@@ -130,12 +137,7 @@ function detail(show, episode, siteUrl, lang = "en") {
         href ? h("a", { href }, text) : text))));
 }
 
-export const episodePathPattern = /^episodes\/[a-f0-9]{32}\.html$/;
-export const listPathPattern = /^page-(?:[2-9]|[1-9]\d+)\.html$/;
-
-export function listPath(page) {
-  return page === 1 ? "index.html" : `page-${page}.html`;
-}
+export const defaultPodcastLabel = "PODCAST";
 
 export function paginate(total, perPage) {
   const size = perPage ?? Math.max(total, 1);
@@ -161,6 +163,7 @@ const allowedConfigKeys = new Set([
   "title",
   "accentColor",
   "hiddenEpisodes",
+  "episodeUrlPattern",
   "siteUrl",
   "podcastLabel",
   "episodesPerPage",
@@ -176,23 +179,25 @@ export function appearance(config, base, custom) {
       throw new AppError("config_unknown_key", { field: key });
     }
   }
-  const { title, accentColor, hiddenEpisodes, siteUrl, podcastLabel, episodesPerPage, language } = config;
+  const { title, accentColor, hiddenEpisodes, episodeUrlPattern, siteUrl, podcastLabel, episodesPerPage, language } = config;
   if (title !== undefined && (typeof title !== "string" || !title.trim())) {
     throw new AppError("config_invalid_title", { field: "title" });
   }
   if (accentColor !== undefined && (typeof accentColor !== "string" || !/^#[0-9a-f]{6}$/i.test(accentColor))) {
     throw new AppError("config_invalid_accent_color", { field: "accentColor" });
   }
+  let normalizedHidden = [];
   if (hiddenEpisodes !== undefined) {
     if (!Array.isArray(hiddenEpisodes)) {
       throw new AppError("config_invalid_hidden_episodes_type", { field: "hiddenEpisodes" });
     }
-    for (const path of hiddenEpisodes) {
-      if (typeof path !== "string" || !episodePathPattern.test(path)) {
-        throw new AppError("config_invalid_hidden_episode_path", { field: "hiddenEpisodes" });
-      }
+    const normalized = normalizeHiddenEntries(hiddenEpisodes);
+    if (!normalized) {
+      throw new AppError("config_invalid_hidden_episode_path", { field: "hiddenEpisodes" });
     }
+    normalizedHidden = normalized;
   }
+  const validatedPattern = validateEpisodeUrlPattern(episodeUrlPattern);
   if (podcastLabel !== undefined && typeof podcastLabel !== "string") {
     throw new AppError("config_invalid_podcast_label", { field: "podcastLabel" });
   }
@@ -208,8 +213,9 @@ export function appearance(config, base, custom) {
   return {
     title,
     css: [base, accent, custom.trim()].filter(Boolean).join("\n"),
-    hiddenEpisodes: hiddenEpisodes ? [...new Set(hiddenEpisodes)].sort() : [],
+    hiddenEpisodes: normalizedHidden,
     siteUrl: normalizedSiteUrl,
+    ...(validatedPattern !== undefined ? { episodeUrlPattern: validatedPattern } : {}),
     ...(normalizedPodcastLabel !== defaultPodcastLabel ? { podcastLabel: normalizedPodcastLabel } : {}),
     ...(episodesPerPage !== undefined ? { episodesPerPage } : {}),
     ...(language !== undefined ? { language } : {}),
@@ -219,7 +225,7 @@ export function appearance(config, base, custom) {
 export function visibleEpisodes(episodes, hiddenEpisodes = []) {
   if (!hiddenEpisodes?.length) return episodes;
   const hidden = new Set(hiddenEpisodes);
-  return episodes.filter((episode) => !hidden.has(episode.path));
+  return episodes.filter((episode) => !hidden.has(`id:${episode.key}`));
 }
 
 export function listPage(show, list, { title, siteUrl, podcastLabel, language } = {}) {

@@ -68,7 +68,7 @@ it("CSS だけの変更を過去回に反映し、設定解除で最新の番組
     .mockImplementation(async () => new Response(null, { status: 304 }));
   await configure(stub, config);
   await tick();
-  const path = "/" + (await (await get("/")).text()).match(/href="(episodes\/[^"]+)"/)[1];
+  const path = "/" + (await (await get("/")).text()).match(/href="([0-9a-f]{12}\.html)"/)[1];
   await tick();
   expect(await (await get("/")).text()).toContain("別名");
   const custom = "small { color: purple; }";
@@ -116,7 +116,7 @@ it("定期実行で初回公開し、取得失敗から復旧後に新着と修�
   let xml = feed("初回");
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(xml, { status: xml ? 200 : 500 }));
   await tick();
-  const path = "/" + (await (await get("/")).text()).match(/href="(episodes\/[^"]+)"/)[1];
+  const path = "/" + (await (await get("/")).text()).match(/href="([0-9a-f]{12}\.html)"/)[1];
   for (xml of [null, "<rss>"]) {
     await expect(tick()).rejects.toThrow("scheduled_publication_failed");
     expect(await (await get(path)).text()).toContain("初回");
@@ -182,7 +182,7 @@ it("再起動後も過去回を保持し、不正な更新を破棄して再掲�
   let xml = feed("保存対象");
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(xml));
   expect((await publish()).status).toBe(200);
-  const path = "/" + (await (await get("/")).text()).match(/href="(episodes\/[^"]+)"/)[1];
+  const path = "/" + (await (await get("/")).text()).match(/href="([0-9a-f]{12}\.html)"/)[1];
   xml = feed("不正").replace("</channel>", "<item/></channel>");
   expect((await publish()).status).toBe(502);
   await evictDurableObject(bindings.PUBLISHER.getByName("show"));
@@ -206,7 +206,7 @@ it("完成したページと CSS のみを公開し、同じ回の URL を保つ
   expect(home.headers.get("cache-control")).toBe("no-store");
   const html = await home.text();
   expect(await (await get("/index.html")).text()).toBe(html);
-  const path = "/" + html.match(/href="(episodes\/[^"]+)"/)[1];
+  const path = "/" + html.match(/href="([0-9a-f]{12}\.html)"/)[1];
   expect(await (await get(path)).text()).toContain("https://audio.example.com/one.mp3");
   const style = await get("/style.css");
   expect(style.headers.get("content-type")).toContain("text/css");
@@ -265,7 +265,7 @@ it("取得・解析・途中の保存に失敗しても公開版を保ち、再�
   const bucket = Object.getPrototypeOf(env.SITE);
   const put = bucket.put;
   const failure = vi.spyOn(bucket, "put").mockImplementation(function (key, value) {
-    if (key.includes("/episodes/")) throw new Error("write failed");
+    if (/\/episodes\//.test(key) || /\/[0-9a-f]{12}\.html$/.test(key)) throw new Error("write failed");
     return put.call(this, key, value);
   });
   body = feed("修正");
@@ -311,10 +311,10 @@ it.each([19, 20, 21])("%i 件を順に最大 20 件ずつ保存し、掲載外�
   let xml = feed("過去");
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(xml));
   await tick();
-  const path = (await (await get("/")).text()).match(/href="(episodes\/[^"]+)"/)[1];
+  const path = (await (await get("/")).text()).match(/href="([0-9a-f]{12}\.html)"/)[1];
   xml = synthetic(count - 1);
   const put = vi.spyOn(Object.getPrototypeOf(env.SITE), "put");
-  const saved = () => put.mock.calls.map(([key]) => key.split("/").slice(1).join("/")).filter(k => k.startsWith("episodes/"));
+  const saved = () => put.mock.calls.map(([key]) => key.split("/").slice(1).join("/")).filter(k => /^[0-9a-f]{12}\.html$/.test(k));
   const result = await stub.publish(false);
   expect(result.status ?? result).toBe(count > 20 ? 202 : 200);
   expect(saved()).toHaveLength(Math.min(count, 20));
@@ -326,7 +326,7 @@ it.each([19, 20, 21])("%i 件を順に最大 20 件ずつ保存し、掲載外�
     paths.push(...saved());
   }
   const home = await (await get("/")).text();
-  expect([...home.matchAll(/href="(episodes\/[^"]+)"/g)].slice(1).map(m => m[1])).toEqual(paths);
+  expect([...home.matchAll(/href="([0-9a-f]{12}\.html)"/g)].slice(1).map(m => m[1])).toEqual(paths);
   expect(paths.at(-1)).toBe(path);
   expect(await (await get("/" + path)).text()).toContain("one.mp3");
 });
@@ -343,7 +343,7 @@ it.each(["episode", "before", "after"])("保存中断 %s から未確定の範�
   const spy = vi.spyOn(bucket, "put").mockImplementation(async function (key, value) {
     if (point === "before" && key === "current") throw new Error();
     const result = await put.call(this, key, value);
-    if (point === "episode" ? key.includes("/episodes/") : key === "current") throw new Error();
+    if (point === "episode" ? (/\/episodes\//.test(key) || /\/[0-9a-f]{12}\.html$/.test(key)) : key === "current") throw new Error();
     return result;
   });
   expect(await stub.publish()).toBe(502);
@@ -416,7 +416,7 @@ it("不正な設定では保留し、外観変更・解除と形式変更ごと�
   expect(changed).not.toBe(first);
   await runDurableObjectAlarm(stub);
   const home = await (await get("/")).text();
-  const paths = ["/", ...[...home.matchAll(/href="(episodes\/[^"]+)"/g)].slice(1).map(m => "/" + m[1])];
+  const paths = ["/", ...[...home.matchAll(/href="([0-9a-f]{12}\.html)"/g)].slice(1).map(m => "/" + m[1])];
   for (const path of paths) expect(await (await get(path)).text()).toContain("別名");
   expect(await (await get("/style.css")).text()).toContain("purple");
   await configure(stub, { title: "別名2" }, "body { color: purple; }");
@@ -463,7 +463,7 @@ it("202 の ID で受付・失敗・完了を追跡でき、ログに入力や�
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(xml));
   await tick();
   const home = await (await get("/")).text();
-  const paths = ["/", "/style.css", "/" + home.match(/href="(episodes\/[^"]+)"/)[1]];
+  const paths = ["/", "/style.css", "/" + home.match(/href="([0-9a-f]{12}\.html)"/)[1]];
   const site = () => Promise.all(paths.map(async path => (await get(path)).text()));
   const old = await site();
   xml = synthetic(20);
@@ -525,12 +525,12 @@ it("掲載外の回を 304 で非公開・再公開でき、GET/HEAD とも 404 
     return new Response(null, { status: 304 });
   });
   await tick();
-  const pastPath = (await (await get("/")).text()).match(/href="(episodes\/[^"]+)"/)[1];
+  const pastPath = (await (await get("/")).text()).match(/href="([0-9a-f]{12}\.html)"/)[1];
   await tick();
-  const newPath = (await (await get("/")).text()).match(/href="(episodes\/[^"]+)"/)[1];
+  const newPath = (await (await get("/")).text()).match(/href="([0-9a-f]{12}\.html)"/)[1];
   expect(newPath).not.toBe(pastPath);
 
-  await configure(stub, { hiddenEpisodes: [pastPath] });
+  await configure(stub, { hiddenEpisodes: [await legacyHiddenOf("one")] });
   expect(await stub.publish(false)).toBe(200);
   expect((await get("/" + pastPath)).status).toBe(404);
   expect((await head("/" + pastPath)).status).toBe(404);
@@ -545,7 +545,7 @@ it("掲載外の回を 304 で非公開・再公開でき、GET/HEAD とも 404 
   expect(await (await get("/" + pastPath)).text()).toContain("過去回");
   expect([...(await (await get("/")).text()).matchAll(new RegExp(pastPath, "g"))]).toHaveLength(1);
 
-  await configure(stub, { hiddenEpisodes: [pastPath] });
+  await configure(stub, { hiddenEpisodes: [await legacyHiddenOf("one")] });
   expect((await publish()).status).toBe(200);
   expect((await get("/" + pastPath)).status).toBe(404);
   expect((await head("/" + pastPath)).status).toBe(404);
@@ -558,8 +558,8 @@ it("掲載外の回を 304 で非公開・再公開でき、GET/HEAD とも 404 
   const futureFeed = feed("先行指定回").replaceAll("one", "three");
   const futureDigest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("three"));
   const futureSlug = Array.from(new Uint8Array(futureDigest, 0, 16), b => b.toString(16).padStart(2, "0")).join("");
-  const futurePath = `episodes/${futureSlug}.html`;
-  await configure(stub, { hiddenEpisodes: [futurePath] });
+  const futurePath = `${futureSlug.slice(0, 12)}.html`;
+  await configure(stub, { hiddenEpisodes: [`episodes/${futureSlug}.html`] });
   vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => new Response(futureFeed, { headers: { ETag: '"v4"' } }));
   await tick();
   expect((await get("/" + futurePath)).status).toBe(404);
@@ -579,7 +579,7 @@ it("分割公開中の非公開指定変更・不正設定・保存失敗でも�
   await tick();
   await runDurableObjectAlarm(stub);
   const initialHome = await (await get("/")).text();
-  const episodePaths = [...initialHome.matchAll(/href="(episodes\/[^"]+)"/g)].slice(1).map(m => m[1]);
+  const episodePaths = [...initialHome.matchAll(/href="([0-9a-f]{12}\.html)"/g)].slice(1).map(m => m[1]);
   expect(episodePaths).toHaveLength(21);
   const hiddenPath = episodePaths[0];
   const initialCurrent = await (await env.SITE.get("current")).text();
@@ -596,7 +596,7 @@ it("分割公開中の非公開指定変更・不正設定・保存失敗でも�
   expect((await publish()).status).toBe(202);
   const firstVersion = (await query(stub, "SELECT version FROM publication"))[0].version;
 
-  await configure(stub, { title: "別名", hiddenEpisodes: [hiddenPath] });
+  await configure(stub, { title: "別名", hiddenEpisodes: [await legacyHiddenOf("episode-00000")] });
   vi.spyOn(Object.getPrototypeOf(env.SITE), "put").mockRejectedValueOnce(new Error("failed"));
   await expect(tick()).rejects.toThrow("scheduled_publication_failed");
   expect(await (await env.SITE.get("current")).text()).toBe(initialCurrent);
@@ -611,9 +611,9 @@ it("分割公開中の非公開指定変更・不正設定・保存失敗でも�
   const updatedHome = await (await get("/")).text();
   expect(updatedHome).not.toContain(hiddenPath);
   expect(updatedHome).toContain(`href="${episodePaths[1]}"`);
-  expect([...updatedHome.matchAll(/href="(episodes\/[^"]+)"/g)].slice(1)).toHaveLength(20);
+  expect([...updatedHome.matchAll(/href="([0-9a-f]{12}\.html)"/g)].slice(1)).toHaveLength(20);
 
-  await configure(stub, { hiddenEpisodes: episodePaths });
+  await configure(stub, { hiddenEpisodes: await Promise.all(episodePaths.map((_, index) => legacyHiddenOf(`episode-${String(index).padStart(5, "0")}`))) });
   expect((await publish()).status).toBe(200);
   const emptyHome = await (await get("/")).text();
   expect(emptyHome).not.toContain("episodes/");
@@ -642,7 +642,7 @@ it("旧形式の配信を残し、対応表の直接アクセス・欠損・非�
   expect((await publish()).status).toBe(200);
   const v1 = parseCurrent(await (await env.SITE.get("current")).text());
   expect(v1.format).toBe(2);
-  const paths = [...(await (await get("/")).text()).matchAll(/href="(episodes\/[^"]+)"/g)].slice(1).map(m => m[1]);
+  const paths = [...(await (await get("/")).text()).matchAll(/href="([0-9a-f]{12}\.html)"/g)].slice(1).map(m => m[1]);
   expect(paths).toHaveLength(2);
   const [keepPath, hidePath] = paths;
 
@@ -662,7 +662,7 @@ it("旧形式の配信を残し、対応表の直接アクセス・欠損・非�
   const ownedCount = (await query(stub, "SELECT count(*) AS n FROM owned_keys WHERE version = ?", v1.version))[0].n;
   expect(ownedCount).toBe(5);
 
-  await configure(stub, { hiddenEpisodes: [hidePath] });
+  await configure(stub, { hiddenEpisodes: [await legacyHiddenOf("two")] });
   expect((await publish()).status).toBe(200);
   const v2 = parseCurrent(await (await env.SITE.get("current")).text());
   expect(v2.version).not.toBe(v1.version);
@@ -715,7 +715,8 @@ it("変更箇所だけを再生成・保存し、全件生成と内容が一致�
       expect(response.status).toBe(200);
       expect(await response.text()).toBe(page.content);
     }
-    for (const hiddenPath of theme.hiddenEpisodes) {
+    const hiddenPaths = parsed.episodes.filter((episode) => theme.hiddenEpisodes.includes(`id:${episode.key}`)).map(({ path }) => path);
+    for (const hiddenPath of hiddenPaths) {
       expect((await get("/" + hiddenPath)).status).toBe(404);
     }
     return parsed;
@@ -725,6 +726,7 @@ it("変更箇所だけを再生成・保存し、全件生成と内容が一致�
   await tick();
   const initialShow = await assertMatchesFull(xml);
   const pathById = new Map(initialShow.episodes.map(e => [e.id, e.path]));
+  const keyById = new Map(initialShow.episodes.map(e => [e.id, `id:${e.key}`]));
   expect(publicPuts()).toEqual(["index.html", "style.css", ...pathById.values()].sort());
 
   ep2 = { ...ep2, desc: "本文2を修正" };
@@ -766,7 +768,7 @@ it("変更箇所だけを再生成・保存し、全件生成と内容が一致�
   await assertMatchesFull(xml, { title: "別名番組", accentColor: "#245abc" }, "small { color: green; }");
   expect(publicPuts()).toEqual(["style.css"]);
 
-  const hiddenCfg = { title: "別名番組", accentColor: "#245abc", hiddenEpisodes: [pathById.get("ep1")] };
+  const hiddenCfg = { title: "別名番組", accentColor: "#245abc", hiddenEpisodes: [keyById.get("ep1")] };
   await configure(stub, hiddenCfg, "small { color: green; }");
   put.mockClear();
   await tick();
@@ -797,7 +799,8 @@ it("旧形式の公開版と旧 publication テーブルから移行し、失敗
   await env.SITE.put("current", legacyV0);
   await env.SITE.put(`${legacyV0}/index.html`, "<h1>旧版</h1>");
   await env.SITE.put(`${legacyV0}/style.css`, "body{}");
-  await env.SITE.put(`${legacyV0}/${pastEpisode.path}`, "<article>旧版の過去回</article>");
+  const legacyPast = await legacyHiddenOf(pastEpisode.id);
+  await env.SITE.put(`${legacyV0}/${legacyPast}`, "<article>旧版の過去回</article>");
   await env.SITE.put(`${legacyInterrupted}/index.html`, "<h1>中断版</h1>");
 
   await runInDurableObject(stub, (_, { storage }) => {
@@ -837,7 +840,7 @@ it("旧形式の公開版と旧 publication テーブルから移行し、失敗
   failManifest.mockRestore();
 
   expect(await (await get("/")).text()).toBe("<h1>旧版</h1>");
-  expect(await (await get("/" + pastEpisode.path)).text()).toBe("<article>旧版の過去回</article>");
+  expect(await (await get("/" + legacyPast)).text()).toBe("<article>旧版の過去回</article>");
   expect(await query(stub, "SELECT phase FROM publication")).toEqual([{ phase: "manifest" }]);
   expect(await query(stub, "SELECT key FROM owned_keys WHERE version = ?", legacyInterrupted)).toEqual([
     { key: `${legacyInterrupted}/index.html` },
@@ -917,7 +920,7 @@ it("定期実行の上限付き削除で未変更時に完了し、共有ファ�
 
   expect((await publish()).status).toBe(200);
   const vA = parseCurrent(await (await env.SITE.get("current")).text()).version;
-  const [ep1Path, ep2Path] = [...(await (await get("/")).text()).matchAll(/href="(episodes\/[^"]+)"/g)].slice(1).map(m => m[1]);
+  const [ep1Path, ep2Path] = [...(await (await get("/")).text()).matchAll(/href="([0-9a-f]{12}\.html)"/g)].slice(1).map(m => m[1]);
 
   response = () => new Response(makeFeed("B版"), { headers: { ETag: '"b"' } });
   expect((await publish()).status).toBe(200);
@@ -1023,11 +1026,11 @@ it("閲覧中に公開版の切り替えと旧版削除が起きても新版か�
   expect((await publish()).status).toBe(200);
   const v1Raw = await (await env.SITE.get("current")).text();
   const v1 = parseCurrent(v1Raw).version;
-  const [ep1Path, ep2Path] = [...(await (await get("/")).text()).matchAll(/href="(episodes\/[^"]+)"/g)].slice(1).map(m => m[1]);
+  const [ep1Path, ep2Path] = [...(await (await get("/")).text()).matchAll(/href="([0-9a-f]{12}\.html)"/g)].slice(1).map(m => m[1]);
 
   xml = twoFeed("V2");
   expect((await publish()).status).toBe(200);
-  await configure(stub, { hiddenEpisodes: [ep2Path] });
+  await configure(stub, { hiddenEpisodes: [await hiddenKeyOf("ep2")] });
   xml = twoFeed("V3");
   await tick();
   expect(await env.SITE.get(`${v1}/manifest.json`)).toBeNull();
@@ -1072,13 +1075,13 @@ it("移行後に公開対象だけで旧形式を再構成して切り戻しで�
   await env.SITE.put(`${legacyV0}/style.css`, "body{}");
 
   await tick();
-  const initialLinks = [...(await (await get("/")).text()).matchAll(/href="(episodes\/[^"]+)"/g)].slice(1).map(m => m[1]);
+  const initialLinks = [...(await (await get("/")).text()).matchAll(/href="([0-9a-f]{12}\.html)"/g)].slice(1).map(m => m[1]);
   const [pastPath, secretPath] = initialLinks;
 
   xml = secondFeed;
-  await configure(stub, { hiddenEpisodes: [secretPath] });
+  await configure(stub, { hiddenEpisodes: [await hiddenKeyOf("secret")] });
   await tick();
-  const latestPath = (await (await get("/")).text()).match(/href="(episodes\/[^"]+)"/)[1];
+  const latestPath = (await (await get("/")).text()).match(/href="([0-9a-f]{12}\.html)"/)[1];
   expect((await get("/" + secretPath)).status).toBe(404);
   expect((await get("/" + pastPath)).status).toBe(200);
   expect((await get("/" + latestPath)).status).toBe(200);
@@ -1090,17 +1093,27 @@ it("移行後に公開対象だけで旧形式を再構成して切り戻しで�
   expect(Object.hasOwn(manifest.files, secretPath)).toBe(false);
 
   const rollbackVersion = crypto.randomUUID();
+  const pastLegacy = await legacyHiddenOf("past");
+  const latestLegacy = await legacyHiddenOf("latest");
+  const secretLegacy = await legacyHiddenOf("secret");
+  const legacyPaths = new Map([[pastPath, pastLegacy], [latestPath, latestLegacy]]);
   const copied = new Map();
   for (const [path, index] of Object.entries(manifest.files)) {
     const sourceKey = `${manifest.versions[index]}/${path}`;
-    const body = await (await env.SITE.get(sourceKey)).text();
-    await env.SITE.put(`${rollbackVersion}/${path}`, body);
-    copied.set(path, body);
+    const legacyPath = legacyPaths.get(path) ?? path;
+    let body = await (await env.SITE.get(sourceKey)).text();
+    if (path === "index.html") {
+      for (const [current, legacy] of legacyPaths) body = body.replaceAll(current, legacy);
+    } else if (legacyPaths.has(path)) {
+      body = body.replaceAll('href="style.css"', 'href="../style.css"').replaceAll('href="index.html"', 'href="../index.html"');
+    }
+    await env.SITE.put(`${rollbackVersion}/${legacyPath}`, body);
+    copied.set(legacyPath, body);
   }
   for (const [path, expectedBody] of copied) {
     expect(await (await env.SITE.get(`${rollbackVersion}/${path}`)).text()).toBe(expectedBody);
   }
-  expect(await env.SITE.get(`${rollbackVersion}/${secretPath}`)).toBeNull();
+  expect(await env.SITE.get(`${rollbackVersion}/${secretLegacy}`)).toBeNull();
 
   await runInDurableObject(stub, async (_, { storage }) => {
     await storage.deleteAlarm();
@@ -1111,11 +1124,11 @@ it("移行後に公開対象だけで旧形式を再構成して切り戻しで�
   await env.SITE.put("current", rollbackVersion);
 
   expect(parseCurrent(await (await env.SITE.get("current")).text())).toEqual({ format: 1, version: rollbackVersion });
-  expect((await get("/" + secretPath)).status).toBe(404);
-  expect((await head("/" + secretPath)).status).toBe(404);
+  expect((await get("/" + secretLegacy)).status).toBe(404);
+  expect((await head("/" + secretLegacy)).status).toBe(404);
   expect(await (await get("/")).text()).toBe(copied.get("index.html"));
-  expect(await (await get("/" + pastPath)).text()).toBe(copied.get(pastPath));
-  expect(await (await get("/" + latestPath)).text()).toBe(copied.get(latestPath));
+  expect(await (await get("/" + pastLegacy)).text()).toBe(copied.get(pastLegacy));
+  expect(await (await get("/" + latestLegacy)).text()).toBe(copied.get(latestLegacy));
   expect(await (await get("/style.css")).text()).toBe(copied.get("style.css"));
   expect(await query(stub, "SELECT count(*) AS n FROM episodes")).toEqual([{ n: 3 }]);
 });
@@ -1218,7 +1231,7 @@ it("URL ごとの比較基準を保持し、旧データ・304・移転・日時
   await query(
     stub,
     "UPDATE feed SET validators = ?",
-    JSON.stringify({ url: env.RSS_URL, etag: '"v0"', modified: null, parserVersion: 4 })
+    JSON.stringify({ url: env.RSS_URL, etag: '"v0"', modified: null, parserVersion: 5 })
   );
 
   responder = () => new Response(null, { status: 304 });
@@ -1229,7 +1242,7 @@ it("URL ごとの比較基準を保持し、旧データ・304・移転・日時
     url: env.RSS_URL,
     etag: '"v0"',
     modified: null,
-    parserVersion: 4,
+    parserVersion: 5,
   });
 
   responder = () => new Response(buildDatedFeed({ lastBuildDate: t1 }), { headers: { ETag: '"v1"' } });
@@ -1354,7 +1367,7 @@ it("合成 RSS で 36→37→36→37 件を再現し、古い 36 件を手動・
   await tick();
   while (await runDurableObjectAlarm(stub)) {}
   const home36 = await (await get("/")).text();
-  const list36 = [...home36.matchAll(/href="(episodes\/[^"]+)"/g)];
+  const list36 = [...home36.matchAll(/href="([0-9a-f]{12}\.html)"/g)];
   expect(list36).toHaveLength(37);
   expect(list36[0][1]).toBe(list36[1][1]);
 
@@ -1362,7 +1375,7 @@ it("合成 RSS で 36→37→36→37 件を再現し、古い 36 件を手動・
   await tick();
   while (await runDurableObjectAlarm(stub)) {}
   const home37 = await (await get("/")).text();
-  const list37 = [...home37.matchAll(/href="(episodes\/[^"]+)"/g)].map((match) => match[1]);
+  const list37 = [...home37.matchAll(/href="([0-9a-f]{12}\.html)"/g)].map((match) => match[1]);
   expect(list37).toHaveLength(38);
   const ep37Path = list37[1];
   expect(list37[0]).toBe(ep37Path);
@@ -1456,7 +1469,7 @@ it("A→C→B→A→C→D の順で取得しても B・A を無視して C を�
   expect(homeC).toContain("<h1>番組C</h1>");
   expect(homeC).toContain("紹介C");
   expect(homeC).toMatch(new RegExp(`class="listen" href="${ep3Path}"`));
-  expect([...homeC.matchAll(/href="(episodes\/[^"]+)"/g)].slice(1).map((m) => m[1])).toEqual([ep3Path, ep2Path, ep1Path]);
+  expect([...homeC.matchAll(/href="([0-9a-f]{12}\.html)"/g)].slice(1).map((m) => m[1])).toEqual([ep3Path, ep2Path, ep1Path]);
 
   put.mockClear();
   responder = () => new Response(feedB, { headers: { ETag: '"b"', "Last-Modified": newerOtherDate } });
@@ -1487,7 +1500,7 @@ it("A→C→B→A→C→D の順で取得しても B・A を無視して C を�
   expect(homeD).toContain("<h1>番組D</h1>");
   expect(homeD).toContain("紹介D");
   expect(homeD).toMatch(new RegExp(`class="listen" href="${ep4Path}"`));
-  expect([...homeD.matchAll(/href="(episodes\/[^"]+)"/g)].slice(1).map((m) => m[1])).toEqual([ep4Path, ep3Path, ep2Path, ep1Path]);
+  expect([...homeD.matchAll(/href="([0-9a-f]{12}\.html)"/g)].slice(1).map((m) => m[1])).toEqual([ep4Path, ep3Path, ep2Path, ep1Path]);
   expect(await (await get("/" + ep4Path)).text()).toContain("本文4D");
   expect(JSON.parse((await query(stub, "SELECT validators FROM feed WHERE id = 1"))[0].validators)).toMatchObject({
     etag: '"d"',
@@ -1534,6 +1547,7 @@ it("ETag なしでも古い応答を除外し、時差表記違いの同時刻�
   });
 
   const [ep2Path, ep1Path] = (await parseFeed(feedC)).episodes.map((episode) => episode.path);
+  const ep2Key = `id:${(await parseFeed(feedC)).episodes[0].key}`;
   let responder = () => new Response(feedC);
   const request = vi.spyOn(globalThis, "fetch").mockImplementation(async () => responder());
   const put = vi.spyOn(Object.getPrototypeOf(env.SITE), "put");
@@ -1558,7 +1572,7 @@ it("ETag なしでも古い応答を除外し、時差表記違いの同時刻�
   expect(await stub.publish(false)).toBe(200);
   const homeReordered = await (await get("/")).text();
   expect(homeReordered).toMatch(new RegExp(`class="listen" href="${ep1Path}"`));
-  expect([...homeReordered.matchAll(/href="(episodes\/[^"]+)"/g)].slice(1).map((m) => m[1])).toEqual([ep1Path, ep2Path]);
+  expect([...homeReordered.matchAll(/href="([0-9a-f]{12}\.html)"/g)].slice(1).map((m) => m[1])).toEqual([ep1Path, ep2Path]);
   expect(await (await get("/" + ep1Path)).text()).toContain('<a href="https://example.org/new">参考</a>');
 
   responder = () => new Response(feedD);
@@ -1602,6 +1616,7 @@ it("古い応答を受けても保存済みの内容で外観変更・非公開�
   });
 
   const [ep2Path, ep1Path] = (await parseFeed(feedC)).episodes.map((episode) => episode.path);
+  const ep2Key = `id:${(await parseFeed(feedC)).episodes[0].key}`;
   let responder = () => new Response(feedA, { headers: { ETag: '"a"' } });
   const request = vi.spyOn(globalThis, "fetch").mockImplementation(async () => responder());
 
@@ -1630,7 +1645,7 @@ it("古い応答を受けても保存済みの内容で外観変更・非公開�
     lastBuildDate: Date.parse(tC),
   });
 
-  await configure(stub, { title: "別名C", accentColor: "#245abc", hiddenEpisodes: [ep2Path] }, "small { color: green; }");
+  await configure(stub, { title: "別名C", accentColor: "#245abc", hiddenEpisodes: [ep2Key] }, "small { color: green; }");
   expect(await stub.publish(false)).toBe(200);
   const styledHome = await (await get("/")).text();
   expect(styledHome).toContain("<h1>別名C</h1>");
@@ -1684,7 +1699,7 @@ it("共有情報の描画形式と siteUrl の変更・解除を 304 でも全�
     .sort();
 
   await runInDurableObject(stub, (publisher) => { publisher.htmlFormat = 2; });
-  await configure(stub, { hiddenEpisodes: [hiddenEp.path] });
+  await configure(stub, { hiddenEpisodes: [`id:${hiddenEp.key}`] });
   expect(await stub.publish(false)).toBe(200);
   responder = () => new Response(currentXml, { headers: { ETag: '"v2"' } });
   expect(await stub.publish(false)).toBe(200);
@@ -1703,7 +1718,7 @@ it("共有情報の描画形式と siteUrl の変更・解除を 304 でも全�
   expect(await stub.publish(false)).toBe(204);
   expect(put).not.toHaveBeenCalled();
 
-  await configure(stub, { siteUrl: "https://podcast.example.com/", hiddenEpisodes: [hiddenEp.path] });
+  await configure(stub, { siteUrl: "https://podcast.example.com/", hiddenEpisodes: [`id:${hiddenEp.key}`] });
   put.mockClear();
   expect(await stub.publish(false)).toBe(200);
   expect(publicPuts()).toEqual(["index.html", liveEp.path, pastEp.path].sort());
@@ -1714,21 +1729,21 @@ it("共有情報の描画形式と siteUrl の変更・解除を 304 でも全�
   expect(home1).not.toContain(hiddenEp.path);
   expect(await (await get("/" + liveEp.path)).text()).toContain(`property="og:url" content="https://podcast.example.com/${liveEp.path}"`);
   expect(await (await get("/" + pastEp.path)).text()).toContain(`property="og:url" content="https://podcast.example.com/${pastEp.path}"`);
-  expect(await (await get("/" + liveEp.path)).text()).toContain('href="../index.html"');
+  expect(await (await get("/" + liveEp.path)).text()).toContain('href="index.html"');
   expect((await get("/" + hiddenEp.path)).status).toBe(404);
 
   put.mockClear();
   expect(await stub.publish(false)).toBe(204);
   expect(put).not.toHaveBeenCalled();
 
-  await configure(stub, { siteUrl: "https://radio.example.org", hiddenEpisodes: [hiddenEp.path] });
+  await configure(stub, { siteUrl: "https://radio.example.org", hiddenEpisodes: [`id:${hiddenEp.key}`] });
   put.mockClear();
   expect(await stub.publish(false)).toBe(200);
   expect(publicPuts()).toEqual(["index.html", liveEp.path, pastEp.path].sort());
   expect(await (await get("/")).text()).toContain('property="og:url" content="https://radio.example.org/"');
   expect(await (await get("/" + pastEp.path)).text()).toContain(`property="og:url" content="https://radio.example.org/${pastEp.path}"`);
 
-  await configure(stub, { hiddenEpisodes: [hiddenEp.path] });
+  await configure(stub, { hiddenEpisodes: [`id:${hiddenEp.key}`] });
   put.mockClear();
   expect(await stub.publish(false)).toBe(200);
   expect(publicPuts()).toEqual(["index.html", liveEp.path, pastEp.path].sort());
@@ -1975,7 +1990,7 @@ it("解析形式の版更新時は無条件再取得し、失敗や古い応答�
   expect(JSON.parse((await query(stub, "SELECT validators FROM feed WHERE id = 1"))[0].validators)).toMatchObject({
     etag: '"c"',
     lastBuildDate: Date.parse(tC),
-    parserVersion: 4,
+    parserVersion: 5,
   });
 
   responder = () => new Response(null, { status: 304 });
@@ -2154,16 +2169,26 @@ async function expectMatchesFull(show, cfg, customCss = "") {
     expect(response.status, path).toBe(200);
     expect(await response.text(), path).toBe(content);
   }
+  for (const hiddenPath of show.episodes.filter((episode) => theme.hiddenEpisodes.includes(`id:${episode.key}`)).map(({ path }) => path)) {
+    expect((await get("/" + hiddenPath)).status).toBe(404);
+  }
   return output;
 }
 
 const statuses = async (path) => [(await get(path)).status, (await head(path)).status];
 const listedPaths = (html) => [...html.matchAll(/<li><a href="([^"]+)"/g)].map((match) => match[1]);
+const digestKey = async (id) => {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(id));
+  return Array.from(new Uint8Array(bytes, 0, 16), (byte) => byte.toString(16).padStart(2, "0")).join("");
+};
+const hiddenKeyOf = async (id) => `id:${await digestKey(id)}`;
+const legacyHiddenOf = async (id) => `episodes/${await digestKey(id)}.html`;
 const feedOf = (ids) => buildDatedFeed({
   description: "番組の紹介",
   items: ids.map((id) => ({ id, title: `回${id}`, description: `本文${id}`, audio: `https://audio.example.com/${id}.mp3` })),
 });
 const pathsOf = async (xml) => new Map((await parseFeed(xml)).episodes.map((episode) => [episode.id, episode.path]));
+const keysOf = async (xml) => new Map((await parseFeed(xml)).episodes.map((episode) => [episode.id, `id:${episode.key}`]));
 
 it("分割した一覧を公開して正規のパスだけを配信し、新着・タイトル修正・設定変更では変わった一覧だけを再生成する", async () => {
   const stub = bindings.PUBLISHER.getByName("show");
@@ -2190,7 +2215,7 @@ it("分割した一覧を公開して正規のパスだけを配信し、新着�
   const secondHtml = await (await get("/page-2.html")).text();
   expect(listedPaths(secondHtml)).toEqual([pathOf.get("c"), pathOf.get("d")]);
   expect(secondHtml).toContain("<title>番組 (2/2)</title>");
-  expect(secondHtml).not.toContain('href="../index.html"');
+  expect(secondHtml).not.toContain('href="../');
   expect(secondHtml).toContain('<nav><a href="index.html">');
   expect(await statuses("/")).toEqual([200, 200]);
   expect(await statuses("/page-2.html")).toEqual([200, 200]);
@@ -2370,6 +2395,7 @@ it("304 のまま episodesPerPage と非公開指定を変更・解除し、減�
     return call === 1 ? new Response(xml, { headers: { ETag: '"v1"' } }) : new Response(null, { status: 304 });
   });
   const pathOf = await pathsOf(xml);
+  const keyOf = await keysOf(xml);
   const bucket = Object.getPrototypeOf(env.SITE);
   const put = vi.spyOn(bucket, "put");
   const deleteSpy = vi.spyOn(bucket, "delete");
@@ -2387,7 +2413,7 @@ it("304 のまま episodesPerPage と非公開指定を変更・解除し、減�
   const episodeHtml = await (await get("/" + pathOf.get("a"))).text();
 
   put.mockClear();
-  await configure(stub, { episodesPerPage: 2, hiddenEpisodes: [pathOf.get("e"), pathOf.get("f")] });
+  await configure(stub, { episodesPerPage: 2, hiddenEpisodes: [keyOf.get("e"), keyOf.get("f")] });
   expect(await stub.publish(false)).toBe(200);
   expect(publicPuts()).toEqual(["index.html", "page-2.html"]);
   const v2 = await current();
@@ -2403,7 +2429,7 @@ it("304 のまま episodesPerPage と非公開指定を変更・解除し、減�
   expect(await env.SITE.get(`${v1}/${pathOf.get("f")}`)).not.toBeNull();
 
   put.mockClear();
-  await configure(stub, { hiddenEpisodes: [pathOf.get("e"), pathOf.get("f")] });
+  await configure(stub, { hiddenEpisodes: [keyOf.get("e"), keyOf.get("f")] });
   expect(await stub.publish(false)).toBe(200);
   expect(publicPuts()).toEqual(["index.html"]);
   const v3 = await current();
@@ -2459,7 +2485,7 @@ it("掲載外の保存済み公開回と非公開回を含めて分割し、旧�
   const pastXml = feedOf(["a", "b", "c", "d", "e"]);
   const past = await parseFeed(pastXml);
   const [a, b, c, d, e] = past.episodes;
-  const config = { episodesPerPage: 2, hiddenEpisodes: [a.path], siteUrl: "https://podcast.example.com" };
+  const config = { episodesPerPage: 2, hiddenEpisodes: [`id:${a.key}`], siteUrl: "https://podcast.example.com" };
   let xml = pastXml;
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(xml, { headers: { ETag: '"v1"' } }));
   await configure(stub, config);
@@ -2478,7 +2504,7 @@ it("掲載外の保存済み公開回と非公開回を含めて分割し、旧�
   expect(await statuses("/" + a.path)).toEqual([404, 404]);
   expect(await statuses("/page-4.html")).toEqual([404, 404]);
   for (const path of [x.path, b.path, e.path]) {
-    expect(await (await get("/" + path)).text()).toContain('href="../index.html"');
+    expect(await (await get("/" + path)).text()).toContain('href="index.html"');
   }
   expect(await (await get("/page-2.html")).text()).toContain('property="og:url" content="https://podcast.example.com/page-2.html"');
   expect(await (await get("/")).text()).toContain('property="og:url" content="https://podcast.example.com/"');
@@ -2488,11 +2514,12 @@ it("掲載外の保存済み公開回と非公開回を含めて分割し、旧�
   await env.SITE.put("current", legacyVersion);
   await env.SITE.put(`${legacyVersion}/index.html`, "<h1>legacy</h1>");
   await env.SITE.put(`${legacyVersion}/style.css`, "body{}");
-  await env.SITE.put(`${legacyVersion}/${b.path}`, "<article>legacy</article>");
+  const legacyB = await legacyHiddenOf(b.id);
+  await env.SITE.put(`${legacyVersion}/${legacyB}`, "<article>legacy</article>");
   await env.SITE.put(`${legacyVersion}/page-2.html`, "<h1>legacy page 2</h1>");
   expect(await (await get("/")).text()).toBe("<h1>legacy</h1>");
   expect(await (await get("/style.css")).text()).toBe("body{}");
-  expect(await (await get("/" + b.path)).text()).toBe("<article>legacy</article>");
+  expect(await (await get("/" + legacyB)).text()).toBe("<article>legacy</article>");
   for (const path of ["/page-1.html", "/page-2.html", "/page-3.html"]) {
     expect(await statuses(path), path).toEqual([404, 404]);
   }
@@ -2509,6 +2536,7 @@ it("手動公開で RSS 未変更時は HTML と CSS を再利用し、対応表
   await tick();
 
   const pathOf = await pathsOf(xml);
+  const keyOf = await keysOf(xml);
   const publicPaths = ["index.html", "page-2.html", "style.css", ...pathOf.values()].sort();
   const firstVersion = parseCurrent(await (await env.SITE.get("current")).text()).version;
   const before = new Map(await Promise.all(publicPaths.map(async (path) => [path, await (await get("/" + path)).text()])));
@@ -2973,7 +3001,7 @@ it("通常閲覧では DO を呼ばず、GET /publish は認証付き読み取�
   expect((await get("/")).status).toBe(200);
   expect((await get("/style.css")).status).toBe(200);
   const homeHtml = await (await get("/")).text();
-  const episodePath = homeHtml.match(/href="(episodes\/[0-9a-f]{32}\.html)"/)[1];
+  const episodePath = homeHtml.match(/href="([0-9a-f]{12}\.html)"/)[1];
   expect((await get(`/${episodePath}`)).status).toBe(200);
   expect(doSpy).not.toHaveBeenCalled();
 });
@@ -3071,7 +3099,7 @@ it("表示言語の変更・解除・RSS 変更・古い応答・同言語無変
   expect(await stub.publish(false)).toBe(204);
   expect(put).not.toHaveBeenCalled();
   expect(request.mock.calls[0][1].headers.has("If-None-Match")).toBe(false);
-  expect(JSON.parse((await query(stub, "SELECT validators FROM feed WHERE id = 1"))[0].validators).parserVersion).toBe(4);
+  expect(JSON.parse((await query(stub, "SELECT validators FROM feed WHERE id = 1"))[0].validators).parserVersion).toBe(5);
 });
 
 it("分割公開中に language が変わると旧公開版を保ったまま新言語で一貫した版を完成させる", async () => {

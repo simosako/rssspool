@@ -1,6 +1,7 @@
 node_modules/
 .wrangler/
 /dist/
+/.rssspool/
 /.rssspool-*/
 /wrangler.site.local.jsonc
 /.dev.vars*

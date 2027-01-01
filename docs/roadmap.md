@@ -1,6 +1,6 @@
 # RssSpool ロードマップ
 
-現在地：Step 19 の Linux / Cloudflare 実機検証、撤去と README の公開リンク確認を完了した。v1.0 公開判断と npm / tag / GitHub Release は Step 20 に残る。
+現在地：Step 19.5 の各回 URL と移行支援を実装し、Cloudflare 実機での検証と撤去を完了した。v1.0 公開判断と npm / tag / GitHub Release は Step 20 に残る。
 
 ## v1.0 公開までの残作業
 
@@ -11,6 +11,15 @@
 [v1.0 の導入方針](decisions/0007-deployment-and-configuration.md)では、利用者による `cf` や Wrangler の個別導入・直接操作を不要とする。Step 16 で新規環境での SQLite 付き DO の作成と再デプロイを検証した。v1.0 未満の開発版からの移行は公開条件に含めない。
 
 [Step 18 の作業案](step18-plan.md)に基づき、公開ドキュメント整備を完了した。
+
+## Step 19.5 — 各回 URL と移行支援（検証完了）
+
+[customize-episode-urls](../openspec/changes/archive/2027-01-02-customize-episode-urls/proposal.md) に沿って、シーズン・番号・テンプレートによる各回 URL、SQLite 割当、非公開キー、旧 URL 転送、移行用 CSV と英日ガイドを実装した。
+
+- **命名と割当:** `episodeUrlPattern`（`{id}`・`{year}`・`{month}`・`{day}`・`{episode}`・`{season}`・`{slug}`）に対応し、既定は `/ep56.html`・`/s2-ep56.html`、番号欠落時は短縮 ID。`itunes:season` / `itunes:episode` は先頭ゼロなしの正整数に正規化し、slug は NFKC・小文字化・80 文字上限。解析形式版を 5、HTML 描画形式版を 4 に進め、SQLite の `episode_paths`（識別子主キー・パス一意・規則と使用値の指紋）で既存割当を優先し、同時重複は識別子の UTF-8 バイト順で `-<短縮 ID>` 接尾辞、再衝突は公開中止。304 中の規則変更・転送変更は保存済み履歴で再計画し、改名時は既存の分割処理で全 HTML を再生成、旧パスは削除して旧版を保護。
+- **非公開と転送:** `hiddenEpisodes` は `id:`＋32桁16進の安定キーと従来パスの両形式を受け、改名後も非公開を維持。manifest に版別の転送設定を格納し、Worker がパス完全一致の GET / HEAD にクエリ保持の 301 を返す。転送先の未公開・非公開は 404、書式不正・重複・連鎖・循環・外部宛先・管理パス・生成ページ衝突は公開前に拒否。生成ページと管理ルートは転送より優先し、`/redirects.txt` や内部キーへの直接要求は 404 のまま。
+- **CLI と文書:** preview は命名規則と転送を検証してから `dist/` を置き換え、`.rssspool/episodes.csv`（題名・公開日・非公開キー・パス）をローカル専用に生成（数式前置・引用符・改行に対応、管理外ファイルは上書きせず停止）。deploy は転送設定を Worker に同梱。[設定ガイド](configuration.md)に `episodeUrlPattern`・`redirects.txt` を追加し、[移行ガイド](migration.md)（[日本語](migration_ja.md)）を新設。
+- [検証記録](step19-5-verification.md) にローカル検証と Cloudflare 実機での重複追加、番号訂正、304 時の改名、転送、非公開、障害時保護、撤去を記録した。
 
 ## Step 19 — 配布物と公開ガイドの通し検証（Linux / Cloudflare 実機検証済み）
 

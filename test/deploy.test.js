@@ -507,7 +507,7 @@ test("buildWorkerBundle は node_modules を書き換えずに設定と CSS を�
       assert.match(cssBody, /#245abc/);
       assert.match(cssBody, /box-sizing/);
 
-      const epMatch = homeHtml.match(/href="(episodes\/[0-9a-f]{32}\.html)"/);
+      const epMatch = homeHtml.match(/href="([0-9a-f]{12}\.html)"/);
       assert.ok(epMatch);
       const epRes = await mf.dispatchFetch(`https://podcast.example.com/${epMatch[1]}`);
       assert.equal(epRes.status, 200);
@@ -2345,5 +2345,29 @@ test("doctor、deploy、sync は日本語でも診断・確認・結果・エラ
     assert.equal(syncCode, 0, syncErr.text());
     assert.match(syncOut.text(), /公開が完了しました: https:\/\/show\.podcast\.test\//);
     assert.ok(!syncOut.text().includes(apiToken));
+  }
+});
+
+test("deploy は転送の連鎖や循環、重複、管理用パスをクラウド変更前に拒否する", async (t) => {
+  const { projectDir } = await setupProject(t);
+  for (const rules of [
+    "/a -> /b.html\n/b.html -> /a.html",
+    "/a.html -> /b.html\n/b.html -> /a.html",
+    "/a -> /b.html\n/a -> /c.html",
+    "/publish -> /",
+  ]) {
+    await writeFile(join(projectDir, "redirects.txt"), rules);
+    const mock = createMockCloudflare();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env: { CI: "1" },
+      stdout: createCapture().stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.notEqual(code, 0);
+    assert.match(err.text(), /redirects.txt/);
+    assert.ok(mock.state.calls.every(({ args }) => args[0] === "--version" || args[0] === "auth" && args[1] === "whoami"));
   }
 });
