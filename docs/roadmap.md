@@ -13,6 +13,10 @@
 
 [Step 18 の作業案](step18-plan.md)に基づき、公開ドキュメント整備を完了した。
 
+## Step 19 — 配布物と公開ガイドの通し検証（提案中）
+
+[verify-public-installation](../openspec/changes/verify-public-installation/proposal.md) で、Node.js 24 と npm のみ（グローバル `cf` / Wrangler なし）のクリーン環境で、最終 tarball と英日公開ガイドだけを使った導入・ローカル試用・Cloudflare 初回公開・手動／定期同期・過去回保持・非公開・障害保護・一時停止・手動撤去を通し検証し、Linux / macOS / Windows および OAuth 等の検証範囲を確定する。仕様変更を伴わない実機検証のため `skip_specs: true` とする。
+
 ## Step 18 — 公開ドキュメント整備（完了）
 
 [prepare-public-documentation](../openspec/changes/archive/2027-01-01-prepare-public-documentation/proposal.md) に沿って、英語正本と日本語訳（`_ja.md`）の公開ドキュメント体系（全 9 対 18 ファイル）および合成番組のスクリーンショット 8 枚（`docs/images/`）を整備した。
