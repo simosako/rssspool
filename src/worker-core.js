@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { requestFeed, mergeEpisodes } from "./feed.js";
+import { resolveSiteLanguage } from "./i18n.js";
 import {
   formatCurrent,
   htmlFormat,
@@ -15,7 +16,7 @@ import {
 import { appearance, episodePage, listPathPattern, listPage, visibleEpisodes } from "./site.js";
 
 const batchSize = 20;
-const parserVersion = 3;
+const parserVersion = 4;
 
 function logPublication(event, job, stage, extra = {}) {
   const { version, position, total } = job ?? {};
@@ -321,6 +322,7 @@ export function createPublisher({ config, custom, css, buildId = null }) {
       const { version } = job;
       const plan = JSON.parse(job.plan);
       const { info, order } = JSON.parse(sql.exec("SELECT data FROM feed WHERE id = 1").one().data);
+      const siteTheme = { ...theme, language: resolveSiteLanguage(theme.language, info.language) };
       const readEpisode = id => JSON.parse(sql.exec("SELECT data FROM episodes WHERE id = ?", id).one().data);
       const showById = show ? new Map(show.episodes.map(episode => [episode.id, episode])) : null;
       const advance = (phase) => {
@@ -333,7 +335,7 @@ export function createPublisher({ config, custom, css, buildId = null }) {
         for (let i = job.position; i < end; i++) {
           const item = plan.dirtyLists[i];
           const episodes = show ? show.episodes.slice(item.start, item.end) : order.slice(item.start, item.end).map(readEpisode);
-          const page = listPage({ ...info, episodes: visibleEpisodes(episodes, theme.hiddenEpisodes) }, item, theme);
+          const page = listPage({ ...info, episodes: visibleEpisodes(episodes, theme.hiddenEpisodes) }, item, siteTheme);
           await this.#putOwned(job, `${version}/${page.path}`, page.content);
         }
         job.position = end;
@@ -355,7 +357,7 @@ export function createPublisher({ config, custom, css, buildId = null }) {
         for (let i = job.position; i < end; i++) {
           const item = plan.dirtyEpisodes[i - base];
           const episode = showById ? showById.get(item.id) : readEpisode(item.id);
-          const page = episodePage(info, episode, theme);
+          const page = episodePage(info, episode, siteTheme);
           await this.#putOwned(job, `${version}/${page.path}`, page.content);
         }
         job.position = end;
@@ -452,7 +454,7 @@ export function createPublisher({ config, custom, css, buildId = null }) {
         try {
           theme = appearance(this.config, css, this.custom);
         } catch (error) {
-          const field = error.message.includes("未知の項目") ? "unknown" : error.message;
+          const field = error.code === "config_unknown_key" ? "unknown" : error.params?.field ?? error.message;
           logPublication("invalid_site_settings", job, "settings", { field });
           return 422;
         }

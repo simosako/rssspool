@@ -1218,7 +1218,7 @@ it("URL ごとの比較基準を保持し、旧データ・304・移転・日時
   await query(
     stub,
     "UPDATE feed SET validators = ?",
-    JSON.stringify({ url: env.RSS_URL, etag: '"v0"', modified: null, parserVersion: 3 })
+    JSON.stringify({ url: env.RSS_URL, etag: '"v0"', modified: null, parserVersion: 4 })
   );
 
   responder = () => new Response(null, { status: 304 });
@@ -1229,7 +1229,7 @@ it("URL ごとの比較基準を保持し、旧データ・304・移転・日時
     url: env.RSS_URL,
     etag: '"v0"',
     modified: null,
-    parserVersion: 3,
+    parserVersion: 4,
   });
 
   responder = () => new Response(buildDatedFeed({ lastBuildDate: t1 }), { headers: { ETag: '"v1"' } });
@@ -1683,14 +1683,14 @@ it("共有情報の描画形式と siteUrl の変更・解除を 304 でも全�
     .map((key) => key.slice(key.indexOf("/") + 1))
     .sort();
 
-  await runInDurableObject(stub, (publisher) => { publisher.htmlFormat = 1; });
+  await runInDurableObject(stub, (publisher) => { publisher.htmlFormat = 2; });
   await configure(stub, { hiddenEpisodes: [hiddenEp.path] });
   expect(await stub.publish(false)).toBe(200);
   responder = () => new Response(currentXml, { headers: { ETag: '"v2"' } });
   expect(await stub.publish(false)).toBe(200);
 
   responder = () => new Response(null, { status: 304 });
-  await runInDurableObject(stub, (publisher) => { publisher.htmlFormat = 2; });
+  await runInDurableObject(stub, (publisher) => { publisher.htmlFormat = 3; });
   put.mockClear();
   expect(await stub.publish(false)).toBe(200);
   expect(publicPuts()).toEqual(["index.html", liveEp.path, pastEp.path].sort());
@@ -1975,7 +1975,7 @@ it("解析形式の版更新時は無条件再取得し、失敗や古い応答�
   expect(JSON.parse((await query(stub, "SELECT validators FROM feed WHERE id = 1"))[0].validators)).toMatchObject({
     etag: '"c"',
     lastBuildDate: Date.parse(tC),
-    parserVersion: 3,
+    parserVersion: 4,
   });
 
   responder = () => new Response(null, { status: 304 });
@@ -2186,7 +2186,7 @@ it("分割した一覧を公開して正規のパスだけを配信し、新着�
   const homeHtml = await (await get("/")).text();
   expect(await (await get("/index.html")).text()).toBe(homeHtml);
   expect(listedPaths(homeHtml)).toEqual([pathOf.get("a"), pathOf.get("b")]);
-  expect(homeHtml).toContain('<span aria-current="page">1 / 2</span><a href="page-2.html" rel="next">次へ</a></nav>');
+  expect(homeHtml).toContain('<span aria-current="page">1 / 2</span><a href="page-2.html" rel="next">Next</a></nav>');
   const secondHtml = await (await get("/page-2.html")).text();
   expect(listedPaths(secondHtml)).toEqual([pathOf.get("c"), pathOf.get("d")]);
   expect(secondHtml).toContain("<title>番組 (2/2)</title>");
@@ -2394,7 +2394,7 @@ it("304 のまま episodesPerPage と非公開指定を変更・解除し、減�
   expect(await statuses("/page-3.html")).toEqual([404, 404]);
   expect(await statuses("/" + pathOf.get("f"))).toEqual([404, 404]);
   expect(listedPaths(await (await get("/page-2.html")).text())).toEqual([pathOf.get("c"), pathOf.get("d")]);
-  expect(await (await get("/")).text()).toContain("<h2>エピソード<span>4</span></h2>");
+  expect(await (await get("/")).text()).toContain("<h2>Episodes<span>4</span></h2>");
   expect(await query(stub, "SELECT path FROM published_files WHERE path LIKE 'page-%'")).toEqual([{ path: "page-2.html" }]);
   deleteSpy.mockClear();
   await tick();
@@ -2469,7 +2469,7 @@ it("掲載外の保存済み公開回と非公開回を含めて分割し、旧�
   const [x] = (await parseFeed(xml)).episodes;
   const home = await (await get("/")).text();
   expect(listedPaths(home)).toEqual([x.path, b.path]);
-  expect(home).toContain("<h2>エピソード<span>5</span></h2>");
+  expect(home).toContain("<h2>Episodes<span>5</span></h2>");
   expect(home).toContain(`class="listen" href="${x.path}"`);
   expect(home).not.toContain(a.path);
   expect(listedPaths(await (await get("/page-2.html")).text())).toEqual([c.path, d.path]);
@@ -2976,4 +2976,148 @@ it("通常閲覧では DO を呼ばず、GET /publish は認証付き読み取�
   const episodePath = homeHtml.match(/href="(episodes\/[0-9a-f]{32}\.html)"/)[1];
   expect((await get(`/${episodePath}`)).status).toBe(200);
   expect(doSpy).not.toHaveBeenCalled();
+});
+
+it("表示言語の変更・解除・RSS 変更・古い応答・同言語無変更・分割中変更・不正設定・旧解析版移行を処理する", async () => {
+  vi.spyOn(AbortSignal, "timeout").mockImplementation(() => new AbortController().signal);
+  const stub = bindings.PUBLISHER.getByName("show");
+  const buildFeed = ({ language, lastBuildDate, items }) => `<rss version="2.0"><channel>
+    <title>言語番組</title>
+    ${language ? `<language>${language}</language>` : ""}
+    ${lastBuildDate ? `<lastBuildDate>${lastBuildDate}</lastBuildDate>` : ""}
+    ${items.map((id) => `<item><guid>${id}</guid><title>Ep ${id}</title><enclosure url="https://audio.example.com/${id}.mp3"/></item>`).join("")}
+  </channel></rss>`;
+  const t1 = "Thu, 01 Jan 2026 01:00:00 GMT";
+  const t2 = "Thu, 01 Jan 2026 02:00:00 GMT";
+  const t3 = "Thu, 01 Jan 2026 03:00:00 GMT";
+  const xmlJa = buildFeed({ language: "ja", lastBuildDate: t1, items: ["a", "b", "c"] });
+  const xmlJaRegion = buildFeed({ language: "ja-JP", lastBuildDate: t1, items: ["a", "b", "c"] });
+  const xmlJaNew = buildFeed({ language: "ja-JP", lastBuildDate: t2, items: ["b", "c", "d"] });
+  const xmlEnNew = buildFeed({ language: "en-US", lastBuildDate: t3, items: ["b", "c", "d"] });
+  const xmlStaleJa = buildFeed({ language: "ja-JP", lastBuildDate: t2, items: ["b", "c", "d"] });
+  const paths = new Map((await parseFeed(buildFeed({ items: ["a", "b", "c", "d"] }))).episodes.map((ep) => [ep.id, ep.path]));
+  const put = vi.spyOn(Object.getPrototypeOf(env.SITE), "put");
+  const publicPuts = () => put.mock.calls
+    .map(([key]) => key)
+    .filter((key) => key !== "current" && !key.endsWith("/manifest.json"))
+    .map((key) => key.slice(key.indexOf("/") + 1))
+    .sort();
+  const [epA, epB, epC, epD] = ["a", "b", "c", "d"].map((id) => paths.get(id));
+
+  let responder = () => new Response(xmlJa, { headers: { ETag: '"1"' } });
+  const request = vi.spyOn(globalThis, "fetch").mockImplementation(async () => responder());
+
+  await configure(stub, { episodesPerPage: 2 });
+  expect(await stub.publish(false)).toBe(200);
+  const initialCss = await (await get("/style.css")).text();
+  expect(await (await get("/")).text()).toContain('<html lang="ja">');
+  expect(await (await get("/page-2.html")).text()).toContain('<html lang="ja">');
+  expect(await (await get("/" + epA)).text()).toContain('<html lang="ja">');
+
+  responder = () => new Response(xmlJaRegion, { headers: { ETag: '"2"' } });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(204);
+  expect(put).not.toHaveBeenCalled();
+
+  responder = () => new Response(null, { status: 304 });
+  await configure(stub, { episodesPerPage: 2, language: "ja" });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(204);
+  expect(put).not.toHaveBeenCalled();
+
+  responder = () => new Response(xmlJaNew, { headers: { ETag: '"3"' } });
+  await configure(stub, { episodesPerPage: 2, language: "en" });
+  expect(await stub.publish(false)).toBe(200);
+  expect(await (await get("/")).text()).toContain('<html lang="en">');
+  expect(await (await get("/" + epA)).text()).toContain('<html lang="en">');
+  expect(await (await get("/" + epD)).text()).toContain('<html lang="en">');
+
+  responder = () => new Response(null, { status: 304 });
+  await configure(stub, { episodesPerPage: 2 });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(200);
+  expect(publicPuts()).toEqual(["index.html", "page-2.html", epA, epB, epC, epD].sort());
+  expect(await (await get("/")).text()).toContain('<html lang="ja">');
+  expect(await (await get("/page-2.html")).text()).toContain('<html lang="ja">');
+  expect(await (await get("/" + epA)).text()).toContain('<html lang="ja">');
+  expect(await (await get("/style.css")).text()).toBe(initialCss);
+
+  responder = () => new Response(xmlEnNew, { headers: { ETag: '"4"' } });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(200);
+  expect(publicPuts()).toEqual(["index.html", "page-2.html", epA, epB, epC, epD].sort());
+  expect(await (await get("/")).text()).toContain('<html lang="en">');
+  expect(await (await get("/" + epA)).text()).toContain('<html lang="en">');
+
+  responder = () => new Response(xmlStaleJa, { headers: { ETag: '"stale"' } });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(204);
+  expect(put).not.toHaveBeenCalled();
+  expect(await (await get("/")).text()).toContain('<html lang="en">');
+
+  const beforeInvalid = await (await env.SITE.get("current")).text();
+  const errLog = vi.spyOn(console, "error").mockImplementation(() => {});
+  await configure(stub, { episodesPerPage: 2, language: "ja-JP" });
+  expect((await publish()).status).toBe(422);
+  expect(errLog).toHaveBeenCalledWith(expect.stringContaining("language"));
+  expect(await (await env.SITE.get("current")).text()).toBe(beforeInvalid);
+
+  await query(stub, "UPDATE feed SET validators = ?", JSON.stringify({ url: env.RSS_URL, etag: '"4"', parserVersion: 3 }));
+  await evictDurableObject(stub);
+  await configure(stub, { episodesPerPage: 2 });
+  request.mockClear();
+  responder = () => new Response(xmlEnNew, { headers: { ETag: '"4"' } });
+  put.mockClear();
+  expect(await stub.publish(false)).toBe(204);
+  expect(put).not.toHaveBeenCalled();
+  expect(request.mock.calls[0][1].headers.has("If-None-Match")).toBe(false);
+  expect(JSON.parse((await query(stub, "SELECT validators FROM feed WHERE id = 1"))[0].validators).parserVersion).toBe(4);
+});
+
+it("分割公開中に language が変わると旧公開版を保ったまま新言語で一貫した版を完成させる", async () => {
+  const stub = bindings.PUBLISHER.getByName("show");
+  const ids = Array.from({ length: 25 }, (_, i) => `ep-${i}`);
+  const xml = `<rss version="2.0"><channel><title>分割言語番組</title><language>ja</language>
+    ${ids.map((id) => `<item><guid>${id}</guid><title>${id}</title><enclosure url="https://audio.example.com/${id}.mp3"/></item>`).join("")}
+  </channel></rss>`;
+  const episodes = (await parseFeed(xml)).episodes;
+  let responder = () => new Response(xml, { headers: { ETag: '"split-1"' } });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => responder());
+
+  await configure(stub, { language: "ja" });
+  while ((await stub.publish(false)) !== 200) {}
+  expect(await (await get("/")).text()).toContain('<html lang="ja">');
+  const previousCurrent = await (await env.SITE.get("current")).text();
+
+  responder = () => new Response(null, { status: 304 });
+  await configure(stub, { language: "en" });
+  const firstStep = await stub.publish(false);
+  expect(firstStep.status).toBe(202);
+  expect(await (await env.SITE.get("current")).text()).toBe(previousCurrent);
+  expect(await (await get("/")).text()).toContain('<html lang="ja">');
+
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  await configure(stub, { language: "en", podcastLabel: "EN" });
+  const restartedStep = await stub.publish(false);
+  expect(restartedStep.status).toBe(202);
+  expect(log).toHaveBeenCalledWith(expect.stringContaining("publication_restarted"));
+  expect(await (await get("/")).text()).toContain('<html lang="ja">');
+  for (const ep of episodes) {
+    expect(await (await get("/" + ep.path)).text()).toContain('<html lang="ja">');
+  }
+
+  await configure(stub, { language: "ja" });
+  expect(await stub.publish(false)).toBe(204);
+  expect(await (await get("/")).text()).toContain('<html lang="ja">');
+
+  await configure(stub, { language: "en" });
+  let status;
+  do {
+    status = await stub.publish(false);
+  } while (status?.status === 202);
+  expect(status).toBe(200);
+  expect(await (await get("/")).text()).toContain('<html lang="en">');
+  for (const ep of episodes) {
+    expect(await (await get("/" + ep.path)).text()).toContain('<html lang="en">');
+  }
 });

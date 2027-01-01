@@ -6,82 +6,22 @@ import { parseArgs } from "node:util";
 import { pinnedCfVersion, redactText } from "./cloudflare.js";
 import { runDeploy, runDoctor, runSync } from "./deploy.js";
 import { generateSite, validateRssUrl } from "./generate.js";
+import {
+  AppError,
+  cliText,
+  defaultLanguage,
+  formatCliError,
+  isSupportedLanguage,
+  resolveCliLanguage,
+} from "./i18n.js";
 import { readProjectFeedUrl } from "./worker-build.js";
 
-const mainHelp = [
-  "Usage: rssspool <command> [options]",
-  "",
-  "Commands:",
-  "  init <directory> [--rss <url>]             Create a standalone podcast site project",
-  "  preview [--rss <url>]                      Generate a local static preview in dist/",
-  "  doctor [--domain <hostname>]               Check local config, cf CLI, and Cloudflare prerequisites",
-  "  deploy [--domain <hostname>] [--yes]       Build and deploy the Worker to Cloudflare",
-  "  sync [--domain <hostname>]                 Trigger manual publication on the deployed site",
-  "",
-  "Options:",
-  "  -h, --help                                 Show help",
-  "  -v, --version                              Show package version",
-].join("\n");
-
-const initHelp = [
-  "Usage: rssspool init <directory> [--rss <url>]",
-  "",
-  "Create a standalone podcast site project with local preview and Cloudflare deploy scripts.",
-  "",
-  "Options:",
-  "  --rss <url>   Public HTTP(S) podcast RSS feed URL (prompted if interactive)",
-  "  -h, --help    Show help",
-].join("\n");
-
-const previewHelp = [
-  "Usage: rssspool preview [--rss <url>]",
-  "",
-  "Generate a local static site in dist/ using rssspool.json, custom.css, and rssspool.feed.json.",
-  "",
-  "Options:",
-  "  --rss <url>   Override the RSS URL from rssspool.feed.json",
-  "  -h, --help    Show help",
-].join("\n");
-
-const doctorHelp = [
-  "Usage: rssspool doctor [--domain <hostname>]",
-  "",
-  "Run read-only diagnostics on local configuration, local cf CLI, Cloudflare auth, zone, R2, and resource conflicts.",
-  "",
-  "Options:",
-  "  --domain <hostname>   Target custom domain hostname to verify",
-  "  -h, --help            Show help",
-].join("\n");
-
-const deployHelp = [
-  "Usage: rssspool deploy [--domain <hostname>] [--yes] [--dry-run] [--rotate-publish-token]",
-  "",
-  "Build and deploy the podcast site to Cloudflare using the project-local cf CLI.",
-  "",
-  "Options:",
-  "  --domain <hostname>       Target custom domain hostname (e.g. podcast.example.com)",
-  "  --yes                     Confirm deployment plan without interactive prompt",
-  "  --dry-run                 Validate config, build Worker bundle, and run cf dry-run without cloud writes",
-  "  --rotate-publish-token    Register a new PUBLISH_TOKEN after verifying target ownership",
-  "  -h, --help                Show help",
-].join("\n");
-
-const syncHelp = [
-  "Usage: rssspool sync [--domain <hostname>]",
-  "",
-  "Request authenticated manual publication on the deployed site without redeploying.",
-  "",
-  "Options:",
-  "  --domain <hostname>   Confirm expected deployed hostname (required with RSSSPOOL_PUBLISH_TOKEN when no local trust record exists)",
-  "  -h, --help            Show help",
-].join("\n");
-
-const helpMap = {
-  init: initHelp,
-  preview: previewHelp,
-  doctor: doctorHelp,
-  deploy: deployHelp,
-  sync: syncHelp,
+const helpKeyMap = {
+  init: "help_init",
+  preview: "help_preview",
+  doctor: "help_doctor",
+  deploy: "help_deploy",
+  sync: "help_sync",
 };
 
 const projectGitignore = [
@@ -99,12 +39,66 @@ function writeLine(stream, text) {
   stream.write(`${text}\n`);
 }
 
-function formatUnknown(kind, token) {
+function formatUnknown(kind, token, lang) {
   const value = String(token);
-  if (value.includes("://") || value.includes("@") || value.includes("=")) {
-    return `Unknown ${kind}.`;
+  const hasSensitive = value.includes("://") || value.includes("@") || value.includes("=");
+  if (kind === "option") {
+    return hasSensitive ? cliText(lang, "cli_unknown_option") : cliText(lang, "cli_unknown_option_value", { value });
   }
-  return `Unknown ${kind}: ${value}`;
+  return hasSensitive ? cliText(lang, "cli_unknown_command") : cliText(lang, "cli_unknown_command_value", { value });
+}
+
+function extractLangOption(argv) {
+  const rest = [];
+  let lang;
+  let invalid = false;
+  const valueOptions = new Set(["--rss", "--domain"]);
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    if (token === "--") {
+      rest.push(...argv.slice(i));
+      break;
+    }
+    if (valueOptions.has(token)) {
+      rest.push(token);
+      if (i + 1 < argv.length) {
+        rest.push(argv[i + 1]);
+        i++;
+      }
+      continue;
+    }
+    if (token === "--lang") {
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith("-") || !isSupportedLanguage(next)) {
+        invalid = true;
+        if (next !== undefined && !next.startsWith("-")) i++;
+        continue;
+      }
+      lang = next;
+      i++;
+      continue;
+    }
+    if (token.startsWith("--lang=")) {
+      const value = token.slice("--lang=".length);
+      if (!isSupportedLanguage(value)) {
+        invalid = true;
+        continue;
+      }
+      lang = value;
+      continue;
+    }
+    rest.push(token);
+  }
+  return { lang, invalid, rest };
+}
+
+function defaultSystemLocale(env) {
+  if (env !== process.env) return undefined;
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().locale;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function readPackageVersion() {
@@ -132,29 +126,29 @@ async function inspectInitTarget(targetDir) {
   } catch (error) {
     if (error.code === "ENOENT") return { exists: false };
     if (error.code === "ENOTDIR") {
-      throw new Error("Target path is invalid because a parent path is not a directory.");
+      throw new AppError("init_parent_not_dir");
     }
     throw error;
   }
   if (stats.isSymbolicLink()) {
-    throw new Error("Target path must not be a symbolic link.");
+    throw new AppError("init_symlink_target");
   }
   if (!stats.isDirectory()) {
-    throw new Error("Target path already exists and is not a directory.");
+    throw new AppError("init_target_not_dir");
   }
   const entries = await readdir(targetDir);
   if (entries.length > 0) {
-    throw new Error("Target directory is not empty.");
+    throw new AppError("init_target_not_empty");
   }
   return { exists: true };
 }
 
-async function promptRssUrl(stdin, stdout) {
+async function promptRssUrl(stdin, stdout, lang) {
   if (!stdin?.isTTY) {
-    throw new Error("RSS URL is required. Pass --rss <url> in non-interactive mode.");
+    throw new AppError("init_rss_required_noninteractive");
   }
   if (stdin.readableEnded || stdin.destroyed) {
-    throw new Error("Initialization cancelled.");
+    throw new AppError("init_cancelled");
   }
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -162,15 +156,15 @@ async function promptRssUrl(stdin, stdout) {
   rl.once("close", abort);
   rl.once("SIGINT", abort);
   try {
-    const answer = await rl.question("Public RSS URL: ", { signal: controller.signal });
+    const answer = await rl.question(cliText(lang, "init_prompt_rss"), { signal: controller.signal });
     const trimmed = answer.trim();
     if (!trimmed) {
-      throw new Error("RSS URL is required.");
+      throw new AppError("init_rss_required");
     }
     return validateRssUrl(trimmed);
   } catch (error) {
     if (error?.code === "ERR_USE_AFTER_CLOSE" || error?.name === "AbortError") {
-      throw new Error("Initialization cancelled.");
+      throw new AppError("init_cancelled");
     }
     throw error;
   } finally {
@@ -180,13 +174,16 @@ async function promptRssUrl(stdin, stdout) {
   }
 }
 
-export async function initProject(directory, { rss, cwd = process.cwd(), stdin = process.stdin, stdout = process.stdout } = {}) {
+export async function initProject(
+  directory,
+  { rss, cwd = process.cwd(), stdin = process.stdin, stdout = process.stdout, lang = defaultLanguage } = {}
+) {
   if (typeof directory !== "string" || !directory.trim() || /[\p{Cc}]/u.test(directory)) {
-    throw new Error("Target directory must be a valid path.");
+    throw new AppError("init_invalid_directory");
   }
   const targetDir = resolve(cwd, directory);
   await inspectInitTarget(targetDir);
-  const feedUrl = rss !== undefined ? validateRssUrl(rss) : await promptRssUrl(stdin, stdout);
+  const feedUrl = rss !== undefined ? validateRssUrl(rss) : await promptRssUrl(stdin, stdout, lang);
   const target = await inspectInitTarget(targetDir);
   const version = await readPackageVersion();
   const files = [
@@ -231,12 +228,19 @@ export async function previewProject({ rss, cwd = process.cwd() } = {}) {
 }
 
 function parseCommandArgs(args, options) {
-  return parseArgs({
-    args,
-    allowPositionals: true,
-    strict: true,
-    options,
-  });
+  try {
+    return parseArgs({
+      args,
+      allowPositionals: true,
+      strict: true,
+      options,
+    });
+  } catch (error) {
+    if (error?.code === "ERR_PARSE_ARGS_UNKNOWN_OPTION") {
+      throw new AppError("cli_unknown_option");
+    }
+    throw new AppError("cli_parse_args_error");
+  }
 }
 
 export async function runCli(
@@ -255,11 +259,23 @@ export async function runCli(
     nowImpl,
   } = {}
 ) {
-  if (!argv.length) {
+  const extracted = extractLangOption(argv);
+  const lang = resolveCliLanguage({
+    lang: extracted.invalid ? undefined : extracted.lang,
+    env,
+    systemLocale: defaultSystemLocale(env),
+  });
+  if (extracted.invalid) {
+    writeLine(stderr, cliText(lang, "cli_invalid_lang"));
+    return 1;
+  }
+  const mainHelp = cliText(lang, "help_main");
+  const args = extracted.rest;
+  if (!args.length) {
     writeLine(stderr, mainHelp);
     return 1;
   }
-  const [command, ...rest] = argv;
+  const [command, ...rest] = args;
   if (command === "-h" || command === "--help") {
     writeLine(stdout, mainHelp);
     return 0;
@@ -269,16 +285,16 @@ export async function runCli(
       writeLine(stdout, mainHelp);
       return 0;
     }
-    if (rest.length === 1 && Object.hasOwn(helpMap, rest[0])) {
-      writeLine(stdout, helpMap[rest[0]]);
+    if (rest.length === 1 && Object.hasOwn(helpKeyMap, rest[0])) {
+      writeLine(stdout, cliText(lang, helpKeyMap[rest[0]]));
       return 0;
     }
-    writeLine(stderr, `${formatUnknown("command", rest[0])}\n\n${mainHelp}`);
+    writeLine(stderr, `${formatUnknown("command", rest[0], lang)}\n\n${mainHelp}`);
     return 1;
   }
   if (command === "-v" || command === "-V" || command === "--version") {
     if (rest.length) {
-      writeLine(stderr, `Unexpected argument.\n\n${mainHelp}`);
+      writeLine(stderr, `${cliText(lang, "cli_unexpected_argument")}\n\n${mainHelp}`);
       return 1;
     }
     writeLine(stdout, await readPackageVersion());
@@ -286,6 +302,7 @@ export async function runCli(
   }
   try {
     if (command === "init") {
+      const initHelp = cliText(lang, "help_init");
       const { values, positionals } = parseCommandArgs(rest, {
         rss: { type: "string" },
         help: { type: "boolean", short: "h" },
@@ -295,18 +312,18 @@ export async function runCli(
         return 0;
       }
       if (!positionals.length) {
-        writeLine(stderr, `Missing required <directory> argument.\n\n${initHelp}`);
+        writeLine(stderr, `${cliText(lang, "cli_missing_directory")}\n\n${initHelp}`);
         return 1;
       }
       if (positionals.length > 1) {
-        writeLine(stderr, `Too many arguments.\n\n${initHelp}`);
+        writeLine(stderr, `${cliText(lang, "cli_too_many_arguments")}\n\n${initHelp}`);
         return 1;
       }
-      const result = await initProject(positionals[0], { rss: values.rss, cwd, stdin, stdout });
+      const result = await initProject(positionals[0], { rss: values.rss, cwd, stdin, stdout, lang });
       const lines = [
-        `Created RssSpool project in ${result.directory}`,
+        cliText(lang, "init_created", { directory: result.directory }),
         "",
-        "Next steps:",
+        cliText(lang, "init_next_steps"),
       ];
       if (result.targetDir !== resolve(cwd)) {
         lines.push(`  cd ${formatShellArg(result.directory)}`);
@@ -321,6 +338,7 @@ export async function runCli(
       return 0;
     }
     if (command === "preview") {
+      const previewHelp = cliText(lang, "help_preview");
       const { values, positionals } = parseCommandArgs(rest, {
         rss: { type: "string" },
         help: { type: "boolean", short: "h" },
@@ -330,19 +348,20 @@ export async function runCli(
         return 0;
       }
       if (positionals.length) {
-        writeLine(stderr, `Unexpected positional argument.\n\n${previewHelp}`);
+        writeLine(stderr, `${cliText(lang, "cli_unexpected_positional")}\n\n${previewHelp}`);
         return 1;
       }
       const result = await previewProject({ rss: values.rss, cwd });
-      const unit = result.episodeCount === 1 ? "episode" : "episodes";
+      const unit = cliText(lang, result.episodeCount === 1 ? "preview_unit_one" : "preview_unit_other");
       writeLine(stdout, [
-        `Generated ${result.title} (${result.episodeCount} ${unit})`,
-        "Output: dist/index.html",
-        `Open in browser: ${pathToFileURL(resolve(result.outputPath)).href}`,
+        cliText(lang, "preview_generated", { title: result.title, count: result.episodeCount, unit }),
+        cliText(lang, "preview_output"),
+        cliText(lang, "preview_open", { url: pathToFileURL(resolve(result.outputPath)).href }),
       ].join("\n"));
       return 0;
     }
     if (command === "doctor") {
+      const doctorHelp = cliText(lang, "help_doctor");
       const { values, positionals } = parseCommandArgs(rest, {
         domain: { type: "string" },
         help: { type: "boolean", short: "h" },
@@ -352,12 +371,13 @@ export async function runCli(
         return 0;
       }
       if (positionals.length) {
-        writeLine(stderr, `Unexpected positional argument.\n\n${doctorHelp}`);
+        writeLine(stderr, `${cliText(lang, "cli_unexpected_positional")}\n\n${doctorHelp}`);
         return 1;
       }
-      return await runDoctor({ cwd, env, domain: values.domain, stdin, stdout, stderr, cfRunner });
+      return await runDoctor({ cwd, env, domain: values.domain, lang, stdin, stdout, stderr, cfRunner });
     }
     if (command === "deploy") {
+      const deployHelp = cliText(lang, "help_deploy");
       const { values, positionals } = parseCommandArgs(rest, {
         domain: { type: "string" },
         yes: { type: "boolean" },
@@ -370,7 +390,7 @@ export async function runCli(
         return 0;
       }
       if (positionals.length) {
-        writeLine(stderr, `Unexpected positional argument.\n\n${deployHelp}`);
+        writeLine(stderr, `${cliText(lang, "cli_unexpected_positional")}\n\n${deployHelp}`);
         return 1;
       }
       const version = await readPackageVersion();
@@ -382,6 +402,7 @@ export async function runCli(
         dryRun: Boolean(values["dry-run"]),
         rotatePublishToken: Boolean(values["rotate-publish-token"]),
         version,
+        lang,
         stdin,
         stdout,
         stderr,
@@ -394,6 +415,7 @@ export async function runCli(
       });
     }
     if (command === "sync") {
+      const syncHelp = cliText(lang, "help_sync");
       const { values, positionals } = parseCommandArgs(rest, {
         domain: { type: "string" },
         help: { type: "boolean", short: "h" },
@@ -403,16 +425,16 @@ export async function runCli(
         return 0;
       }
       if (positionals.length) {
-        writeLine(stderr, `Unexpected positional argument.\n\n${syncHelp}`);
+        writeLine(stderr, `${cliText(lang, "cli_unexpected_positional")}\n\n${syncHelp}`);
         return 1;
       }
-      return await runSync({ cwd, env, domain: values.domain, stdout, stderr, fetchImpl });
+      return await runSync({ cwd, env, domain: values.domain, lang, stdout, stderr, fetchImpl });
     }
     const kind = command.startsWith("-") ? "option" : "command";
-    writeLine(stderr, `${formatUnknown(kind, command)}\n\n${mainHelp}`);
+    writeLine(stderr, `${formatUnknown(kind, command, lang)}\n\n${mainHelp}`);
     return 1;
   } catch (error) {
-    writeLine(stderr, redactText(error.message, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN]));
+    writeLine(stderr, formatCliError(error, lang, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN], redactText));
     return 1;
   }
 }

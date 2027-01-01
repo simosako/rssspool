@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   buildManifest,
+  cssFingerprint,
   formatCurrent,
   htmlFormat,
   indexFingerprint,
@@ -293,7 +294,7 @@ test("描画入力の指紋比較で変更ファイルだけを再生成対象�
   const htmlFormatChanged = await planPublication({
     version: v2,
     format: 1,
-    htmlFormat: 3,
+    htmlFormat: htmlFormat + 1,
     info: show1,
     episodes: show1.episodes,
     theme: theme1,
@@ -375,10 +376,11 @@ test("描画入力の指紋比較で変更ファイルだけを再生成対象�
   assert.equal(coverChanged.css.dirty, false);
   assert.deepEqual(coverChanged.dirtyEpisodes.map((item) => item.id), ["a", "b"]);
 
-  const step11Digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([
+  const step17Digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([
     "index",
     2,
     htmlFormat,
+    "en",
     show1.title,
     null,
     null,
@@ -386,11 +388,11 @@ test("描画入力の指紋比較で変更ファイルだけを再生成対象�
     show1.description,
     show1.episodes.map((episode) => [episode.path, episode.title, episode.date]),
   ])));
-  const step11IndexFp = Array.from(new Uint8Array(step11Digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const step17IndexFp = Array.from(new Uint8Array(step17Digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
   const defaultTheme = appearance({}, "body{}", "");
   const explicitDefaultTheme = appearance({ podcastLabel: "  PODCAST  " }, "body{}", "");
-  assert.equal(await indexFingerprint(2, show1, show1.episodes, defaultTheme), step11IndexFp);
-  assert.equal(await indexFingerprint(2, show1, show1.episodes, explicitDefaultTheme), step11IndexFp);
+  assert.equal(await indexFingerprint(2, show1, show1.episodes, defaultTheme), step17IndexFp);
+  assert.equal(await indexFingerprint(2, show1, show1.episodes, explicitDefaultTheme), step17IndexFp);
   assert.equal(JSON.stringify({ ...explicitDefaultTheme, htmlFormat }), JSON.stringify({ ...defaultTheme, htmlFormat }));
 
   const labelBaseline = await planPublication({
@@ -490,7 +492,7 @@ test("描画入力の指紋比較で変更ファイルだけを再生成対象�
   assert.deepEqual(restoredLabelPlan.dirtyLists.map((list) => list.path), ["index.html"]);
   assert.equal(restoredLabelPlan.css.dirty, false);
   assert.deepEqual(restoredLabelPlan.dirtyEpisodes, []);
-  assert.equal(restoredLabelPlan.dirtyLists[0].fingerprint, step11IndexFp);
+  assert.equal(restoredLabelPlan.dirtyLists[0].fingerprint, step17IndexFp);
 
   const lowerLabelPlan = await planPublication({
     version: v2,
@@ -657,6 +659,72 @@ test("削除計画で共有・直前版・作業中・放棄版・所有不明�
   assert.deepEqual(corruptManifest.candidates, []);
 
   assert.ok(m1.length > 0);
+});
+
+test("表示言語の変更時だけ全 HTML を再生成し、CSS を再利用し、同じ解決言語なら差分なしにする", async () => {
+  const xml = `<rss><channel><title>番組</title><language>ja</language>
+    <item><guid>a</guid><title>A</title><enclosure url="https://example.org/a.mp3"/></item>
+    <item><guid>b</guid><title>B</title><enclosure url="https://example.org/b.mp3"/></item>
+    <item><guid>c</guid><title>C</title><enclosure url="https://example.org/c.mp3"/></item>
+  </channel></rss>`;
+  const show = await parseFeed(xml);
+  const auto = appearance({ episodesPerPage: 2 }, "body{}", "");
+  assert.equal(await cssFingerprint(2, auto), await cssFingerprint(2, appearance({ episodesPerPage: 2, language: "ja" }, "body{}", "")));
+  assert.equal(await cssFingerprint(2, auto), await cssFingerprint(2, appearance({ episodesPerPage: 2, language: "en" }, "body{}", "")));
+  const initial = await planPublication({
+    version: v1,
+    format: 2,
+    info: show,
+    episodes: show.episodes,
+    theme: auto,
+    baseVersion: null,
+    publishedFiles: new Map(),
+  });
+  const published = new Map([
+    ...initial.dirtyLists.map((item) => [item.path, { owner_version: v1, fingerprint: item.fingerprint }]),
+    ["style.css", { owner_version: v1, fingerprint: initial.css.fingerprint }],
+    ...initial.dirtyEpisodes.map((item) => [item.path, { owner_version: v1, fingerprint: item.fingerprint }]),
+  ]);
+
+  const sameTag = await planPublication({
+    version: v2,
+    format: 2,
+    info: { ...show, language: "ja-JP" },
+    episodes: show.episodes,
+    theme: auto,
+    baseVersion: v1,
+    publishedFiles: published,
+  });
+  assert.equal(sameTag.changed, false);
+  assert.deepEqual(sameTag.dirtyLists, []);
+  assert.equal(sameTag.css.dirty, false);
+  assert.deepEqual(sameTag.dirtyEpisodes, []);
+
+  const explicitSame = await planPublication({
+    version: v2,
+    format: 2,
+    info: { ...show, language: "ja-JP" },
+    episodes: show.episodes,
+    theme: appearance({ episodesPerPage: 2, language: "ja" }, "body{}", ""),
+    baseVersion: v1,
+    publishedFiles: published,
+  });
+  assert.equal(explicitSame.changed, false);
+  assert.equal(explicitSame.css.dirty, false);
+
+  const overrideEn = await planPublication({
+    version: v2,
+    format: 2,
+    info: { ...show, language: "ja-JP" },
+    episodes: show.episodes,
+    theme: appearance({ episodesPerPage: 2, language: "en" }, "body{}", ""),
+    baseVersion: v1,
+    publishedFiles: published,
+  });
+  assert.equal(overrideEn.changed, true);
+  assert.deepEqual(overrideEn.dirtyLists.map((item) => item.path), ["index.html", "page-2.html"]);
+  assert.equal(overrideEn.css.dirty, false);
+  assert.equal(overrideEn.dirtyEpisodes.length, 3);
 });
 
 test("R2 内部エラー 10001 の末尾表記だけを厳密に判定する", () => {

@@ -16,6 +16,7 @@
     "src/description.js",
     "src/feed.js",
     "src/generate.js",
+    "src/i18n.js",
     "src/publication.js",
     "src/site.js",
     "src/style.css",

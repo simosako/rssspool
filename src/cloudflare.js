@@ -2,27 +2,33 @@ import { execFile, spawn } from "node:child_process";
 import { access, constants, lstat, readFile, realpath } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
+import { AppError, defaultLanguage, formatCfDetail } from "./i18n.js";
 
 const execFileAsync = promisify(execFile);
 
 export const pinnedCfVersion = "1.4.0";
 
-export class CfMissingError extends Error {
-  constructor(message) {
-    super(message);
+export class CfMissingError extends AppError {
+  constructor(code = "cf_missing", params = { version: pinnedCfVersion }) {
+    super(code, params);
     this.name = "CfMissingError";
   }
 }
 
-export class CfCommandError extends Error {
-  constructor(message, { code, statusCode, apiCode, kind, command } = {}) {
-    super(message);
+export class CfCommandError extends AppError {
+  constructor({ code, statusCode, apiCode, kind, command, category, errorCode = "cf_command_failed", params } = {}) {
+    const resolvedParams = params ?? {
+      detail: formatCfDetail({ command, statusCode, apiCode, exitCode: code ?? 1 }, defaultLanguage),
+      command,
+    };
+    super(errorCode, resolvedParams);
     this.name = "CfCommandError";
     this.exitCode = code ?? 1;
     this.statusCode = statusCode;
     this.apiCode = apiCode;
     this.kind = kind;
     this.command = command;
+    this.category = category;
   }
 }
 
@@ -84,9 +90,7 @@ export async function resolveLocalCf(cwd = process.cwd()) {
     }
   } catch (error) {
     if (error.code !== "ENOENT" && error.code !== "ENOTDIR") {
-      throw new CfMissingError(
-        `Local Cloudflare CLI (cf) in node_modules could not be read. Reinstall project dependencies with "npm install".`
-      );
+      throw new CfMissingError("cf_unreadable", { version: pinnedCfVersion });
     }
   }
 
@@ -111,9 +115,24 @@ export async function resolveLocalCf(cwd = process.cwd()) {
     }
   }
 
-  throw new CfMissingError(
-    `Local Cloudflare CLI (cf) was not found in node_modules. Run "npm install" in this project directory to install the required cf@${pinnedCfVersion} dependency (global cf on PATH is intentionally not used).`
-  );
+  throw new CfMissingError("cf_missing", { version: pinnedCfVersion });
+}
+
+function classifyRawCfError({ statusCode, apiCode, message }) {
+  const text = String(message ?? "");
+  if (apiCode === 10042 || /enable r2|r2 is not enabled|r2 subscription/i.test(text)) {
+    return "r2_not_enabled";
+  }
+  if (statusCode === 404 || apiCode === 10006 || apiCode === 10007 || apiCode === 10003 || /not found|does not exist|no such bucket/i.test(text)) {
+    return "not_found";
+  }
+  if (statusCode === 401 || /not logged in|invalid.*token|authentication error|unable to authenticate|token.*expired|token.*disabled/i.test(text)) {
+    return "unauthenticated";
+  }
+  if (statusCode === 403 || apiCode === 9109 || apiCode === 10000 || /permission|unauthorized|forbidden|not authorized|access denied/i.test(text)) {
+    return "forbidden";
+  }
+  return "error";
 }
 
 function parseStructuredError(stderr, stdout, extraSecrets) {
@@ -127,47 +146,44 @@ function parseStructuredError(stderr, stdout, extraSecrets) {
     try {
       const parsed = JSON.parse(line);
       if (parsed?.error && typeof parsed.error === "object") {
+        const message = redactText(parsed.error.message ?? "", extraSecrets);
+        const statusCode = typeof parsed.error.statusCode === "number" ? parsed.error.statusCode
+          : typeof parsed.error.status === "number" ? parsed.error.status
+          : undefined;
+        const apiCode = typeof parsed.error.code === "number" ? parsed.error.code : undefined;
+        const kind = typeof parsed.error.kind === "string" ? parsed.error.kind : undefined;
         return {
-          message: redactText(parsed.error.message ?? "Cloudflare CLI command failed.", extraSecrets),
-          statusCode: typeof parsed.error.statusCode === "number" ? parsed.error.statusCode
-            : typeof parsed.error.status === "number" ? parsed.error.status
-            : undefined,
-          apiCode: typeof parsed.error.code === "number" ? parsed.error.code : undefined,
-          kind: typeof parsed.error.kind === "string" ? parsed.error.kind : undefined,
+          statusCode,
+          apiCode,
+          kind,
+          category: classifyRawCfError({ statusCode, apiCode, message }),
         };
       }
     } catch {
       continue;
     }
   }
-  const fallback = lines.at(-1) ?? "Cloudflare CLI command failed.";
+  const fallback = lines.at(-1) ?? "";
   const statusMatch = fallback.match(/\b(401|403|404|409|422|500|502|503)\b/);
   const codeMatch = fallback.match(/\[code:\s*(\d+)\]/i) ?? fallback.match(/\bcode\s*[:=]\s*(\d+)\b/i);
+  const statusCode = statusMatch ? Number(statusMatch[1]) : undefined;
+  const apiCode = codeMatch ? Number(codeMatch[1]) : undefined;
+  const message = redactText(fallback, extraSecrets);
   return {
-    message: redactText(fallback, extraSecrets),
-    statusCode: statusMatch ? Number(statusMatch[1]) : undefined,
-    apiCode: codeMatch ? Number(codeMatch[1]) : undefined,
+    statusCode,
+    apiCode,
     kind: undefined,
+    category: classifyRawCfError({ statusCode, apiCode, message }),
   };
 }
 
 export function classifyCfError(error) {
-  const statusCode = error?.statusCode;
-  const apiCode = error?.apiCode;
-  const message = String(error?.message ?? "");
-  if (apiCode === 10042 || /enable r2|r2 is not enabled|r2 subscription/i.test(message)) {
-    return "r2_not_enabled";
-  }
-  if (statusCode === 404 || apiCode === 10006 || apiCode === 10007 || apiCode === 10003 || /not found|does not exist|no such bucket/i.test(message)) {
-    return "not_found";
-  }
-  if (statusCode === 401 || /not logged in|invalid.*token|authentication error|unable to authenticate|token.*expired|token.*disabled/i.test(message)) {
-    return "unauthenticated";
-  }
-  if (statusCode === 403 || apiCode === 9109 || apiCode === 10000 || /permission|unauthorized|forbidden|not authorized|access denied/i.test(message)) {
-    return "forbidden";
-  }
-  return "error";
+  if (error?.category) return error.category;
+  return classifyRawCfError({
+    statusCode: error?.statusCode,
+    apiCode: error?.apiCode,
+    message: error?.message,
+  });
 }
 
 function parseJsonPayload(stdout, commandLabel) {
@@ -183,10 +199,10 @@ function parseJsonPayload(stdout, commandLabel) {
       try {
         return JSON.parse(trimmed.slice(start));
       } catch {
-        throw new CfCommandError(`Failed to parse JSON output from cf ${commandLabel}.`);
+        throw new CfCommandError({ errorCode: "cf_invalid_json", params: { command: commandLabel }, command: commandLabel });
       }
     }
-    throw new CfCommandError(`Failed to parse JSON output from cf ${commandLabel}.`);
+    throw new CfCommandError({ errorCode: "cf_invalid_json", params: { command: commandLabel }, command: commandLabel });
   }
 }
 
@@ -204,7 +220,7 @@ function extractResultObject(payload, commandLabel) {
     ? payload.result
     : payload;
   if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
-    throw new CfCommandError(`Unexpected JSON object response from cf ${commandLabel}.`);
+    throw new CfCommandError({ errorCode: "cf_unexpected_response", params: { command: commandLabel }, command: commandLabel });
   }
   return candidate;
 }
@@ -231,12 +247,15 @@ export function createCfClient({ cwd = process.cwd(), env = process.env, runner 
       const response = await runner(args, { cwd: runCwd, env: childEnv, interactive });
       if (response.code !== 0) {
         const parsed = parseStructuredError(response.stderr, response.stdout, extraSecrets);
-        throw new CfCommandError(parsed.message, {
+        const statusCode = response.statusCode ?? parsed.statusCode;
+        const apiCode = response.apiCode ?? parsed.apiCode;
+        throw new CfCommandError({
           code: response.code,
-          statusCode: response.statusCode ?? parsed.statusCode,
-          apiCode: response.apiCode ?? parsed.apiCode,
+          statusCode,
+          apiCode,
           kind: parsed.kind,
           command: args[0],
+          category: parsed.category !== "error" ? parsed.category : classifyRawCfError({ statusCode, apiCode, message: "" }),
         });
       }
       return { stdout: response.stdout ?? "", stderr: response.stderr ?? "" };
@@ -275,12 +294,13 @@ export function createCfClient({ cwd = process.cwd(), env = process.env, runner 
         child.on("close", (code) => {
           if (code !== 0) {
             const parsed = parseStructuredError(stderr, stdout, extraSecrets);
-            rejectPromise(new CfCommandError(parsed.message, {
+            rejectPromise(new CfCommandError({
               code: code ?? 1,
               statusCode: parsed.statusCode,
               apiCode: parsed.apiCode,
               kind: parsed.kind,
               command: args[0],
+              category: parsed.category,
             }));
             return;
           }
@@ -299,12 +319,13 @@ export function createCfClient({ cwd = process.cwd(), env = process.env, runner 
       return { stdout, stderr };
     } catch (error) {
       const parsed = parseStructuredError(error.stderr, error.stdout, extraSecrets);
-      throw new CfCommandError(parsed.message, {
+      throw new CfCommandError({
         code: typeof error.code === "number" ? error.code : 1,
         statusCode: parsed.statusCode,
         apiCode: parsed.apiCode,
         kind: parsed.kind,
         command: args[0],
+        category: parsed.category,
       });
     }
   }
@@ -375,7 +396,7 @@ export function createCfClient({ cwd = process.cwd(), env = process.env, runner 
         !Array.isArray(parsed?.buckets) &&
         !Array.isArray(parsed?.result?.buckets)
       ) {
-        throw new CfCommandError("Unexpected JSON response from cf r2 buckets list.");
+        throw new CfCommandError({ errorCode: "cf_unexpected_response", params: { command: "r2 buckets list" }, command: "r2 buckets list" });
       }
       return extractResultList(parsed);
     },
@@ -402,7 +423,7 @@ export function createCfClient({ cwd = process.cwd(), env = process.env, runner 
         "r2 buckets domains managed get"
       );
       if (typeof parsed.enabled !== "boolean") {
-        throw new CfCommandError("Unexpected JSON response from cf r2 buckets domains managed get.");
+        throw new CfCommandError({ errorCode: "cf_unexpected_response", params: { command: "r2 buckets domains managed get" }, command: "r2 buckets domains managed get" });
       }
       return parsed;
     },
@@ -417,7 +438,7 @@ export function createCfClient({ cwd = process.cwd(), env = process.env, runner 
       if (Array.isArray(parsed?.domains)) return parsed.domains;
       if (Array.isArray(parsed?.result?.domains)) return parsed.result.domains;
       if (Array.isArray(parsed?.result)) return parsed.result;
-      throw new CfCommandError("Unexpected JSON response from cf r2 buckets domains custom list.");
+      throw new CfCommandError({ errorCode: "cf_unexpected_response", params: { command: "r2 buckets domains custom list" }, command: "r2 buckets domains custom list" });
     },
 
     async listDurableObjectNamespaces(accountId) {
