@@ -6,7 +6,6 @@
 
 | Step | Change | 完了の目安 |
 |---|---|---|
-| 18 | `prepare-public-documentation` | 英語正本と日本語訳で README、Quick Start、設定・料金・更新・復旧・撤去手順、画面例、免責・貢献案内を揃え、ライセンスと報告窓口を確認する |
 | 19 | `verify-public-installation` | Node.js と npm のみ導入済みの環境で、配布物と公開ガイドだけで導入・公開・更新・撤去し、Linux、macOS、Windows での検証範囲を明記する |
 | 20 | `publish-v1-release` | 残るリスク、配布内容、権限を確認し、公開判断後に npm、タグ、GitHub Release を公開して導入を確認する |
 
@@ -16,7 +15,7 @@
 
 ## Step 18 — 公開ドキュメント整備（完了）
 
-[prepare-public-documentation](../openspec/changes/prepare-public-documentation/proposal.md) に沿って、英語正本と日本語訳（`_ja.md`）の公開ドキュメント体系（全 9 対 18 ファイル）および合成番組のスクリーンショット 8 枚（`docs/images/`）を整備した。
+[prepare-public-documentation](../openspec/changes/archive/2027-01-01-prepare-public-documentation/proposal.md) に沿って、英語正本と日本語訳（`_ja.md`）の公開ドキュメント体系（全 9 対 18 ファイル）および合成番組のスクリーンショット 8 枚（`docs/images/`）を整備した。
 
 - **ルート公開文書**: [README](../README.md) / [README_ja](../README_ja.md)、[SECURITY](../SECURITY.md) / [SECURITY_ja](../SECURITY_ja.md)、[CHANGELOG](../CHANGELOG.md) / [CHANGELOG_ja](../CHANGELOG_ja.md)、[DISCLAIMER](../DISCLAIMER.md) / [DISCLAIMER_ja](../DISCLAIMER_ja.md)、[CONTRIBUTING](../CONTRIBUTING.md) / [CONTRIBUTING_ja](../CONTRIBUTING_ja.md)。`DISCLAIMER_ja.md` と `CONTRIBUTING_ja.md` の `SECURITY.md` 向けリンクを `SECURITY_ja.md` へ修正し、`THIRD_PARTY_NOTICES.md` を `package-lock.json` の本番依存 17 件と照合した。
 - **目的別公開ガイド**: [Quick Start](quick-start.md)（[日本語](quick-start_ja.md)、Part 1 ローカル試用 / Part 2 Cloudflare 公開）、[Configuration](configuration.md)（[日本語](configuration_ja.md)、全 7 項目・独立した英日言語設定・再生成範囲）、[Operations](operations.md)（[日本語](operations_ja.md)、全 5 コマンド照合・200/202・緊急非公開・障害対応・秘密保護・API トークン目安・一時停止と手動撤去）、[Costs](costs.md)（[日本語](costs_ja.md)、2026-12-29 確認の[試算ガイド](usage-estimation.md)に基づく要点）。
