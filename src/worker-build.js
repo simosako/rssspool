@@ -1,0 +1,177 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+import { validateRssUrl } from "./generate.js";
+import { appearance } from "./site.js";
+
+export const workerCompatibilityDate = "2026-12-28";
+export const workerCronSchedule = "*/15 * * * *";
+export const durableObjectClassName = "Publisher";
+export const durableObjectInstanceName = "show";
+
+async function readRequiredFile(filePath, label) {
+  try {
+    return await readFile(filePath, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      throw new Error(`${label}: File not found.`);
+    }
+    throw error;
+  }
+}
+
+export async function readProjectFeedUrl(cwd = process.cwd()) {
+  const filePath = join(cwd, "rssspool.feed.json");
+  let raw;
+  try {
+    raw = await readFile(filePath, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      throw new Error('rssspool.feed.json: File not found. Run "rssspool init <directory>" first.');
+    }
+    throw error;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("rssspool.feed.json: Invalid JSON format.");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("rssspool.feed.json: Expected a JSON object.");
+  }
+  for (const key of Object.keys(parsed)) {
+    if (key !== "rssUrl") {
+      throw new Error(`rssspool.feed.json: Unknown property "${key}".`);
+    }
+  }
+  if (typeof parsed.rssUrl !== "string" || !parsed.rssUrl) {
+    throw new Error("rssspool.feed.json: rssUrl must be a public http:// or https:// URL.");
+  }
+  return validateRssUrl(parsed.rssUrl);
+}
+
+export async function loadValidatedProjectInputs(cwd = process.cwd()) {
+  const [feedUrl, configRaw, customCss, baseCss] = await Promise.all([
+    readProjectFeedUrl(cwd),
+    readRequiredFile(join(cwd, "rssspool.json"), "rssspool.json"),
+    readRequiredFile(join(cwd, "custom.css"), "custom.css"),
+    readFile(new URL("./style.css", import.meta.url), "utf8"),
+  ]);
+  let rawConfig;
+  try {
+    rawConfig = JSON.parse(configRaw);
+  } catch {
+    throw new Error("rssspool.json: Invalid JSON format.");
+  }
+  if (!rawConfig || typeof rawConfig !== "object" || Array.isArray(rawConfig)) {
+    throw new Error("rssspool.json: Expected a JSON object.");
+  }
+  const theme = appearance(rawConfig, baseCss, customCss);
+  return { feedUrl, rawConfig, customCss, baseCss, theme };
+}
+
+export async function buildWorkerBundle({
+  cwd = process.cwd(),
+  workerName,
+  bucketName,
+  hostname,
+  accountId,
+  feedUrl,
+  rawConfig,
+  customCss,
+  baseCss,
+  version,
+}) {
+  const buildDir = await mkdtemp(join(cwd, ".rssspool-build-"));
+  const cleanup = () => rm(buildDir, { recursive: true, force: true });
+  try {
+    const outputRoot = join(buildDir, ".cloudflare", "output", "v1");
+    const workerDir = join(outputRoot, "workers", "default");
+    const bundleDir = join(workerDir, "bundle");
+    await mkdir(bundleDir, { recursive: true });
+
+    const rootConfig = {
+      producer: { name: "rssspool", version },
+      ...(accountId ? { settings: { accountId } } : {}),
+      buildContext: { isPreview: false },
+    };
+
+    const workerConfig = {
+      name: workerName,
+      compatibilityDate: workerCompatibilityDate,
+      workersDev: false,
+      previewUrls: false,
+      domains: [hostname],
+      triggers: [{ type: "scheduled", schedule: workerCronSchedule }],
+      observability: { enabled: true, traces: { enabled: true } },
+      env: {
+        RSS_URL: { type: "text", value: feedUrl },
+        PUBLISHER: {
+          type: "durable-object",
+          worker: workerName,
+          exportName: durableObjectClassName,
+        },
+        SITE: { type: "r2", name: bucketName },
+      },
+      exports: {
+        [durableObjectClassName]: {
+          type: "durable-object",
+          state: "created",
+          storage: "sqlite",
+        },
+      },
+      manifest: {
+        type: "complete",
+        mainModule: "index.js",
+        modules: {
+          "index.js": { type: "esm" },
+          "style.css": { type: "text" },
+          "custom.css": { type: "text" },
+          "site-config.json": { type: "json" },
+        },
+      },
+    };
+
+    await Promise.all([
+      writeFile(join(outputRoot, "config.json"), `${JSON.stringify(rootConfig, null, 2)}\n`, "utf8"),
+      writeFile(join(workerDir, "worker.config.json"), `${JSON.stringify(workerConfig, null, 2)}\n`, "utf8"),
+      writeFile(join(bundleDir, "style.css"), baseCss, "utf8"),
+      writeFile(join(bundleDir, "custom.css"), customCss, "utf8"),
+      writeFile(join(bundleDir, "site-config.json"), `${JSON.stringify(rawConfig, null, 2)}\n`, "utf8"),
+    ]);
+
+    const workerCorePath = fileURLToPath(new URL("./worker-core.js", import.meta.url));
+    const entrySource = [
+      'import css from "./style.css";',
+      'import config from "./site-config.json";',
+      'import custom from "./custom.css";',
+      `import { createPublisher, worker } from ${JSON.stringify(workerCorePath)};`,
+      "export const Publisher = createPublisher({ config, custom, css });",
+      "export default worker;",
+      "",
+    ].join("\n");
+
+    const entryPath = join(buildDir, "entry.mjs");
+    await writeFile(entryPath, entrySource, "utf8");
+
+    await build({
+      entryPoints: [entryPath],
+      outfile: join(bundleDir, "index.js"),
+      bundle: true,
+      format: "esm",
+      platform: "neutral",
+      mainFields: ["module", "main"],
+      conditions: ["workerd", "worker", "browser", "module", "import"],
+      external: ["cloudflare:workers", "./style.css", "./custom.css", "./site-config.json"],
+      minify: false,
+      logLevel: "silent",
+    });
+
+    return { buildDir, outputRoot, bundleDir, workerConfig, cleanup };
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
+}

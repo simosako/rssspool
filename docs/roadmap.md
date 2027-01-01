@@ -1,6 +1,6 @@
 # RssSpool ロードマップ
 
-現在地：Step 15 まで実装・ローカル検証を完了した。v1.0 公開までの残作業は Step 16〜20。Step 16 は [Cloudflare 導入の簡略化](../openspec/changes/simplify-cloudflare-setup/proposal.md)を提案中。
+現在地：Step 16（[Cloudflare 導入の簡略化](../openspec/changes/simplify-cloudflare-setup/proposal.md)）のタスク 1.1〜3.2（ローカル `cf@1.4.0` 技術検証、`doctor`/`deploy`/`sync` 実装、自動テスト、tarball 外環境での導入・dry-run 検証）まで完了。タスク 3.3〜3.4 の Cloudflare Free 実機検証は未実施（[Step 16 検証記録・実機手順](step16-verification.md)）。v1.0 公開までの残作業は Step 16 実機検証と Step 17〜20。
 
 ## v1.0 公開までの残作業
 
