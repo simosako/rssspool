@@ -2,7 +2,7 @@
 
 ## Why
 
-[候補の実機検証](../../../docs/release-candidate.md)で R2 の内部エラーによる公開中断が 20 回発生した。次回の Cron まで待つと初回公開が長引く。
+[候補の実機検証](../../../../docs/release-candidate.md)で R2 の内部エラーによる公開中断が 20 回発生した。次回の Cron まで待つと初回公開が長引く。
 
 ## What Changes
 

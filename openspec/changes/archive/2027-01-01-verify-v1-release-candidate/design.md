@@ -2,7 +2,7 @@
 
 ## Context
 
-[準備記録](../../../docs/release-preparation.md) と [ADR 0005](../../../docs/decisions/0005-static-site-generation.md) に基づき、PR #7 のマージコミット 4293305 を使う。
+[準備記録](../../../../docs/release-preparation.md) と [ADR 0005](../../../../docs/decisions/0005-static-site-generation.md) に基づき、PR #7 のマージコミット 4293305 を使う。
 
 ## Goals / Non-Goals
 

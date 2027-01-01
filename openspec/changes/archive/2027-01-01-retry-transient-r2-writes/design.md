@@ -2,7 +2,7 @@
 
 ## Context
 
-[ADR 0005](../../../docs/decisions/0005-static-site-generation.md) の版別保存と切り替え順序を維持する。
+[ADR 0005](../../../../docs/decisions/0005-static-site-generation.md) の版別保存と切り替え順序を維持する。
 
 ## Goals / Non-Goals
 
