@@ -4,6 +4,8 @@ RssSpool は、Podcast の RSS URL から番組の静的サイトを生成し、
 
 **開発状況：ローカル生成、Cloudflare への公開、過去回の保存、外観の変更、個別非公開、差分公開、旧版の自動削除、一覧のページ分割に対応しています。**
 
+**公開前に** [免責事項と運用上の注意](DISCLAIMER_ja.md)を確認してください。Cloudflare 版では RSS から削除した回も公開が続く場合があります。
+
 ## 手元で試す
 
 Node.js 24 と npm を使い、リポジトリのルートで実行します。例は Rebuild の公開 RSS です。
@@ -240,7 +242,9 @@ DO のログに `Exceeded allowed rows written in Durable Objects free tier.` �
 
 ## 配布とサポート
 
-RssSpool はソースから導入します。npm パッケージとしては公開しません。公開済みの版は [GitHub Releases](https://github.com/simosako/rssspool/releases)、準備中の変更は[変更履歴](CHANGELOG.md)を参照してください。
+現在はソースから導入します。v1.0 に向けて npm パッケージを準備中です。公開済みの版は [GitHub Releases](https://github.com/simosako/rssspool/releases)、準備中の変更は[変更履歴](CHANGELOG.md)を参照してください。
 
 - [本体の MIT ライセンス](LICENSE)と[本番依存のライセンス表示](THIRD_PARTY_NOTICES.md)
 - [セキュリティ上の問題の報告方法](SECURITY.md)
+- [免責事項と運用上の注意](DISCLAIMER_ja.md)（[English](DISCLAIMER.md)）
+- [貢献ガイド](CONTRIBUTING_ja.md)（[English](CONTRIBUTING.md)）

@@ -2,6 +2,23 @@
   "name": "rssspool",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "rssspool": "src/cli.js"
+  },
+  "files": [
+    "src/cli.js",
+    "src/commands.js",
+    "src/description.js",
+    "src/feed.js",
+    "src/generate.js",
+    "src/site.js",
+    "src/style.css",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
   "scripts": {
     "generate": "node src/generate.js",
     "dev": "wrangler dev --local --config benchmark/wrangler.feasibility.jsonc",

@@ -28,7 +28,7 @@
 ## Rules
 
 - Write commit messages in English.
-- Communicate in Japanese. Keep `AGENTS.md` concise and in English. Write project documentation and OpenSpec artifacts in Japanese, retaining OpenSpec headings and `SHALL`/`MUST` in English.
+- Communicate in Japanese. Keep `AGENTS.md` concise and in English. Use English originals and matching `_ja.md` translations for bilingual public guides. Write internal documentation and OpenSpec artifacts in Japanese, retaining OpenSpec headings and `SHALL`/`MUST` in English.
 - Apply YAGNI. Review new dependencies and Cloudflare resources for maintenance and cost.
 - Do not add source code comments. Use clear names, types, and structure.
 - Keep credentials, private feeds, and machine-specific paths out of published files. Use public URLs for external project references.
