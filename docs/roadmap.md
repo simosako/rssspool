@@ -1,18 +1,27 @@
 # RssSpool ロードマップ
 
-現在地：Step 17 まで実装とローカル検証を完了した（Step 16 までは実機検証済み）。v1.0 公開までの残作業は Step 18〜20。
+現在地：Step 18 まで実装とローカル検証を完了した（Step 16 までは実機検証済み）。v1.0 公開までの残作業は Step 19〜20。
 
 ## v1.0 公開までの残作業
 
 | Step | Change | 完了の目安 |
 |---|---|---|
-| 18 | `prepare-public-documentation` | 英語正本と日本語訳で README、Quick Start、設定・料金・更新・復旧・撤去手順、画面例、免責・貢献案内を揃え、ライセンスと報告窓口を確認する |
 | 19 | `verify-public-installation` | Node.js と npm のみ導入済みの環境で、配布物と公開ガイドだけで導入・公開・更新・撤去し、Linux、macOS、Windows での検証範囲を明記する |
 | 20 | `publish-v1-release` | 残るリスク、配布内容、権限を確認し、公開判断後に npm、タグ、GitHub Release を公開して導入を確認する |
 
 [v1.0 の導入方針](decisions/0007-deployment-and-configuration.md)では、利用者による `cf` や Wrangler の個別導入・直接操作を不要とする。Step 16 で新規環境での SQLite 付き DO の作成と再デプロイを検証した。v1.0 未満の開発版からの移行は公開条件に含めない。
 
-[Step 18 の作業案](step18-plan.md)のうち、[免責事項](../DISCLAIMER_ja.md)と[貢献ガイド](../CONTRIBUTING_ja.md)は英語正本と日本語訳を作成済み。
+[Step 18 の作業案](step18-plan.md)に基づき、公開ドキュメント整備を完了した。
+
+## Step 18 — 公開ドキュメント整備（完了）
+
+[prepare-public-documentation](../openspec/changes/archive/2027-01-01-prepare-public-documentation/proposal.md) に沿って、英語正本と日本語訳（`_ja.md`）の公開ドキュメント体系（全 9 対 18 ファイル）および合成番組のスクリーンショット 8 枚（`docs/images/`）を整備した。
+
+- **ルート公開文書**: [README](../README.md) / [README_ja](../README_ja.md)、[SECURITY](../SECURITY.md) / [SECURITY_ja](../SECURITY_ja.md)、[CHANGELOG](../CHANGELOG.md) / [CHANGELOG_ja](../CHANGELOG_ja.md)、[DISCLAIMER](../DISCLAIMER.md) / [DISCLAIMER_ja](../DISCLAIMER_ja.md)、[CONTRIBUTING](../CONTRIBUTING.md) / [CONTRIBUTING_ja](../CONTRIBUTING_ja.md)。`DISCLAIMER_ja.md` と `CONTRIBUTING_ja.md` の `SECURITY.md` 向けリンクを `SECURITY_ja.md` へ修正し、`THIRD_PARTY_NOTICES.md` を `package-lock.json` の本番依存 17 件と照合した。
+- **目的別公開ガイド**: [Quick Start](quick-start.md)（[日本語](quick-start_ja.md)、Part 1 ローカル試用 / Part 2 Cloudflare 公開）、[Configuration](configuration.md)（[日本語](configuration_ja.md)、全 7 項目・独立した英日言語設定・再生成範囲）、[Operations](operations.md)（[日本語](operations_ja.md)、全 5 コマンド照合・200/202・緊急非公開・障害対応・秘密保護・API トークン目安・一時停止と手動撤去）、[Costs](costs.md)（[日本語](costs_ja.md)、2026-12-29 確認の[試算ガイド](usage-estimation.md)に基づく要点）。
+- **入口別リンクと公開前注記**: `package.json` と `src/` は変更せず `npm pack` の 17 ファイル構成を維持した。配布物外の資料・画像を参照する `README.md` のリンクには GitHub 公開 URL（`blob/main` / `raw.githubusercontent.com`）を使用し、`README_ja.md` や `docs/*.md` 同士は相対リンクで相互に辿れるようにした。npm 公開前の注記を入れ、tarball 差し替え検証手順は[Step 19 引き渡しチェックリスト](step19-handoff.md)へ分離した。
+- **画面例**: 実在番組や外部 URL に依存しない合成 RSS（英語 `Harbor Notes`・日本語 `みなとの記録`）と自作 SVG カバー画像・合成無音 WAV からローカル生成し、T3 Code 内蔵ブラウザ（`preview_*`）で PC 幅（1280×800）とスマートフォン幅（360×780）のトップ・各回ページ（計 8 枚）を撮影し、すべて横スクロールなし（`scrollWidth === innerWidth`）と目視確認を完了した。
+- **検証結果**: 公開文書検査スクリプト（18 文書、英日 9 対、JSON 例 8 件、本番依存 17 件、英日 CLI 5 コマンドの `--help` とフラグ照合）、`npm pack --dry-run`（17 ファイル、68.1 kB）、`npm test`（75 件）、`OPENSPEC_TELEMETRY=0 openspec validate --all --strict`（7 件）、`git diff --check` がすべて成功した。Cloudflare 実機での新規導入通し検証は Step 19、npm レジストリ公開は Step 20 で実施する。
 
 ## Step 17 — 英語・日本語対応（実装・ローカル検証完了）
 
