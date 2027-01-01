@@ -2,7 +2,7 @@
 
 ## Context
 
-モチベーションと範囲は [proposal.md](proposal.md) を参照。本検証は [ADR 0003](../../../docs/decisions/0003-cloudflare-architecture.md)、[ADR 0004](../../../docs/decisions/0004-rss-synchronization.md)、[ADR 0005](../../../docs/decisions/0005-static-site-generation.md)、[ADR 0007](../../../docs/decisions/0007-deployment-and-configuration.md)、[Step 16 検証記録](../../../docs/step16-verification.md)、および Step 18 で作成した [Step 19 引き渡しチェックリスト](../../../docs/step19-handoff.md) に基づき、`main` のコミット `50d4a44` 以降の最新配布物（`npm pack` の tarball）を対象に実施する。
+モチベーションと範囲は [proposal.md](proposal.md) を参照。本検証は [ADR 0003](../../../../docs/decisions/0003-cloudflare-architecture.md)、[ADR 0004](../../../../docs/decisions/0004-rss-synchronization.md)、[ADR 0005](../../../../docs/decisions/0005-static-site-generation.md)、[ADR 0007](../../../../docs/decisions/0007-deployment-and-configuration.md)、[Step 16 検証記録](../../../../docs/step16-verification.md)、および Step 18 で作成した [Step 19 引き渡しチェックリスト](../../../../docs/step19-handoff.md) に基づき、`main` のコミット `50d4a44` 以降の最新配布物（`npm pack` の tarball）を対象に実施する。
 
 Step 16 では開発途中の修正を重ねた同一環境で Cloudflare 実機検証を行ったが、Step 17（英日対応）と Step 18（公開ドキュメント整備）の完了後に「最終配布物と公開ガイドだけを使った新規導入から撤去まで」の通し検証は未実施である。
 
@@ -21,7 +21,7 @@ Step 16 では開発途中の修正を重ねた同一環境で Cloudflare 実機
 ## Decisions
 
 1. **クリーン環境の隔離とグローバル CLI 排除**
-   - リポジトリ外の独立一時ディレクトリで [Step 19 引き渡しチェックリスト](../../../docs/step19-handoff.md) の tarball 差し替え手順のみを使い、`PATH` からグローバルの `cf` / `wrangler` を除外した状態で実行する。
+   - リポジトリ外の独立一時ディレクトリで [Step 19 引き渡しチェックリスト](../../../../docs/step19-handoff.md) の tarball 差し替え手順のみを使い、`PATH` からグローバルの `cf` / `wrangler` を除外した状態で実行する。
    - `HOME` と `RSSSPOOL_SECRET_DIR` も検証専用の隔離ディレクトリに分離し、開発者の既存設定や秘密保存先に影響を与えない。
    - 検証完了後は一時ディレクトリと `/tmp` の作業ファイルをすべて削除する。
 
@@ -37,7 +37,7 @@ Step 16 では開発途中の修正を重ねた同一環境で Cloudflare 実機
    - ブラウザ目視確認を行う場合は [AGENTS.md](../../../AGENTS.md) に従い統合ブラウザのみを使用し、スタンドアロンブラウザのダウンロードは行わない。
 
 4. **環境別の確認範囲と未確認事項の厳格な分離**
-   - 本環境（Linux / Node.js 24 / API トークン）で実測できた項目と、未確認の項目（macOS、Windows、実デスクトップでの `cf auth login` ブラウザ OAuth、厳密な最小 API トークン権限、大規模ページ分割の Cloudflare Free 実機計測、実 X 上のカード表示、npm レジストリ公開後の直接 `npx` 導入）を [検証記録](../../../docs/step19-verification.md) に明確に分けて記録する。
+   - 本環境（Linux / Node.js 24 / API トークン）で実測できた項目と、未確認の項目（macOS、Windows、実デスクトップでの `cf auth login` ブラウザ OAuth、厳密な最小 API トークン権限、大規模ページ分割の Cloudflare Free 実機計測、実 X 上のカード表示、npm レジストリ公開後の直接 `npx` 導入）を [検証記録](../../../../docs/step19-verification.md) に明確に分けて記録する。
    - 検証中にドキュメントの誤記・曖昧さや軽微な不具合が見つかった場合は、修正コミットを作成して対象項目を再検証し、修正内容も記録する。
 
 ## Risks / Trade-offs
