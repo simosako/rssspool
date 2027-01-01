@@ -127,9 +127,6 @@ export async function buildWorkerBundle({
         mainModule: "index.js",
         modules: {
           "index.js": { type: "esm" },
-          "style.css": { type: "text" },
-          "custom.css": { type: "text" },
-          "site-config.json": { type: "json" },
         },
       },
     };
@@ -137,9 +134,9 @@ export async function buildWorkerBundle({
     await Promise.all([
       writeFile(join(outputRoot, "config.json"), `${JSON.stringify(rootConfig, null, 2)}\n`, "utf8"),
       writeFile(join(workerDir, "worker.config.json"), `${JSON.stringify(workerConfig, null, 2)}\n`, "utf8"),
-      writeFile(join(bundleDir, "style.css"), baseCss, "utf8"),
-      writeFile(join(bundleDir, "custom.css"), customCss, "utf8"),
-      writeFile(join(bundleDir, "site-config.json"), `${JSON.stringify(rawConfig, null, 2)}\n`, "utf8"),
+      writeFile(join(buildDir, "style.css"), baseCss, "utf8"),
+      writeFile(join(buildDir, "custom.css"), customCss, "utf8"),
+      writeFile(join(buildDir, "site-config.json"), `${JSON.stringify(rawConfig, null, 2)}\n`, "utf8"),
     ]);
 
     const workerCorePath = fileURLToPath(new URL("./worker-core.js", import.meta.url));
@@ -164,7 +161,11 @@ export async function buildWorkerBundle({
       platform: "neutral",
       mainFields: ["module", "main"],
       conditions: ["workerd", "worker", "browser", "module", "import"],
-      external: ["cloudflare:workers", "./style.css", "./custom.css", "./site-config.json"],
+      external: ["cloudflare:workers"],
+      loader: {
+        ".css": "text",
+        ".json": "json",
+      },
       minify: false,
       logLevel: "silent",
     });

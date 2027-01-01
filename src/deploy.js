@@ -328,18 +328,23 @@ function findMatchingWorkerCustomDomain(worker, hostname, zoneId, recordedDomain
     return { status: "missing", domain: null };
   }
   const matched = matches[0];
+  if (!isNonEmptyString(matched.id)) {
+    return { status: "unverifiable", domain: null };
+  }
   if (isNonEmptyString(recordedDomainId) && matched.id !== recordedDomainId) {
     return { status: "id_mismatch", domain: matched };
   }
   return { status: "verified", domain: matched };
 }
 
-function isDnsRecordAttributedToVerifiedWorker(record, verifiedWorker) {
+function isDnsRecordAttributedToVerifiedCustomDomain(record, verifiedCustomDomain) {
   if (!record || typeof record !== "object") return false;
-  if (!isNonEmptyString(verifiedWorker?.id)) return false;
+  if (!isNonEmptyString(verifiedCustomDomain?.id)) return false;
+  if (record.type !== "AAAA" || record.content !== "100::" || record.proxied !== true) return false;
+  if (record.meta?.read_only !== true) return false;
   const originWorkerId = record.meta?.origin_worker_id;
   if (!isNonEmptyString(originWorkerId)) return false;
-  return originWorkerId === verifiedWorker.id;
+  return originWorkerId === verifiedCustomDomain.id;
 }
 
 function createPrompter(stdin, stdout) {
@@ -580,12 +585,12 @@ async function verifyTargetResources({
     const records = await cf.listDnsRecords(zoneId, hostname, accountId);
     remote.dnsRecords = records;
     if (records.length > 0) {
-      const conflicting = verifiedOwnedWorker && workerInspectionOk
-        ? records.filter((record) => !isDnsRecordAttributedToVerifiedWorker(record, verifiedOwnedWorker))
+      const conflicting = verifiedOwnedWorker && remote.customDomain && workerInspectionOk
+        ? records.filter((record) => !isDnsRecordAttributedToVerifiedCustomDomain(record, remote.customDomain))
         : records;
       if (conflicting.length > 0) {
         const summary = conflicting.map((r) => `${r.type ?? "RECORD"} ${r.name ?? hostname}`).join(", ");
-        const message = `DNS conflict for "${hostname}": existing record(s) found (${summary}) that cannot be attributed to verified Worker "${workerName}".`;
+        const message = `DNS conflict for "${hostname}": existing record(s) found (${summary}) that cannot be attributed to verified custom domain "${remote.customDomain?.id ?? "unknown"}" on Worker "${workerName}".`;
         checks.push({ name: "dns-conflict", ok: false, detail: message });
         issues.push({
           code: "target_conflict",
@@ -596,7 +601,7 @@ async function verifyTargetResources({
         checks.push({
           name: "dns-conflict",
           ok: true,
-          detail: `Existing DNS record(s) for ${hostname} match verified Worker "${workerName}" (${verifiedOwnedWorker.id})`,
+          detail: `Existing DNS record(s) for ${hostname} match verified custom domain (${remote.customDomain.id}) on Worker "${workerName}" (${verifiedOwnedWorker.id})`,
         });
       }
     } else {
