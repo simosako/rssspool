@@ -7,11 +7,13 @@
 | Step | Change | 完了の目安 |
 |---|---|---|
 | 15 | `add-npm-cli`（進行中） | npm 配布物から番組の初期設定とローカルプレビューを実行できる |
-| 16 | `simplify-cloudflare-setup` | 認証、アカウント、ドメイン、費用を確認し、初回公開・再デプロイ・手動同期・設定診断を簡単に行える |
-| 17 | `add-localization` | サイトの言語属性と表示、CLI の案内とエラーに英語・日本語で対応し、既存サイトの表示を守る |
+| 16 | `simplify-cloudflare-setup` | npm 依存の `cf` を内部利用し、認証・公開先・費用の確認、初回公開、再デプロイ、手動同期、設定診断を行える |
+| 17 | `add-localization` | サイトの言語属性と表示、CLI の案内とエラーに英語・日本語で対応し、番組に合わせて表示言語を選べる |
 | 18 | `prepare-public-documentation` | 英語正本と日本語訳で README、Quick Start、設定・料金・更新・復旧・撤去手順、画面例、免責・貢献案内を揃え、ライセンスと報告窓口を確認する |
-| 19 | `verify-public-installation` | 開発リポジトリに頼らず配布物と公開ガイドだけで導入・公開・更新・撤去し、Linux、macOS、Windows での検証範囲を明記する |
+| 19 | `verify-public-installation` | Node.js と npm のみ導入済みの環境で、配布物と公開ガイドだけで導入・公開・更新・撤去し、Linux、macOS、Windows での検証範囲を明記する |
 | 20 | `publish-v1-release` | 残るリスク、配布内容、権限を確認し、公開判断後に npm、タグ、GitHub Release を公開して導入を確認する |
+
+[v1.0 の導入方針](decisions/0007-deployment-and-configuration.md)では、利用者による `cf` や Wrangler の個別導入・直接操作を不要とする。Step 16 では新規環境での SQLite 付き DO の作成と再デプロイを検証する。v1.0 未満の開発版からの移行は公開条件に含めない。
 
 Step 18 の免責事項と貢献ガイドは Step 15 と並行して整備する。
 
