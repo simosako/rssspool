@@ -50,3 +50,7 @@ R2 作成、DO のマイグレーション、初回同期、設定変更の反�
 
 - [Workers Builds の Git 連携](https://developers.cloudflare.com/workers/ci-cd/builds/git-integration/)
 - [ADR 0003: Cloudflare の構成](0003-cloudflare-architecture.md)
+
+## Step 15 — npm 配布への移行（提案）
+
+Step 14 の Git 導入限定の方針を見直し、v1.0 では単一の npm パッケージで CLI と本体を配布する。Git の複製やグローバル導入を不要にし、番組ごとのプロジェクトに設定と CSS を残して依存の版を更新できるようにする。初期化専用の別パッケージは本体との版管理が増えるため採用しない。ソースからの開発手順は維持する。配布物の検証とレジストリへの正式公開は分ける。

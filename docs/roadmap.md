@@ -1,6 +1,19 @@
 # RssSpool ロードマップ
 
-現在地：Step 14 の [修正版の実機再検証](release-candidate.md)を完了した。R2 内部エラーからの自動復旧を確認し、次は修正版のレビューと v1.0 の最終公開判断を行う。
+現在地：Step 14 まで完了。v1.0 公開までの残作業は Step 15〜20。現在は Step 15 を進めている。
+
+## v1.0 公開までの残作業
+
+| Step | Change | 完了の目安 |
+|---|---|---|
+| 15 | `add-npm-cli`（進行中） | npm 配布物から番組の初期設定とローカルプレビューを実行できる |
+| 16 | `simplify-cloudflare-setup` | 認証、アカウント、ドメイン、費用を確認し、初回公開・再デプロイ・手動同期・設定診断を簡単に行える |
+| 17 | `add-localization` | サイトの言語属性と表示、CLI の案内とエラーに英語・日本語で対応し、既存サイトの表示を守る |
+| 18 | `prepare-public-documentation` | 英語正本と日本語訳で README、Quick Start、設定・料金・更新・復旧・撤去手順、画面例、免責・貢献案内を揃え、ライセンスと報告窓口を確認する |
+| 19 | `verify-public-installation` | 開発リポジトリに頼らず配布物と公開ガイドだけで導入・公開・更新・撤去し、Linux、macOS、Windows での検証範囲を明記する |
+| 20 | `publish-v1-release` | 残るリスク、配布内容、権限を確認し、公開判断後に npm、タグ、GitHub Release を公開して導入を確認する |
+
+Step 18 の免責事項と貢献ガイドは Step 15 と並行して整備する。
 
 ## Step 7 — 運用面の改善（完了）
 
@@ -46,14 +59,11 @@ OTF Talk の公開 RSS（37 件）で生成前後の `<head>` を比較し、全
 
 `npm test` 40 件、`npm run test:workers` 60 件（ベンチマーク 2 件＋サイト 58 件）、`npm run pagination:verify` 1 件、`openspec validate --all --strict` 5 件（アーカイブ前 6 件）がすべて成功した。Cloudflare Free 実機での検証（約 349 KB の対応表の Worker CPU 時間、DO 実課金時間・SQLite 読み書き行数、大規模分割時の Alarm 連続実行の完了時間と安定性）は未実施。
 
-## Step 14 — 最終検証と v1.0 リリース（進行中）
+## Step 14 — リリース候補の品質検証（完了）
 
 1. [prepare-v1-release](../openspec/changes/archive/2027-01-01-prepare-v1-release/proposal.md) で CI、依存関係、配布設定、ライセンスと安全性を確認した。[準備記録](release-preparation.md)にクリーン環境での Node 41 件、Workers 61 件、ページネーション 1 件の成功と検証範囲をまとめた。
 2. [verify-v1-release-candidate](../openspec/changes/archive/2027-01-01-verify-v1-release-candidate/proposal.md) で候補 `4293305` の導入から撤去までを Cloudflare 実機で検証した。合成番組で R2 の内部エラーによる中断を 20 回観測した。
 3. [retry-transient-r2-writes](../openspec/changes/archive/2027-01-01-retry-transient-r2-writes/proposal.md) で公開時の R2 内部エラー 10001 に対する自動再試行を実装した。ローカルの Node 43 件、Workers 67 件、ページネーション 1 件が成功した。修正版 `a3f821d` の実機再検証では 500 件・5,000 件とも手動再開なしで公開を完了した。
-4. `publish-v1-release` で残るリスクを評価し、公開判断とリリースを行う。
-
-Step 9〜13 の変更を組み合わせて表示・再生・更新・復旧を検証する。README と運用資料に対応範囲・制約・費用例・復旧方法を反映する。セキュリティレビューとライセンス確認を行い、未解決のリスクを評価する。公開可能と判断したらタグを付け、変更点と既知の制約を添えて GitHub Release を作成する。
 
 ## Step 6 — 大規模番組への対応（完了）
 
@@ -108,8 +118,12 @@ Cron 設定を空にし、Worker 2 個、DO 名前空間、DNS レコード 2 �
 | 11 | OGP | トップと各回の共有プレビューを確認できる |
 | 12 | ラベル設定 | トップのラベルを変更・非表示にできる |
 | 13 | ページネーション | 全件表示と件数指定のページ分割を選べる |
-| 14 | v1.0 リリース | レビューと公開判断を経て GitHub Release を公開する |
+| 14 | リリース候補の品質検証 | 実番組と合成番組で公開・更新・復旧を確認する |
 
-## 将来 — 音源アーカイブ
+## v1.0 後の構想（未決定）
 
-v1.0 は配信元の音源を参照する。音源の保存やミラー配信は[明示的な選択を伴う別機能](decisions/0006-media-storage.md)として扱う。一括取り込みの参考：[Castloop](https://github.com/simosako/castloop-v3)。
+以下は検討候補。採否、優先順位、対応バージョンは決めていない。利用者の要望と運用・保守の負担を踏まえて判断する。
+
+- **音源アーカイブ** — v1.0 は配信元の音源を参照する。保存やミラー配信を検討する際は[明示的な選択](decisions/0006-media-storage.md)、権利、保存料と削除手順を確認する。一括取り込みの参考は [Castloop](https://github.com/simosako/castloop-v3)。
+- **運用支援** — CLI からの公開状況の確認、対象を確認してから行う撤去の自動化、ブラウザでの設定管理。
+- **利用者向け情報** — 常設デモサイト、専用ドキュメントサイト、英語・日本語以外への対応。
