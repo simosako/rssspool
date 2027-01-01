@@ -1,6 +1,6 @@
 # RssSpool ロードマップ
 
-現在地：Step 13 まで完了。Step 14 の配布準備とローカル検証を完了し、次は候補コミットの実機検証を行う。
+現在地：Step 14 の [修正版の実機再検証](release-candidate.md)を完了した。R2 内部エラーからの自動復旧を確認し、次は修正版のレビューと v1.0 の最終公開判断を行う。
 
 ## Step 7 — 運用面の改善（完了）
 
@@ -49,8 +49,9 @@ OTF Talk の公開 RSS（37 件）で生成前後の `<head>` を比較し、全
 ## Step 14 — 最終検証と v1.0 リリース（進行中）
 
 1. [prepare-v1-release](../openspec/changes/archive/2027-01-01-prepare-v1-release/proposal.md) で CI、依存関係、配布設定、ライセンスと安全性を確認した。[準備記録](release-preparation.md)にクリーン環境での Node 41 件、Workers 61 件、ページネーション 1 件の成功と検証範囲をまとめた。
-2. `verify-v1-release-candidate` で候補コミットを固定し、Cloudflare 実機で導入から撤去までを検証する。
-3. `publish-v1-release` で残るリスクを評価し、公開判断とリリースを行う。
+2. [verify-v1-release-candidate](../openspec/changes/archive/2027-01-01-verify-v1-release-candidate/proposal.md) で候補 `4293305` の導入から撤去までを Cloudflare 実機で検証した。合成番組で R2 の内部エラーによる中断を 20 回観測した。
+3. [retry-transient-r2-writes](../openspec/changes/archive/2027-01-01-retry-transient-r2-writes/proposal.md) で公開時の R2 内部エラー 10001 に対する自動再試行を実装した。ローカルの Node 43 件、Workers 67 件、ページネーション 1 件が成功した。修正版 `a3f821d` の実機再検証では 500 件・5,000 件とも手動再開なしで公開を完了した。
+4. `publish-v1-release` で残るリスクを評価し、公開判断とリリースを行う。
 
 Step 9〜13 の変更を組み合わせて表示・再生・更新・復旧を検証する。README と運用資料に対応範囲・制約・費用例・復旧方法を反映する。セキュリティレビューとライセンス確認を行い、未解決のリスクを評価する。公開可能と判断したらタグを付け、変更点と既知の制約を添えて GitHub Release を作成する。
 
