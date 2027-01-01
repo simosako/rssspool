@@ -2539,3 +2539,400 @@ it("手動公開で RSS 未変更時は HTML と CSS を再利用し、対応表
     expect(await res.text(), path).toBe(before.get(path));
   }
 });
+
+function captureLogs() {
+  const entries = [];
+  for (const level of ["log", "error"]) {
+    vi.spyOn(console, level).mockImplementation((line) => entries.push({ level, line, data: JSON.parse(line) }));
+  }
+  return entries;
+}
+
+const allowedRetryLogKeys = ["code", "event", "operation", "position", "retries", "stage", "total", "version"];
+
+function expectNoLogLeaks(entries, secrets) {
+  const text = entries.map((entry) => entry.line).join("\n");
+  for (const secret of secrets) {
+    expect(text).not.toContain(secret);
+  }
+}
+
+it("公開時の HTML・CSS・対応表の 10001 を重複なく再試行して自動続行し、許可項目だけをログに残す", async () => {
+  const stub = bindings.PUBLISHER.getByName("show");
+  const xml = synthetic(21);
+  const parsed = await parseFeed(xml);
+  const firstEpisode = parsed.episodes[0].path;
+  const secondEpisode = parsed.episodes[1].path;
+  const alarmEpisode = parsed.episodes[20].path;
+  const request = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(xml));
+  await configure(stub, { episodesPerPage: 15 });
+
+  const logs = captureLogs();
+  const timeout = vi.spyOn(globalThis, "setTimeout");
+  const ownedInserts = [];
+  await runInDurableObject(stub, (_, state) => {
+    const exec = state.storage.sql.exec.bind(state.storage.sql);
+    vi.spyOn(state.storage.sql, "exec").mockImplementation((statement, ...params) => {
+      if (statement.includes("INSERT OR IGNORE INTO owned_keys")) ownedInserts.push(params[0]);
+      return exec(statement, ...params);
+    });
+  });
+
+  const secretLeak = `LEAK_${env.RSS_URL}_${bindings.PUBLISH_TOKEN}`;
+  const remainingFailures = new Map([
+    ["page-2.html", 1],
+    ["style.css", 1],
+    [secondEpisode, 2],
+    [alarmEpisode, 1],
+    ["manifest.json", 1],
+  ]);
+  const bucket = Object.getPrototypeOf(env.SITE);
+  const realPut = bucket.put;
+  const putCalls = [];
+  vi.spyOn(bucket, "put").mockImplementation(function (key, value) {
+    putCalls.push([key, value]);
+    const suffix = key.includes("/") ? key.slice(key.indexOf("/") + 1) : key;
+    const left = remainingFailures.get(suffix) ?? 0;
+    if (left > 0) {
+      remainingFailures.set(suffix, left - 1);
+      throw new Error(`put: ${secretLeak} ${key} We encountered an internal error. Please try again. (10001)`);
+    }
+    return realPut.call(this, key, value);
+  });
+
+  const accepted = await publish();
+  expect(accepted.status).toBe(202);
+  expect(await runDurableObjectAlarm(stub)).toBe(true);
+  expect(await runDurableObjectAlarm(stub)).toBe(false);
+  expect(request).toHaveBeenCalledTimes(1);
+
+  const version = parseCurrent(await (await env.SITE.get("current")).text()).version;
+  const callsFor = (suffix) => putCalls.filter(([key]) => key === `${version}/${suffix}`);
+  expect(callsFor("index.html")).toHaveLength(1);
+  expect(callsFor("page-2.html")).toHaveLength(2);
+  expect(callsFor("style.css")).toHaveLength(2);
+  expect(callsFor(firstEpisode)).toHaveLength(1);
+  expect(callsFor(secondEpisode)).toHaveLength(3);
+  expect(callsFor(alarmEpisode)).toHaveLength(2);
+  expect(callsFor("manifest.json")).toHaveLength(2);
+  for (const suffix of ["page-2.html", "style.css", secondEpisode, alarmEpisode, "manifest.json"]) {
+    const [first, ...rest] = callsFor(suffix);
+    for (const call of rest) expect(call).toEqual(first);
+    expect(ownedInserts.filter((key) => key === `${version}/${suffix}`)).toHaveLength(1);
+  }
+  expect(timeout.mock.calls.map(([, ms]) => ms)).toEqual([200, 200, 200, 500, 200, 200]);
+
+  const retries = logs.filter((entry) => entry.data.event === "publication_retry");
+  expect(retries.every((entry) => entry.level === "log")).toBe(true);
+  expect(retries.map((entry) => Object.keys(entry.data).sort())).toEqual(retries.map(() => allowedRetryLogKeys));
+  expect(retries.map((entry) => ({
+    stage: entry.data.stage,
+    operation: entry.data.operation,
+    retries: entry.data.retries,
+    code: entry.data.code,
+  }))).toEqual([
+    { stage: "lists", operation: "r2_put", retries: 1, code: 10001 },
+    { stage: "css", operation: "r2_put", retries: 1, code: 10001 },
+    { stage: "episodes", operation: "r2_put", retries: 1, code: 10001 },
+    { stage: "episodes", operation: "r2_put", retries: 2, code: 10001 },
+    { stage: "episodes", operation: "r2_put", retries: 1, code: 10001 },
+    { stage: "manifest", operation: "r2_put", retries: 1, code: 10001 },
+  ]);
+  expect(logs.filter((entry) => entry.data.event === "publication_failed")).toEqual([]);
+  expect(logs.at(-1).data).toMatchObject({ event: "publication_completed", version });
+  expectNoLogLeaks(logs, [
+    secretLeak,
+    env.RSS_URL,
+    bindings.PUBLISH_TOKEN,
+    "We encountered an internal error",
+    "page-2.html",
+    "style.css",
+    secondEpisode,
+    alarmEpisode,
+    "manifest.json",
+    "Synthetic podcast",
+    "Synthetic description",
+  ]);
+  expect((await get("/")).status).toBe(200);
+  expect((await get("/page-2.html")).status).toBe(200);
+  expect((await get("/style.css")).status).toBe(200);
+  expect((await get("/" + secondEpisode)).status).toBe(200);
+  expect((await get("/" + alarmEpisode)).status).toBe(200);
+});
+
+it("current の 10001 を 200・500・1000 ms で 3 回まで再試行し、4 回目で成功すれば同じ版へ切り替える", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(feed("ポインタ回復")));
+  const logs = captureLogs();
+  const timeout = vi.spyOn(globalThis, "setTimeout");
+  const bucket = Object.getPrototypeOf(env.SITE);
+  const realPut = bucket.put;
+  const putCalls = [];
+  let currentFailures = 3;
+  vi.spyOn(bucket, "put").mockImplementation(function (key, value) {
+    putCalls.push([key, value]);
+    if (key === "current" && currentFailures > 0) {
+      currentFailures--;
+      throw new Error(`put: ${env.RSS_URL} current We encountered an internal error. Please try again. (10001)`);
+    }
+    return realPut.call(this, key, value);
+  });
+
+  expect((await publish()).status).toBe(200);
+  const version = parseCurrent(await (await env.SITE.get("current")).text()).version;
+  const currentCalls = putCalls.filter(([key]) => key === "current");
+  expect(currentCalls).toHaveLength(4);
+  for (const call of currentCalls) {
+    expect(call).toEqual(["current", JSON.stringify({ format: 2, version })]);
+  }
+  expect(putCalls.filter(([key]) => key !== "current")).toHaveLength(4);
+  expect(timeout.mock.calls.map(([, ms]) => ms)).toEqual([200, 500, 1000]);
+
+  const retries = logs.filter((entry) => entry.data.event === "publication_retry");
+  expect(retries.map((entry) => Object.keys(entry.data).sort())).toEqual(retries.map(() => allowedRetryLogKeys));
+  expect(retries.map((entry) => ({
+    stage: entry.data.stage,
+    operation: entry.data.operation,
+    retries: entry.data.retries,
+    code: entry.data.code,
+  }))).toEqual([
+    { stage: "switch", operation: "r2_put", retries: 1, code: 10001 },
+    { stage: "switch", operation: "r2_put", retries: 2, code: 10001 },
+    { stage: "switch", operation: "r2_put", retries: 3, code: 10001 },
+  ]);
+  expect(logs.filter((entry) => entry.data.event === "publication_failed")).toEqual([]);
+  expect(logs.at(-1).data).toMatchObject({ event: "publication_completed", version });
+  expectNoLogLeaks(logs, [env.RSS_URL, bindings.PUBLISH_TOKEN, "We encountered an internal error", "current", "ポインタ回復"]);
+  expect(await (await get("/")).text()).toContain("ポインタ回復");
+});
+
+it("同一書き込みで 10001 が 4 回連続すると安全に終了記録して旧版を保ち、Cron から同じ版を再開できる", async () => {
+  const stub = bindings.PUBLISHER.getByName("show");
+  let xml = feed("旧版");
+  const request = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(xml));
+  expect((await publish()).status).toBe(200);
+  const oldCurrent = await (await env.SITE.get("current")).text();
+  const oldHome = await (await get("/")).text();
+
+  xml = synthetic(21);
+  const parsed = await parseFeed(xml);
+  const failingEpisode = parsed.episodes[20].path;
+  expect((await publish()).status).toBe(202);
+  const [job] = await query(stub, "SELECT version FROM publication");
+
+  const logs = captureLogs();
+  const timeout = vi.spyOn(globalThis, "setTimeout");
+  const ownedInserts = [];
+  await runInDurableObject(stub, (_, state) => {
+    const exec = state.storage.sql.exec.bind(state.storage.sql);
+    vi.spyOn(state.storage.sql, "exec").mockImplementation((statement, ...params) => {
+      if (statement.includes("INSERT OR IGNORE INTO owned_keys")) ownedInserts.push(params[0]);
+      return exec(statement, ...params);
+    });
+  });
+
+  const bucket = Object.getPrototypeOf(env.SITE);
+  const realPut = bucket.put;
+  const failedCalls = [];
+  const putSpy = vi.spyOn(bucket, "put").mockImplementation(function (key, value) {
+    if (key.endsWith(`/${failingEpisode}`)) {
+      failedCalls.push([key, value]);
+      throw new Error(`put: ${env.RSS_URL} ${bindings.PUBLISH_TOKEN} ${key} We encountered an internal error. Please try again. (10001)`);
+    }
+    return realPut.call(this, key, value);
+  });
+
+  expect(await runDurableObjectAlarm(stub)).toBe(true);
+  expect(failedCalls).toHaveLength(4);
+  expect(ownedInserts.filter((key) => key === `${job.version}/${failingEpisode}`)).toHaveLength(1);
+  expect(timeout.mock.calls.map(([, ms]) => ms)).toEqual([200, 500, 1000]);
+  expect(await (await env.SITE.get("current")).text()).toBe(oldCurrent);
+  expect(await (await get("/")).text()).toBe(oldHome);
+
+  const retries = logs.filter((entry) => entry.data.event === "publication_retry");
+  expect(retries.map((entry) => entry.data.retries)).toEqual([1, 2, 3]);
+  const failed = logs.filter((entry) => entry.data.event === "publication_failed");
+  expect(failed).toHaveLength(1);
+  expect(failed[0].level).toBe("error");
+  expect(Object.keys(failed[0].data).sort()).toEqual(allowedRetryLogKeys);
+  expect(failed[0].data).toEqual({
+    event: "publication_failed",
+    version: job.version,
+    stage: "episodes",
+    position: 21,
+    total: 23,
+    operation: "r2_put",
+    retries: 3,
+    code: 10001,
+  });
+  expectNoLogLeaks(logs, [
+    env.RSS_URL,
+    bindings.PUBLISH_TOKEN,
+    "We encountered an internal error",
+    failingEpisode,
+    "Synthetic podcast",
+    "Synthetic description",
+  ]);
+
+  putSpy.mockImplementation(realPut);
+  await tick();
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(parseCurrent(await (await env.SITE.get("current")).text()).version).toBe(job.version);
+  expect(await (await get("/")).text()).toContain("Synthetic podcast");
+  expect(await (await get("/" + failingEpisode)).status).toBe(200);
+});
+
+it.each(["before", "after"])("current 書き込みが 10001 上限 (%s) に達しても既存の切り替え確認で手動再開できる", async (mode) => {
+  const stub = bindings.PUBLISHER.getByName("show");
+  let xml = feed("旧版");
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(xml));
+  expect((await publish()).status).toBe(200);
+  const oldCurrent = await (await env.SITE.get("current")).text();
+
+  xml = feed("新版");
+  const logs = captureLogs();
+  const timeout = vi.spyOn(globalThis, "setTimeout");
+  const bucket = Object.getPrototypeOf(env.SITE);
+  const realPut = bucket.put;
+  const currentCalls = [];
+  const putSpy = vi.spyOn(bucket, "put").mockImplementation(async function (key, value) {
+    if (key === "current") {
+      currentCalls.push([key, value]);
+      if (mode === "after") await realPut.call(this, key, value);
+      throw new Error(`put: ${env.RSS_URL} current We encountered an internal error. Please try again. (10001)`);
+    }
+    return realPut.call(this, key, value);
+  });
+
+  expect((await publish()).status).toBe(502);
+  const [job] = await query(stub, "SELECT version, phase FROM publication");
+  expect(job.phase).toBe("switch");
+  expect(currentCalls).toHaveLength(4);
+  for (const call of currentCalls) {
+    expect(call).toEqual(["current", JSON.stringify({ format: 2, version: job.version })]);
+  }
+  expect(timeout.mock.calls.map(([, ms]) => ms)).toEqual([200, 500, 1000]);
+  expect((await (await env.SITE.get("current")).text()) === oldCurrent).toBe(mode === "before");
+
+  const failed = logs.filter((entry) => entry.data.event === "publication_failed");
+  expect(failed).toHaveLength(1);
+  expect(failed[0].level).toBe("error");
+  expect(Object.keys(failed[0].data).sort()).toEqual(allowedRetryLogKeys);
+  expect(failed[0].data).toMatchObject({
+    event: "publication_failed",
+    version: job.version,
+    stage: "switch",
+    operation: "r2_put",
+    retries: 3,
+    code: 10001,
+  });
+  expectNoLogLeaks(logs, [env.RSS_URL, bindings.PUBLISH_TOKEN, "We encountered an internal error", "current", "新版"]);
+
+  putSpy.mockImplementation(realPut).mockClear();
+  expect((await publish()).status).toBe(200);
+  expect(putSpy.mock.calls.map(([key]) => key)).toEqual(mode === "before" ? ["current"] : []);
+  expect(parseCurrent(await (await env.SITE.get("current")).text()).version).toBe(job.version);
+  expect(await (await get("/")).text()).toContain("新版");
+  expect(await query(stub, "SELECT * FROM publication")).toEqual([]);
+});
+
+it("10001 以外の書き込みエラーは初回・再試行中とも即座に停止し、非 PUT の 10001 は再試行しない", async () => {
+  const stub = bindings.PUBLISHER.getByName("show");
+  let xml = feed("初回");
+  const request = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(xml));
+  expect((await publish()).status).toBe(200);
+  const oldCurrent = await (await env.SITE.get("current")).text();
+
+  const bucket = Object.getPrototypeOf(env.SITE);
+  const realPut = bucket.put;
+  const logs = captureLogs();
+  const timeout = vi.spyOn(globalThis, "setTimeout");
+
+  xml = feed("対象外初回");
+  await configure(stub, {}, "body { color: navy; }");
+  let nonRetryableCalls = 0;
+  const putSpy = vi.spyOn(bucket, "put").mockImplementation(function (key, value) {
+    if (key.endsWith("/style.css")) {
+      nonRetryableCalls++;
+      throw new Error(`put: ${env.RSS_URL} Too many requests (10058)`);
+    }
+    return realPut.call(this, key, value);
+  });
+  expect((await publish()).status).toBe(502);
+  expect(nonRetryableCalls).toBe(1);
+  expect(timeout).not.toHaveBeenCalled();
+  expect(await (await env.SITE.get("current")).text()).toBe(oldCurrent);
+  expect(logs.filter((entry) => entry.data.event === "publication_retry")).toEqual([]);
+  const firstFailed = logs.filter((entry) => entry.data.event === "publication_failed").at(-1);
+  expect(firstFailed.data).toMatchObject({ stage: "css", operation: "r2_put", retries: 0 });
+  expect(Object.hasOwn(firstFailed.data, "code")).toBe(false);
+
+  logs.length = 0;
+  timeout.mockClear();
+  let midCalls = 0;
+  putSpy.mockImplementation(function (key, value) {
+    if (key.endsWith("/style.css")) {
+      midCalls++;
+      if (midCalls === 1) throw new Error(`put: ${env.RSS_URL} We encountered an internal error. Please try again. (10001)`);
+      throw new Error(`put: ${bindings.PUBLISH_TOKEN} Access denied`);
+    }
+    return realPut.call(this, key, value);
+  });
+  expect((await publish()).status).toBe(502);
+  expect(midCalls).toBe(2);
+  expect(timeout.mock.calls.map(([, ms]) => ms)).toEqual([200]);
+  expect(logs.filter((entry) => entry.data.event === "publication_retry")).toHaveLength(1);
+  const secondFailed = logs.filter((entry) => entry.data.event === "publication_failed").at(-1);
+  expect(secondFailed.data).toMatchObject({ stage: "css", operation: "r2_put", retries: 1 });
+  expect(Object.hasOwn(secondFailed.data, "code")).toBe(false);
+  expectNoLogLeaks(logs, [env.RSS_URL, bindings.PUBLISH_TOKEN, "Too many requests", "Access denied", "style.css"]);
+
+  putSpy.mockImplementation(realPut);
+  expect((await publish()).status).toBe(200);
+
+  logs.length = 0;
+  timeout.mockClear();
+  request.mockClear();
+  request.mockRejectedValueOnce(new Error("fetch: We encountered an internal error. Please try again. (10001)"));
+  expect((await publish()).status).toBe(502);
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(timeout).not.toHaveBeenCalled();
+  expect(logs.filter((entry) => entry.data.event === "publication_retry")).toEqual([]);
+  const fetchFailed = logs.filter((entry) => entry.data.event === "publication_failed").at(-1);
+  expect(fetchFailed.data).toMatchObject({ stage: "sync" });
+  expect(Object.hasOwn(fetchFailed.data, "operation")).toBe(false);
+
+  xml = feed("読取確認");
+  putSpy.mockImplementation(function (key, value) {
+    if (key === "current") throw new Error("stop before switch");
+    return realPut.call(this, key, value);
+  });
+  expect((await publish()).status).toBe(502);
+  putSpy.mockImplementation(realPut);
+  logs.length = 0;
+  timeout.mockClear();
+  const getSpy = vi.spyOn(bucket, "get").mockRejectedValueOnce(
+    new Error("get: We encountered an internal error. Please try again. (10001)")
+  );
+  expect((await publish()).status).toBe(502);
+  expect(getSpy).toHaveBeenCalledTimes(1);
+  expect(timeout).not.toHaveBeenCalled();
+  expect(logs.filter((entry) => entry.data.event === "publication_retry")).toEqual([]);
+  const getFailed = logs.filter((entry) => entry.data.event === "publication_failed").at(-1);
+  expect(getFailed.data).toMatchObject({ stage: "current_read" });
+  expect(Object.hasOwn(getFailed.data, "operation")).toBe(false);
+  expect((await publish()).status).toBe(200);
+
+  xml = feed("削除確認");
+  expect((await publish()).status).toBe(200);
+  logs.length = 0;
+  timeout.mockClear();
+  const deleteSpy = vi.spyOn(bucket, "delete").mockRejectedValueOnce(
+    new Error("delete: We encountered an internal error. Please try again. (10001)")
+  );
+  await tick();
+  expect(deleteSpy).toHaveBeenCalledTimes(1);
+  expect(timeout).not.toHaveBeenCalled();
+  expect(logs.filter((entry) => entry.data.event === "publication_retry")).toEqual([]);
+  expect(logs.filter((entry) => entry.data.event === "gc_failed")).toHaveLength(1);
+  expect(await (await get("/")).text()).toContain("削除確認");
+});

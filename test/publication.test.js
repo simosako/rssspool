@@ -7,13 +7,16 @@ import {
   indexFingerprint,
   isOwnedKey,
   isPublicPath,
+  isR2InternalError,
   isVersionId,
   manifestKeys,
   parseCurrent,
   parseManifest,
   planGarbageCollection,
   planPublication,
+  R2WriteError,
   resolveManifestKey,
+  retryR2Write,
 } from "../src/publication.js";
 import { parseFeed } from "../src/feed.js";
 import { appearance } from "../src/site.js";
@@ -654,4 +657,111 @@ test("削除計画で共有・直前版・作業中・放棄版・所有不明�
   assert.deepEqual(corruptManifest.candidates, []);
 
   assert.ok(m1.length > 0);
+});
+
+test("R2 内部エラー 10001 の末尾表記だけを厳密に判定する", () => {
+  for (const error of [
+    new Error("put: We encountered an internal error. Please try again. (10001)"),
+    new Error("We encountered an internal error. Please try again. (10001)"),
+  ]) {
+    assert.equal(isR2InternalError(error), true, error.message);
+  }
+  for (const error of [
+    new Error("(10001)"),
+    new Error(" (10001)"),
+    new Error("put: We encountered an internal error.(10001)"),
+    new Error("put: We encountered an internal error. 10001"),
+    new Error("put: We encountered an internal error. (10001) retry"),
+    new Error("put: We encountered an internal error. (10001) "),
+    new Error("put: We encountered an internal error. (10001)\n"),
+    new Error("put: We encountered an internal error. (10002)"),
+    new Error("put: Too many requests (10058)"),
+    new Error("put: We encountered an internal error. (100010)"),
+    "put: We encountered an internal error. Please try again. (10001)",
+    { message: "put: We encountered an internal error. Please try again. (10001)" },
+    { code: 10001 },
+    null,
+    undefined,
+    10001,
+  ]) {
+    assert.equal(isR2InternalError(error), false, String(error));
+  }
+});
+
+test("R2 書き込み再試行は 200・500・1000 ms で最大 3 回試し、対象外エラーと上限到達で止める", async () => {
+  const internalError = () => new Error("put: We encountered an internal error. Please try again. (10001)");
+
+  const trace = [];
+  let attempt = 0;
+  const result = await retryR2Write(
+    async () => {
+      attempt++;
+      trace.push(["write", attempt]);
+      if (attempt <= 3) throw internalError();
+      return "ok";
+    },
+    {
+      wait: async (ms) => {
+        trace.push(["wait", ms]);
+      },
+      onRetry: (details) => {
+        trace.push(["retry", details]);
+      },
+    }
+  );
+  assert.equal(result, "ok");
+  assert.deepEqual(trace, [
+    ["write", 1],
+    ["retry", { operation: "r2_put", retries: 1, code: 10001 }],
+    ["wait", 200],
+    ["write", 2],
+    ["retry", { operation: "r2_put", retries: 2, code: 10001 }],
+    ["wait", 500],
+    ["write", 3],
+    ["retry", { operation: "r2_put", retries: 3, code: 10001 }],
+    ["wait", 1000],
+    ["write", 4],
+  ]);
+
+  const rateLimit = new Error("put: Rate limit exceeded (10058)");
+  const denied = new Error("put: Access denied");
+  for (const { errors, waits, details } of [
+    {
+      errors: Array.from({ length: 4 }, internalError),
+      waits: [200, 500, 1000],
+      details: { operation: "r2_put", retries: 3, code: 10001 },
+    },
+    {
+      errors: [rateLimit],
+      waits: [],
+      details: { operation: "r2_put", retries: 0 },
+    },
+    {
+      errors: [internalError(), denied],
+      waits: [200],
+      details: { operation: "r2_put", retries: 1 },
+    },
+  ]) {
+    const actualWaits = [];
+    const retries = [];
+    let calls = 0;
+    await assert.rejects(
+      () => retryR2Write(
+        async () => { throw errors[calls++]; },
+        {
+          wait: async (ms) => actualWaits.push(ms),
+          onRetry: (entry) => retries.push(entry),
+        }
+      ),
+      (error) => {
+        assert.ok(error instanceof R2WriteError);
+        assert.deepEqual(error.details, details);
+        assert.equal(error.cause, errors.at(-1));
+        return true;
+      }
+    );
+    assert.equal(calls, errors.length);
+    assert.deepEqual(actualWaits, waits);
+    assert.deepEqual(retries, waits.map((_, i) => ({ operation: "r2_put", retries: i + 1, code: 10001 })));
+  }
 });

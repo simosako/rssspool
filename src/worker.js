@@ -8,7 +8,9 @@ import {
   parseCurrent,
   planGarbageCollection,
   planPublication,
+  R2WriteError,
   resolveManifestPath,
+  retryR2Write,
 } from "./publication.js";
 import { appearance, episodePage, listPathPattern, listPage, visibleEpisodes } from "./site.js";
 import css from "./style.css";
@@ -302,9 +304,17 @@ export class Publisher extends DurableObject {
     return 200;
   }
 
-  async #putOwned(key, value, version) {
-    this.ctx.storage.sql.exec("INSERT OR IGNORE INTO owned_keys VALUES (?, ?)", key, version);
-    await this.env.SITE.put(key, value);
+  #put(job, key, value) {
+    return retryR2Write(() => this.env.SITE.put(key, value), {
+      onRetry: (details) => {
+        logPublication("publication_retry", job, job.phase, details);
+      },
+    });
+  }
+
+  async #putOwned(job, key, value) {
+    this.ctx.storage.sql.exec("INSERT OR IGNORE INTO owned_keys VALUES (?, ?)", key, job.version);
+    await this.#put(job, key, value);
   }
 
   async #save(job, show, theme) {
@@ -325,7 +335,7 @@ export class Publisher extends DurableObject {
         const item = plan.dirtyLists[i];
         const episodes = show ? show.episodes.slice(item.start, item.end) : order.slice(item.start, item.end).map(readEpisode);
         const page = listPage({ ...info, episodes: visibleEpisodes(episodes, theme.hiddenEpisodes) }, item, theme);
-        await this.#putOwned(`${version}/${page.path}`, page.content, version);
+        await this.#putOwned(job, `${version}/${page.path}`, page.content);
       }
       job.position = end;
       if (end < plan.dirtyLists.length) return advance("lists");
@@ -334,7 +344,7 @@ export class Publisher extends DurableObject {
 
     if (job.phase === "css") {
       if (plan.css.dirty) {
-        await this.#putOwned(`${version}/style.css`, theme.css, version);
+        await this.#putOwned(job, `${version}/style.css`, theme.css);
       }
       advance(plan.dirtyEpisodes.length > 0 ? "episodes" : "manifest");
     }
@@ -347,7 +357,7 @@ export class Publisher extends DurableObject {
         const item = plan.dirtyEpisodes[i - base];
         const episode = showById ? showById.get(item.id) : readEpisode(item.id);
         const page = episodePage(info, episode, theme);
-        await this.#putOwned(`${version}/${page.path}`, page.content, version);
+        await this.#putOwned(job, `${version}/${page.path}`, page.content);
       }
       job.position = end;
       if (end < total) return advance("episodes");
@@ -355,7 +365,7 @@ export class Publisher extends DurableObject {
     }
 
     if (job.phase === "manifest") {
-      await this.#putOwned(`${version}/manifest.json`, plan.manifest, version);
+      await this.#putOwned(job, `${version}/manifest.json`, plan.manifest);
       advance("switch");
     }
   }
@@ -494,10 +504,11 @@ export class Publisher extends DurableObject {
       }
       stage = "switch";
       await storage.sync();
-      await this.env.SITE.put("current", formatCurrent(job.version));
+      await this.#put(job, "current", formatCurrent(job.version));
       return this.#finish(job);
-    } catch {
-      logPublication("publication_failed", job, stage === "save" ? job.phase : stage);
+    } catch (error) {
+      const extra = error instanceof R2WriteError ? error.details : {};
+      logPublication("publication_failed", job, stage === "save" ? job.phase : stage, extra);
       return 502;
     }
   }

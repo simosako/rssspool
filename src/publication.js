@@ -333,3 +333,42 @@ export function planGarbageCollection({ currentR2, versions, ownedKeys, bucketKe
     unmanaged: [...unmanagedSet].sort(),
   };
 }
+
+const r2InternalErrorCode = 10001;
+const r2WriteRetryDelays = [200, 500, 1000];
+
+const r2InternalErrorPattern = /\S \(10001\)$/;
+
+export function isR2InternalError(error) {
+  return error instanceof Error && typeof error.message === "string" && r2InternalErrorPattern.test(error.message);
+}
+
+export class R2WriteError extends Error {
+  constructor(details, cause) {
+    super("r2_put_failed", { cause });
+    this.details = details;
+  }
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export async function retryR2Write(write, { wait = sleep, onRetry } = {}) {
+  let retries = 0;
+  while (true) {
+    try {
+      return await write();
+    } catch (error) {
+      const code = isR2InternalError(error) ? r2InternalErrorCode : undefined;
+      if (code && retries < r2WriteRetryDelays.length) {
+        const delayMs = r2WriteRetryDelays[retries];
+        retries++;
+        onRetry?.({ operation: "r2_put", retries, code });
+        await wait(delayMs);
+        continue;
+      }
+      throw new R2WriteError({ operation: "r2_put", retries, ...(code ? { code } : {}) }, error);
+    }
+  }
+}
