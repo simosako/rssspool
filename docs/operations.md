@@ -132,7 +132,7 @@ Check Cloudflare Worker logs for structured events: `scheduled_publication_faile
 ### Retry vs rotating `PUBLISH_TOKEN`
 
 - **Prefer retrying `npm run sync`** for transient TLS/DNS delays, propagation waits, HTTP 409, HTTP 502, R2 `10001`, or brief post-deploy HTTP 401/503 responses.
-- **Rotate with `npm run deploy -- --rotate-publish-token`** only when a token is suspected compromised, lost from the local secret store, or persistently rejected after propagation. If rotation fails before Worker verification finishes, RssSpool preserves the previous local token unchanged.
+- **Rotate with `npm run deploy -- --rotate-publish-token`** only when a token is suspected compromised, lost from the local secret store, or persistently rejected after propagation. If the Worker upload fails, RssSpool keeps the previous local token. If the upload succeeds but `deploy_triggers` fails, the new token is already saved. Resolve the trigger error and run `npm run deploy` without rotating again.
 
 ## Local state, secrets, and machine migration
 

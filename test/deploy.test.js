@@ -278,6 +278,10 @@ function createMockCloudflare(initial = {}) {
       return { code: 0, stdout: "", stderr: "Deploy complete\n" };
     }
     if (args[0] === "workers" && args[1] === "triggers" && args[2] === "deploy") {
+      if (!args.includes("--dry-run")) {
+        if (state.errors.triggers) return { code: 1, stdout: "", stderr: "trigger deployment failed" };
+        state.lastTriggersConfig = state.lastBuildConfig?.triggers ?? null;
+      }
       return { code: 0, stdout: "", stderr: "Triggers dry-run ok\n" };
     }
     throw new Error(`Unexpected cf command in mock: ${joined}`);
@@ -931,6 +935,8 @@ test("途中失敗の記録と再開、同一版の再デプロイ、秘密ロ�
     });
     assert.equal(code, 0, err.text());
     assert.match(out.text(), /Publication complete: https:\/\/podcast\.example\.com\//);
+    assert.deepEqual(mock.state.lastTriggersConfig, [{ type: "scheduled", schedule: "*/15 * * * *" }]);
+    assert.ok(mock.state.calls.some((call) => call.args[0] === "workers" && call.args[1] === "triggers" && call.args[2] === "deploy" && !call.args.includes("--dry-run")));
     const r2CreateCountAfterResume = mock.state.calls.filter((c) => c.args[0] === "r2" && c.args[2] === "create").length;
     assert.equal(r2CreateCountAfterResume, 1);
   }
@@ -1505,6 +1511,42 @@ test("レビュー指摘④: sync の環境変数トークンはプロジェク�
     });
     assert.notEqual(code, 0);
     assert.match(err.text(), /trusted target record/);
+  }
+});
+
+test("Cron 登録失敗後も初回と再発行時の秘密を保持し再デプロイできる", async (t) => {
+  const { projectDir, secretDir } = await setupProject(t);
+  const env = {
+    CLOUDFLARE_API_TOKEN: "cf-test",
+    CLOUDFLARE_ACCOUNT_ID: "acc-1",
+    RSSSPOOL_SECRET_DIR: secretDir,
+    CI: "1",
+  };
+  const mock = createMockCloudflare();
+  let previousToken;
+  for (const rotate of [false, true]) {
+    const err = createCapture();
+    const options = {
+      cwd: projectDir,
+      env,
+      stdout: createCapture().stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      fetchImpl: createReadyPublishFetch(mock),
+    };
+    mock.state.errors.triggers = true;
+    const args = ["deploy", "--domain", "podcast.example.com", "--yes"];
+    assert.equal(await runCli(rotate ? [...args, "--rotate-publish-token"] : args, options), 1);
+    assert.match(err.text(), /deploy_triggers/);
+    assert.doesNotMatch(err.text(), /previous local PUBLISH_TOKEN was preserved/);
+    const { state } = await readDeployState(projectDir);
+    const token = await readLocalPublishSecret(state, env);
+    assert.ok(token && token !== previousToken);
+    assert.equal(token, mock.state.secrets.get(state.workerName));
+    mock.state.errors.triggers = false;
+    assert.equal(await runCli(["deploy", "--yes"], options), 0, err.text());
+    assert.equal(await readLocalPublishSecret(state, env), token);
+    previousToken = token;
   }
 });
 

@@ -1,18 +1,24 @@
 # RssSpool ロードマップ
 
-現在地：Step 18 まで実装とローカル検証を完了した（Step 16 までは実機検証済み）。v1.0 公開までの残作業は Step 19〜20。
+現在地：Step 19 の Linux / Cloudflare 実機検証、撤去と README の公開リンク確認を完了した。v1.0 公開判断と npm / tag / GitHub Release は Step 20 に残る。
 
 ## v1.0 公開までの残作業
 
 | Step | Change | 完了の目安 |
 |---|---|---|
-| 19 | `verify-public-installation` | Node.js と npm のみ導入済みの環境で、配布物と公開ガイドだけで導入・公開・更新・撤去し、Linux、macOS、Windows での検証範囲を明記する |
 | 20 | `publish-v1-release` | 残るリスク、配布内容、権限を確認し、公開判断後に npm、タグ、GitHub Release を公開して導入を確認する |
 
 [v1.0 の導入方針](decisions/0007-deployment-and-configuration.md)では、利用者による `cf` や Wrangler の個別導入・直接操作を不要とする。Step 16 で新規環境での SQLite 付き DO の作成と再デプロイを検証した。v1.0 未満の開発版からの移行は公開条件に含めない。
 
 [Step 18 の作業案](step18-plan.md)に基づき、公開ドキュメント整備を完了した。
 
+## Step 19 — 配布物と公開ガイドの通し検証（Linux / Cloudflare 実機検証済み）
+
+[検証記録](step19-verification.md) にまとめたとおり、Node.js 24.24.0 / npm 11.21.3 の Linux x86_64 で最終 tarball（17 files）をリポジトリ外に導入し、英日ガイドの preview、英日 CLI とサイト言語の独立動作、設定 7 項目と CSS を確認した。Cloudflare Free 実機では合成番組で初回 202 公開、手動 sync、15 分 Cron の自動反映、RSS から外れた過去回保持、HTTP 304 での設定反映、個別非公開 404、不正設定・壊れた RSS 時の前回版維持、一時停止、手動撤去を確認した。開始前後の Worker / DO / R2 / DNS 一覧は一致し、検証用リソース・秘密・一時ファイルは撤去済み。
+
+実機で Cron trigger の適用漏れが判明したため、Worker deploy 後に `cf workers triggers deploy --prebuilt` を実行する修正と回帰テストを追加した。修正版 tarball で `*/15 * * * *` の登録と実際の自動同期を確認した。
+
+リポジトリ公開後、README の GitHub リンク 21 件と画像 8 件はすべて匿名で HTTP 200 を確認した。macOS / Windows、OAuth、API トークン最小権限、Cloudflare Free 大規模分割計測、実 SNS 表示、npm レジストリ経由導入も未確認。
 ## Step 18 — 公開ドキュメント整備（完了）
 
 [prepare-public-documentation](../openspec/changes/archive/2027-01-01-prepare-public-documentation/proposal.md) に沿って、英語正本と日本語訳（`_ja.md`）の公開ドキュメント体系（全 9 対 18 ファイル）および合成番組のスクリーンショット 8 枚（`docs/images/`）を整備した。

@@ -1999,11 +1999,14 @@ export async function runDeploy({
       await writeLocalPublishSecret(state, generatedLocalTokenToPersist, env);
     }
     await writeTrustedTarget(state, env);
+
+    stage = "deploy_triggers";
+    await cf.deployTriggers({ buildDir: bundle.buildDir, accountId: state.accountId });
   } catch (error) {
     const safeMessage = errorDetail(error, lang, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN, publishToken]);
     writeLine(stderr, cliText(lang, "deploy_failed_stage", { stage, detail: safeMessage }));
     writeLine(stderr, cliText(lang, "deploy_resources_summary", { summary: createdSummary() }));
-    if (rotatePublishToken && stage !== "verify_worker") {
+    if (rotatePublishToken && stage !== "verify_worker" && stage !== "deploy_triggers") {
       writeLine(stderr, cliText(lang, "deploy_rotate_preserved"));
     }
     writeLine(stderr, cliText(lang, "deploy_previous_preserved"));
