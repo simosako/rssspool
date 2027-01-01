@@ -14,7 +14,7 @@
 
 ## Step 19.5 — 各回 URL と移行支援（検証完了）
 
-[customize-episode-urls](../openspec/changes/customize-episode-urls/proposal.md) に沿って、シーズン・番号・テンプレートによる各回 URL、SQLite 割当、非公開キー、旧 URL 転送、移行用 CSV と英日ガイドを実装した。
+[customize-episode-urls](../openspec/changes/archive/2027-01-02-customize-episode-urls/proposal.md) に沿って、シーズン・番号・テンプレートによる各回 URL、SQLite 割当、非公開キー、旧 URL 転送、移行用 CSV と英日ガイドを実装した。
 
 - **命名と割当:** `episodeUrlPattern`（`{id}`・`{year}`・`{month}`・`{day}`・`{episode}`・`{season}`・`{slug}`）に対応し、既定は `/ep56.html`・`/s2-ep56.html`、番号欠落時は短縮 ID。`itunes:season` / `itunes:episode` は先頭ゼロなしの正整数に正規化し、slug は NFKC・小文字化・80 文字上限。解析形式版を 5、HTML 描画形式版を 4 に進め、SQLite の `episode_paths`（識別子主キー・パス一意・規則と使用値の指紋）で既存割当を優先し、同時重複は識別子の UTF-8 バイト順で `-<短縮 ID>` 接尾辞、再衝突は公開中止。304 中の規則変更・転送変更は保存済み履歴で再計画し、改名時は既存の分割処理で全 HTML を再生成、旧パスは削除して旧版を保護。
 - **非公開と転送:** `hiddenEpisodes` は `id:`＋32桁16進の安定キーと従来パスの両形式を受け、改名後も非公開を維持。manifest に版別の転送設定を格納し、Worker がパス完全一致の GET / HEAD にクエリ保持の 301 を返す。転送先の未公開・非公開は 404、書式不正・重複・連鎖・循環・外部宛先・管理パス・生成ページ衝突は公開前に拒否。生成ページと管理ルートは転送より優先し、`/redirects.txt` や内部キーへの直接要求は 404 のまま。

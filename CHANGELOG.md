@@ -21,7 +21,7 @@
 
 - **Original media hosting only:** v1.0 does not copy audio or artwork into R2. Episodes removed from RSS before the first Cloudflare sync cannot be recovered.
 - **Manual pause and removal:** No automatic pause or uninstall CLI command is provided yet; see [Operations](docs/operations.md#pausing-updates-and-manual-removal).
-- **Unverified areas before public release:** End-to-end verification from the final tarball and public guides alone (Step 19), the Cloudflare live verification of configurable episode URLs (Step 19.5: first publication, duplicate numbers, renames, redirects, privacy, and failure protection were verified in Workers tests but not on real Cloudflare because the ambient API token cannot read DNS for the verification zone), real desktop OAuth browser login, strict minimum API token permissions, macOS and Windows verification, live X card rendering, and live Cloudflare Free measurements for heavily paginated sites.
+- **Unverified areas before public release:** Installation directly from the npm registry, real desktop OAuth browser login, strict minimum API token permissions, macOS and Windows verification, real-podcast DNS cutover, live X card rendering, and live Cloudflare Free measurements for heavily paginated or 5,000-episode sites.
 - **Free tier is not guaranteed:** See [Costs](docs/costs.md) for usage estimates and limits.
 
 For setup, configuration, costs, and recovery instructions, see [README.md](README.md).
