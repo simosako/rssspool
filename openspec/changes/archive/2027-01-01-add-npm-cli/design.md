@@ -2,7 +2,7 @@
 
 ## Context
 
-[ADR 0007](../../../docs/decisions/0007-deployment-and-configuration.md) の配布方針を更新する。[ADR 0005](../../../docs/decisions/0005-static-site-generation.md) の生成処理を利用する。
+[ADR 0007](../../../../docs/decisions/0007-deployment-and-configuration.md) の配布方針を更新する。[ADR 0005](../../../../docs/decisions/0005-static-site-generation.md) の生成処理を利用する。
 
 ## Goals / Non-Goals
 

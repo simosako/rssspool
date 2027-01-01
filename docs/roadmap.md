@@ -18,7 +18,7 @@ Step 18 のうち、[免責事項](../DISCLAIMER_ja.md)と[貢献ガイド](../C
 
 ## Step 15 — npm 配布と CLI の基盤（実装・ローカル検証完了）
 
-`add-npm-cli` で初期化と静的プレビューに対応した。Linux の Node.js 24 で [npm 配布物の検証](npm-cli.md)を行い、リポジトリ外での初期化、設定・CSS の反映、失敗時の出力保持を確認した。レジストリへの公開は Step 20 で行う。
+[add-npm-cli](../openspec/changes/archive/2027-01-01-add-npm-cli/proposal.md) で初期化と静的プレビューに対応した。Linux の Node.js 24 で [npm 配布物の検証](npm-cli.md)を行い、リポジトリ外での初期化、設定・CSS の反映、失敗時の出力保持を確認した。レジストリへの公開は Step 20 で行う。
 
 ## Step 7 — 運用面の改善（完了）
 
