@@ -1,12 +1,12 @@
 # RssSpool ロードマップ
 
-現在地：Step 19.5 の各回 URL と移行支援を実装し、Cloudflare 実機での検証と撤去を完了した。v1.0 公開判断と npm / tag / GitHub Release は Step 20 に残る。
+現在地：Step 19.5 のアーカイブとマージを完了し、Step 20（`publish-v1-release`）を提案中。v1.0 公開判断と npm / tag / GitHub Release は Step 20 で実施する。
 
 ## v1.0 公開までの残作業
 
 | Step | Change | 完了の目安 |
 |---|---|---|
-| 20 | `publish-v1-release` | 残るリスク、配布内容、権限を確認し、公開判断後に npm、タグ、GitHub Release を公開して導入を確認する |
+| 20（提案中） | [`publish-v1-release`](../openspec/changes/publish-v1-release/proposal.md) | 残るリスク、配布内容、権限を確認し、公開判断後に npm、タグ、GitHub Release を公開して導入を確認する |
 
 [v1.0 の導入方針](decisions/0007-deployment-and-configuration.md)では、利用者による `cf` や Wrangler の個別導入・直接操作を不要とする。Step 16 で新規環境での SQLite 付き DO の作成と再デプロイを検証した。v1.0 未満の開発版からの移行は公開条件に含めない。
 
