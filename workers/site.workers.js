@@ -2936,3 +2936,44 @@ it("10001 以外の書き込みエラーは初回・再試行中とも即座に�
   expect(logs.filter((entry) => entry.data.event === "gc_failed")).toHaveLength(1);
   expect(await (await get("/")).text()).toContain("削除確認");
 });
+
+it("通常閲覧では DO を呼ばず、GET /publish は認証付き読み取り専用で buildId 不一致の公開要求を 412 で拒否する", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(feed("配信回")));
+  expect((await publish()).status).toBe(200);
+
+  const unauthStatus = await worker.fetch(new Request(`${origin}/publish`, { method: "GET" }), bindings);
+  expect(unauthStatus.status).toBe(404);
+
+  const wrongAuthStatus = await worker.fetch(
+    new Request(`${origin}/publish`, { method: "GET", headers: { authorization: "Bearer wrong" } }),
+    bindings
+  );
+  expect(wrongAuthStatus.status).toBe(401);
+
+  const authStatus = await worker.fetch(
+    new Request(`${origin}/publish`, { method: "GET", headers: { authorization: "Bearer local-test" } }),
+    bindings
+  );
+  expect(authStatus.status).toBe(200);
+  expect(await authStatus.json()).toEqual({ workerBuildId: null, publisherBuildId: null });
+
+  const mismatchPost = await worker.fetch(
+    new Request(`${origin}/publish`, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer local-test",
+        "x-rssspool-build-id": "expected-new-build-id",
+      },
+    }),
+    bindings
+  );
+  expect(mismatchPost.status).toBe(412);
+
+  const doSpy = vi.spyOn(bindings.PUBLISHER, "getByName");
+  expect((await get("/")).status).toBe(200);
+  expect((await get("/style.css")).status).toBe(200);
+  const homeHtml = await (await get("/")).text();
+  const episodePath = homeHtml.match(/href="(episodes\/[0-9a-f]{32}\.html)"/)[1];
+  expect((await get(`/${episodePath}`)).status).toBe(200);
+  expect(doSpy).not.toHaveBeenCalled();
+});

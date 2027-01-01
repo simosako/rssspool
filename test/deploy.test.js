@@ -61,6 +61,25 @@ async function setupProject(t, { rss = "https://example.com/feed.xml", config = 
   return { root, projectDir, secretDir };
 }
 
+function createReadyPublishFetch(mock, onPost) {
+  return async (url, init = {}) => {
+    const buildId = mock.state.lastBuildId;
+    if (init.method === "GET") {
+      return new Response(
+        JSON.stringify({ workerBuildId: buildId, publisherBuildId: buildId }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }
+    if (onPost) {
+      return onPost(url, init, buildId);
+    }
+    return new Response("公開しました。", {
+      status: 200,
+      headers: buildId ? { "x-rssspool-build-id": buildId } : {},
+    });
+  };
+}
+
 function createMockCloudflare(initial = {}) {
   const state = {
     authenticated: initial.authenticated ?? true,
@@ -80,6 +99,7 @@ function createMockCloudflare(initial = {}) {
     calls: [],
     lastBuildConfig: null,
     lastBuildFiles: null,
+    lastBuildId: null,
     lastSecretsPayload: null,
   };
 
@@ -196,6 +216,8 @@ function createMockCloudflare(initial = {}) {
       const bundleDir = join(options.cwd, ".cloudflare", "output", "v1", "workers", "default", "bundle");
       const workerConfig = JSON.parse(await readFile(workerConfigPath, "utf8"));
       const indexJs = await readFile(join(bundleDir, "index.js"), "utf8");
+      const buildIdMatch = indexJs.match(/buildId\s*=\s*"([0-9a-f-]{36})"/i);
+      state.lastBuildId = buildIdMatch ? buildIdMatch[1] : null;
       state.lastBuildConfig = workerConfig;
       state.lastBuildFiles = {
         indexJs,
@@ -416,11 +438,55 @@ test("buildWorkerBundle は node_modules を書き換えずに設定と CSS を�
 
     const mf = await createMiniflareFromPrebuilt(bundle, "prebuilt-verify-secret-token");
     try {
+      const unauthStatus = await mf.dispatchFetch("https://podcast.example.com/publish", { method: "GET" });
+      assert.equal(unauthStatus.status, 404);
+      assert.ok(!(await unauthStatus.text()).includes(bundle.buildId));
+
+      const wrongAuthStatus = await mf.dispatchFetch("https://podcast.example.com/publish", {
+        method: "GET",
+        headers: { authorization: "Bearer wrong-token" },
+      });
+      assert.equal(wrongAuthStatus.status, 401);
+      assert.ok(!(await wrongAuthStatus.text()).includes(bundle.buildId));
+
+      const authStatus = await mf.dispatchFetch("https://podcast.example.com/publish", {
+        method: "GET",
+        headers: { authorization: "Bearer prebuilt-verify-secret-token" },
+      });
+      assert.equal(authStatus.status, 200);
+      assert.deepEqual(await authStatus.json(), {
+        workerBuildId: bundle.buildId,
+        publisherBuildId: bundle.buildId,
+      });
+
+      const homeBeforePublish = await mf.dispatchFetch("https://podcast.example.com/");
+      assert.equal(homeBeforePublish.status, 404);
+
+      const mismatchRes = await mf.dispatchFetch("https://podcast.example.com/publish", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer prebuilt-verify-secret-token",
+          "x-rssspool-build-id": "00000000-0000-4000-8000-000000000000",
+        },
+      });
+      assert.equal(mismatchRes.status, 412);
+      assert.equal((await mf.dispatchFetch("https://podcast.example.com/")).status, 404);
+
       const pubRes = await mf.dispatchFetch("https://podcast.example.com/publish", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer prebuilt-verify-secret-token",
+          "x-rssspool-build-id": bundle.buildId,
+        },
+      });
+      assert.equal(pubRes.status, 200, await pubRes.text());
+      assert.equal(pubRes.headers.get("x-rssspool-build-id"), bundle.buildId);
+
+      const syncRes = await mf.dispatchFetch("https://podcast.example.com/publish", {
         method: "POST",
         headers: { authorization: "Bearer prebuilt-verify-secret-token" },
       });
-      assert.equal(pubRes.status, 200, await pubRes.text());
+      assert.equal(syncRes.status, 200);
 
       const homeRes = await mf.dispatchFetch("https://podcast.example.com/");
       assert.equal(homeRes.status, 200);
@@ -469,12 +535,16 @@ test("buildWorkerBundle は node_modules を書き換えずに設定と CSS を�
     baseCss: customInputs.baseCss,
     version: "1.0.0",
   });
+  assert.notEqual(customBundle.buildId, bundle.buildId);
   try {
     const mf = await createMiniflareFromPrebuilt(customBundle, "prebuilt-verify-secret-token");
     try {
       const pubRes = await mf.dispatchFetch("https://podcast.example.com/publish", {
         method: "POST",
-        headers: { authorization: "Bearer prebuilt-verify-secret-token" },
+        headers: {
+          authorization: "Bearer prebuilt-verify-secret-token",
+          "x-rssspool-build-id": customBundle.buildId,
+        },
       });
       assert.equal(pubRes.status, 200, await pubRes.text());
 
@@ -644,10 +714,13 @@ test("対話 deploy は未認証からログイン・アカウント選択・費
       stdout: tty.stdout,
       stderr: err.stream,
       cfRunner: mock.runner,
-      fetchImpl: async (url, init) => {
+      fetchImpl: createReadyPublishFetch(mock, (url, init, buildId) => {
         requests.push({ url, init });
-        return new Response("公開しました。", { status: 200 });
-      },
+        return new Response("公開しました。", {
+          status: 200,
+          headers: { "x-rssspool-build-id": buildId },
+        });
+      }),
     });
     assert.equal(code, 0, err.text());
     assert.equal(mock.state.buckets.size, 1);
@@ -655,6 +728,7 @@ test("対話 deploy は未認証からログイン・アカウント選択・費
     assert.equal(requests.length, 1);
     assert.equal(requests[0].url, "https://show.podcast.test/publish");
     assert.equal(requests[0].init.redirect, "manual");
+    assert.equal(requests[0].init.headers["x-rssspool-build-id"], mock.state.lastBuildId);
     const deployedState = await readDeployState(projectDir);
     assert.equal(deployedState.status, "valid");
     assert.equal(deployedState.state.hostname, "show.podcast.test");
@@ -852,7 +926,7 @@ test("途中失敗の記録と再開、同一版の再デプロイ、秘密ロ�
       stdout: out.stream,
       stderr: err.stream,
       cfRunner: mock.runner,
-      fetchImpl: async () => new Response("公開しました。", { status: 200 }),
+      fetchImpl: createReadyPublishFetch(mock),
     });
     assert.equal(code, 0, err.text());
     assert.match(out.text(), /Publication complete: https:\/\/podcast\.example\.com\//);
@@ -875,10 +949,10 @@ test("途中失敗の記録と再開、同一版の再デプロイ、秘密ロ�
       stdout: out.stream,
       stderr: err.stream,
       cfRunner: mock.runner,
-      fetchImpl: async (_, init) => {
+      fetchImpl: createReadyPublishFetch(mock, (_, init, buildId) => {
         assert.equal(init.headers.authorization, `Bearer ${firstToken}`);
-        return new Response("公開しました。", { status: 200 });
-      },
+        return new Response("公開しました。", { status: 200, headers: { "x-rssspool-build-id": buildId } });
+      }),
     });
     assert.equal(code, 0, err.text());
     const deployCall = mock.state.calls.filter((c) => c.args[0] === "deploy")[deployCallsBefore];
@@ -898,12 +972,12 @@ test("途中失敗の記録と再開、同一版の再デプロイ、秘密ロ�
       stdout: out.stream,
       stderr: err.stream,
       cfRunner: mock.runner,
-      fetchImpl: async (_, init) => {
+      fetchImpl: createReadyPublishFetch(mock, async (_, init, buildId) => {
         const nextToken = await readLocalPublishSecret(stateAfterFirst.state, env);
         assert.notEqual(nextToken, firstToken);
         assert.equal(init.headers.authorization, `Bearer ${nextToken}`);
-        return new Response("公開しました。", { status: 200 });
-      },
+        return new Response("公開しました。", { status: 200, headers: { "x-rssspool-build-id": buildId } });
+      }),
     });
     assert.equal(code, 0, err.text());
   }
@@ -964,7 +1038,7 @@ test("レビュー指摘①: R2 非公開確認の失敗・not_found・予期し
       stdout: out.stream,
       stderr: err.stream,
       cfRunner: mock.runner,
-      fetchImpl: async () => new Response("公開しました。", { status: 200 }),
+      fetchImpl: createReadyPublishFetch(mock),
     });
     assert.equal(code, 0, err.text());
   }
@@ -1167,7 +1241,7 @@ test("レビュー指摘③: AAAA 100:: のみや未照合 origin_worker_id、cu
       stdout: out.stream,
       stderr: err.stream,
       cfRunner: mock.runner,
-      fetchImpl: async () => new Response("公開しました。", { status: 200 }),
+      fetchImpl: createReadyPublishFetch(mock),
     });
     assert.equal(code, 0, err.text());
   }
@@ -1299,7 +1373,7 @@ test("レビュー指摘③: AAAA 100:: のみや未照合 origin_worker_id、cu
       stdout: out.stream,
       stderr: err.stream,
       cfRunner: mock.runner,
-      fetchImpl: async () => new Response("公開しました。", { status: 200 }),
+      fetchImpl: createReadyPublishFetch(mock),
     });
     assert.equal(code, 0, err.text());
   }
@@ -1353,7 +1427,7 @@ test("レビュー指摘④: sync の環境変数トークンはプロジェク�
       stdout: out.stream,
       stderr: err.stream,
       cfRunner: mock.runner,
-      fetchImpl: async () => new Response("公開しました。", { status: 200 }),
+      fetchImpl: createReadyPublishFetch(mock),
     });
     assert.equal(code, 0, err.text());
   }
@@ -1452,7 +1526,7 @@ test("レビュー指摘⑤: トークン再発行デプロイが失敗しても
       stdout: out.stream,
       stderr: err.stream,
       cfRunner: mock.runner,
-      fetchImpl: async () => new Response("公開しました。", { status: 200 }),
+      fetchImpl: createReadyPublishFetch(mock),
     });
     assert.equal(code, 0, err.text());
   }
@@ -1540,7 +1614,7 @@ test("sync は宛先照合・転送拒否・秘密保護・200/202/409/401/422/5
       stdout: out.stream,
       stderr: err.stream,
       cfRunner: mock.runner,
-      fetchImpl: async () => new Response("公開しました。", { status: 200 }),
+      fetchImpl: createReadyPublishFetch(mock),
     });
     assert.equal(code, 0, err.text());
   }
@@ -1645,6 +1719,7 @@ test("sync は宛先照合・転送拒否・秘密保護・200/202/409/401/422/5
     });
     assert.notEqual(code, 0, `status ${item.status}`);
     assert.match(err.text(), item.pattern, `status ${item.status}`);
+    if (item.status === 401) assert.match(err.text(), /npm run sync.*--rotate-publish-token/);
     assert.ok(!out.text().includes("Publication complete"));
     assert.ok(!err.text().includes(storedSecret));
     assert.ok(!err.text().includes(apiToken));
@@ -1728,7 +1803,7 @@ test("公開済み R2 バケットや不完全な状態ファイルは上書き�
       stdout: out.stream,
       stderr: err.stream,
       cfRunner: mock.runner,
-      fetchImpl: async () => new Response("公開しました。", { status: 200 }),
+      fetchImpl: createReadyPublishFetch(mock),
     });
     assert.equal(code, 0, err.text());
   }
@@ -1806,10 +1881,10 @@ test("環境入力の RSSSPOOL_PUBLISH_TOKEN はローカル秘密を保存せ�
       stdout: out.stream,
       stderr: err.stream,
       cfRunner: mock.runner,
-      fetchImpl: async (_, init) => {
+      fetchImpl: createReadyPublishFetch(mock, (_, init, buildId) => {
         assert.equal(init.headers.authorization, `Bearer ${envSecret}`);
-        return new Response("公開しました。", { status: 200 });
-      },
+        return new Response("公開しました。", { status: 200, headers: { "x-rssspool-build-id": buildId } });
+      }),
     });
     assert.equal(code, 0, err.text());
     assert.equal(mock.state.lastSecretsPayload.PUBLISH_TOKEN, envSecret);
@@ -1853,5 +1928,240 @@ test("環境入力の RSSSPOOL_PUBLISH_TOKEN はローカル秘密を保存せ�
     });
     assert.equal(dryRunCode, 0, err.text());
     assert.match(out.text(), /Dry-run build and cf validation succeeded/);
+  }
+});
+
+test("deploy は伝播中の旧 Worker・旧 DO・旧シークレットに対して成功と誤報せず、待機確認・不一致拒否・タイムアウト案内を行う", async (t) => {
+  const { projectDir, secretDir } = await setupProject(t, {
+    config: { title: "Propagation Show" },
+    css: "body { color: #111; }\n",
+  });
+  const env = {
+    CLOUDFLARE_API_TOKEN: "cf-secret-api-token-prop-guard",
+    CLOUDFLARE_ACCOUNT_ID: "acc-1",
+    RSSSPOOL_SECRET_DIR: secretDir,
+    CI: "1",
+  };
+  const mock = createMockCloudflare();
+
+  {
+    let clock = 0;
+    let getCalls = 0;
+    let postCalls = 0;
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      readinessTimeoutMs: 10_000,
+      readinessIntervalMs: 1_000,
+      nowImpl: () => clock,
+      sleepImpl: async (ms) => {
+        clock += ms;
+      },
+      fetchImpl: async (url, init = {}) => {
+        const expected = mock.state.lastBuildId;
+        assert.equal(init.redirect, "manual");
+        if (init.method === "GET") {
+          getCalls++;
+          if (getCalls === 1) {
+            return new Response(JSON.stringify({ workerBuildId: "old-w", publisherBuildId: "old-do" }), { status: 200 });
+          }
+          if (getCalls === 2) {
+            return new Response(JSON.stringify({ workerBuildId: expected, publisherBuildId: "old-do" }), { status: 200 });
+          }
+          return new Response(JSON.stringify({ workerBuildId: expected, publisherBuildId: expected }), { status: 200 });
+        }
+        postCalls++;
+        assert.equal(init.headers["x-rssspool-build-id"], expected);
+        return new Response("公開しました。", { status: 200, headers: { "x-rssspool-build-id": expected } });
+      },
+    });
+    assert.equal(code, 0, err.text());
+    assert.equal(getCalls, 3);
+    assert.equal(postCalls, 1);
+    assert.match(out.text(), /Publication complete/);
+  }
+
+  {
+    let clock = 0;
+    let getCalls = 0;
+    let postCalls = 0;
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes", "--rotate-publish-token"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      readinessTimeoutMs: 10_000,
+      readinessIntervalMs: 1_000,
+      nowImpl: () => clock,
+      sleepImpl: async (ms) => {
+        clock += ms;
+      },
+      fetchImpl: async (_, init = {}) => {
+        const expected = mock.state.lastBuildId;
+        if (init.method === "GET") {
+          getCalls++;
+          if (getCalls <= 2) {
+            return new Response("認証に失敗しました。", { status: 401 });
+          }
+          return new Response(JSON.stringify({ workerBuildId: expected, publisherBuildId: expected }), { status: 200 });
+        }
+        postCalls++;
+        return new Response("公開しました。", { status: 200, headers: { "x-rssspool-build-id": expected } });
+      },
+    });
+    assert.equal(code, 0, err.text());
+    assert.equal(getCalls, 3);
+    assert.equal(postCalls, 1);
+  }
+
+  {
+    let clock = 0;
+    let postCalls = 0;
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      readinessTimeoutMs: 3_000,
+      readinessIntervalMs: 1_000,
+      nowImpl: () => clock,
+      sleepImpl: async (ms) => {
+        clock += ms;
+      },
+      fetchImpl: async (_, init = {}) => {
+        const expected = mock.state.lastBuildId;
+        if (init.method === "GET") {
+          return new Response(JSON.stringify({ workerBuildId: expected, publisherBuildId: "stuck-old-do" }), { status: 200 });
+        }
+        postCalls++;
+        return new Response("公開しました。", { status: 200, headers: { "x-rssspool-build-id": expected } });
+      },
+    });
+    assert.notEqual(code, 0);
+    assert.equal(postCalls, 0);
+    assert.ok(!out.text().includes("Publication complete"));
+    assert.match(err.text(), /Publisher Durable Object is still running an older build/);
+    assert.match(err.text(), /npm run sync/);
+  }
+
+  {
+    let clock = 0;
+    let getCalls = 0;
+    let postCalls = 0;
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      readinessTimeoutMs: 5_000,
+      readinessIntervalMs: 1_000,
+      nowImpl: () => clock,
+      sleepImpl: async (ms) => {
+        clock += ms;
+      },
+      fetchImpl: async (_, init = {}) => {
+        if (init.method === "GET") {
+          getCalls++;
+          return new Response("", { status: 302, headers: { location: "https://evil.example.net/steal" } });
+        }
+        postCalls++;
+        return new Response("ok", { status: 200 });
+      },
+    });
+    assert.notEqual(code, 0);
+    assert.equal(getCalls, 1);
+    assert.equal(postCalls, 0);
+    assert.match(err.text(), /redirect/i);
+  }
+
+  {
+    let postCalls = 0;
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      readinessTimeoutMs: 1_000,
+      readinessIntervalMs: 100,
+      fetchImpl: async (_, init = {}) => {
+        const expected = mock.state.lastBuildId;
+        if (init.method === "GET") {
+          return new Response(JSON.stringify({ workerBuildId: expected, publisherBuildId: expected }), { status: 200 });
+        }
+        postCalls++;
+        return new Response("新しいビルドの反映待ちです。", { status: 412 });
+      },
+    });
+    assert.notEqual(code, 0);
+    assert.equal(postCalls, 1);
+    assert.ok(!out.text().includes("Publication complete"));
+    assert.match(err.text(), /HTTP 412/);
+    assert.match(err.text(), /npm run sync/);
+  }
+
+  {
+    let postCalls = 0;
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      readinessTimeoutMs: 1_000,
+      readinessIntervalMs: 100,
+      fetchImpl: async (_, init = {}) => {
+        const expected = mock.state.lastBuildId;
+        if (init.method === "GET") {
+          return new Response(JSON.stringify({ workerBuildId: expected, publisherBuildId: expected }), { status: 200 });
+        }
+        postCalls++;
+        return new Response("公開しました。", { status: 200 });
+      },
+    });
+    assert.notEqual(code, 0);
+    assert.equal(postCalls, 1);
+    assert.ok(!out.text().includes("Publication complete"));
+    assert.match(err.text(), /did not confirm the newly deployed build identifier/);
+    assert.match(err.text(), /npm run sync/);
+  }
+
+  {
+    let methods = [];
+    let sentBuildHeader = null;
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["sync"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      fetchImpl: async (_, init = {}) => {
+        methods.push(init.method);
+        sentBuildHeader = init.headers?.["x-rssspool-build-id"] ?? null;
+        return new Response("公開しました。", { status: 200 });
+      },
+    });
+    assert.equal(code, 0, err.text());
+    assert.deepEqual(methods, ["POST"]);
+    assert.equal(sentBuildHeader, null);
   }
 });

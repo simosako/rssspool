@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -83,6 +84,7 @@ export async function buildWorkerBundle({
   customCss,
   baseCss,
   version,
+  buildId = randomUUID(),
 }) {
   const buildDir = await mkdtemp(join(cwd, ".rssspool-build-"));
   const cleanup = () => rm(buildDir, { recursive: true, force: true });
@@ -144,9 +146,10 @@ export async function buildWorkerBundle({
       'import css from "./style.css";',
       'import config from "./site-config.json";',
       'import custom from "./custom.css";',
-      `import { createPublisher, worker } from ${JSON.stringify(workerCorePath)};`,
-      "export const Publisher = createPublisher({ config, custom, css });",
-      "export default worker;",
+      `import { createPublisher, createWorker } from ${JSON.stringify(workerCorePath)};`,
+      `const buildId = ${JSON.stringify(buildId)};`,
+      "export const Publisher = createPublisher({ config, custom, css, buildId });",
+      "export default createWorker({ buildId });",
       "",
     ].join("\n");
 
@@ -170,7 +173,7 @@ export async function buildWorkerBundle({
       logLevel: "silent",
     });
 
-    return { buildDir, outputRoot, bundleDir, workerConfig, cleanup };
+    return { buildDir, outputRoot, bundleDir, workerConfig, buildId, cleanup };
   } catch (error) {
     await cleanup();
     throw error;

@@ -249,6 +249,10 @@ export async function runCli(
     stderr = process.stderr,
     cfRunner,
     fetchImpl,
+    readinessTimeoutMs,
+    readinessIntervalMs,
+    sleepImpl,
+    nowImpl,
   } = {}
 ) {
   if (!argv.length) {
@@ -383,6 +387,10 @@ export async function runCli(
         stderr,
         cfRunner,
         fetchImpl,
+        ...(readinessTimeoutMs !== undefined ? { readinessTimeoutMs } : {}),
+        ...(readinessIntervalMs !== undefined ? { readinessIntervalMs } : {}),
+        ...(sleepImpl !== undefined ? { sleepImpl } : {}),
+        ...(nowImpl !== undefined ? { nowImpl } : {}),
       });
     }
     if (command === "sync") {

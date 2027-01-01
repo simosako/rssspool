@@ -30,11 +30,12 @@ function logGc(event, version, stage, extra = {}) {
   else console.log(message);
 }
 
-export function createPublisher({ config, custom, css }) {
+export function createPublisher({ config, custom, css, buildId = null }) {
   return class Publisher extends DurableObject {
     publishing = false;
     config = config;
     custom = custom;
+    buildId = buildId;
     format = 2;
     htmlFormat = htmlFormat;
     url = this.env.RSS_URL;
@@ -368,7 +369,12 @@ export function createPublisher({ config, custom, css }) {
       }
     }
 
-    publish(force = true) {
+    getBuildId() {
+      return this.buildId;
+    }
+
+    publish(force = true, options = {}) {
+      if (options?.expectedBuildId && this.buildId !== options.expectedBuildId) return 412;
       return this.#run(force ? "manual" : "cron");
     }
 
@@ -517,8 +523,8 @@ function digest(value) {
   return crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
 }
 
-function reply(status, body) {
-  return new Response(body, { status, headers: { "cache-control": "no-store" } });
+function reply(status, body, extraHeaders = {}) {
+  return new Response(body, { status, headers: { "cache-control": "no-store", ...extraHeaders } });
 }
 
 async function resolveFromCurrent(bucket, current, path) {
@@ -557,40 +563,84 @@ async function serve(request, bucket, pathname) {
   });
 }
 
-async function publish(request, env) {
+async function verifyPublishAuth(request, env) {
   if (!env.PUBLISH_TOKEN) return reply(503, "公開用トークンが未設定です。");
   const supplied = await digest(request.headers.get("authorization") ?? "");
   const expected = await digest(`Bearer ${env.PUBLISH_TOKEN}`);
   if (!crypto.subtle.timingSafeEqual(supplied, expected)) return reply(401, "認証に失敗しました。");
-  try {
-    const status = await env.PUBLISHER.getByName("show").publish();
-    if (status.status === 202) {
-      return reply(202, `公開処理中です。公開サイトと Worker のログで完了を確認してください。照合用 ID: ${status.version}`);
-    }
-    if (status === 409) return reply(409, "公開処理中です。");
-    if (status === 422) return reply(422, "rssspool.json の設定が不正です。Worker のログを確認してください。");
-    if (status === 200 || status === 204) return reply(200, "公開しました。");
-  } catch {
-    console.error(JSON.stringify({ event: "publisher_rpc_failed" }));
-  }
-  return reply(502, "公開に失敗しました。");
+  return null;
 }
 
-export const worker = {
-  async scheduled(controller, env) {
+export function createWorker({ buildId = null } = {}) {
+  async function publishStatus(request, env) {
+    const authError = await verifyPublishAuth(request, env);
+    if (authError) return authError;
     try {
-      const status = await env.PUBLISHER.getByName("show").publish(false);
-      if (status === 200 || status.status === 202 || status === 204 || status === 409) return;
+      const publisherBuildId = await env.PUBLISHER.getByName("show").getBuildId();
+      return reply(
+        200,
+        JSON.stringify({ workerBuildId: buildId, publisherBuildId }),
+        { "content-type": "application/json; charset=utf-8" }
+      );
     } catch {
       console.error(JSON.stringify({ event: "publisher_rpc_failed" }));
     }
-    throw new Error("scheduled_publication_failed");
-  },
+    return reply(502, "公開状態の確認に失敗しました。");
+  }
 
-  async fetch(request, env) {
-    const { pathname } = new URL(request.url);
-    if (pathname === "/publish" && request.method === "POST") return publish(request, env);
-    if (request.method === "GET" || request.method === "HEAD") return serve(request, env.SITE, pathname);
-    return reply(404, "Not Found");
-  },
-};
+  async function publish(request, env) {
+    const authError = await verifyPublishAuth(request, env);
+    if (authError) return authError;
+    const expectedBuildId = request.headers.get("x-rssspool-build-id");
+    if (expectedBuildId !== null && (!buildId || buildId !== expectedBuildId)) {
+      return reply(412, "新しいビルドの反映待ちです。しばらく待ってから npm run sync を実行してください。");
+    }
+    try {
+      const stub = env.PUBLISHER.getByName("show");
+      const status = expectedBuildId !== null
+        ? await stub.publish(true, { expectedBuildId })
+        : await stub.publish();
+      const buildHeaders = buildId ? { "x-rssspool-build-id": buildId } : {};
+      if (status === 412) {
+        return reply(412, "新しいビルドの反映待ちです。しばらく待ってから npm run sync を実行してください。");
+      }
+      if (status.status === 202) {
+        return reply(
+          202,
+          `公開処理中です。公開サイトと Worker のログで完了を確認してください。照合用 ID: ${status.version}`,
+          buildHeaders
+        );
+      }
+      if (status === 409) return reply(409, "公開処理中です。");
+      if (status === 422) return reply(422, "rssspool.json の設定が不正です。Worker のログを確認してください。");
+      if (status === 200 || status === 204) return reply(200, "公開しました。", buildHeaders);
+    } catch {
+      console.error(JSON.stringify({ event: "publisher_rpc_failed" }));
+    }
+    return reply(502, "公開に失敗しました。");
+  }
+
+  return {
+    async scheduled(controller, env) {
+      try {
+        const status = await env.PUBLISHER.getByName("show").publish(false);
+        if (status === 200 || status.status === 202 || status === 204 || status === 409) return;
+      } catch {
+        console.error(JSON.stringify({ event: "publisher_rpc_failed" }));
+      }
+      throw new Error("scheduled_publication_failed");
+    },
+
+    async fetch(request, env) {
+      const { pathname } = new URL(request.url);
+      if (pathname === "/publish" && request.method === "POST") return publish(request, env);
+      if (pathname === "/publish" && request.method === "GET" && request.headers.has("authorization")) {
+        return publishStatus(request, env);
+      }
+      if (request.method === "GET" || request.method === "HEAD") return serve(request, env.SITE, pathname);
+      return reply(404, "Not Found");
+    },
+  };
+}
+
+export const worker = createWorker();

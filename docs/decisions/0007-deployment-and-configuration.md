@@ -74,7 +74,7 @@ Node.js 24.24.0 / npm 11.21.3（Linux）の独立環境でローカル導入し�
   - `worker.config.json`: `name`、`compatibilityDate: "2026-12-28"`、`workersDev: false`、`previewUrls: false`、`domains: [hostname]`、`triggers: [{ type: "scheduled", schedule: "*/15 * * * *" }]`、`observability: { enabled: true, traces: { enabled: true } }`
   - `env`: `RSS_URL`（`type: "text"`）、`PUBLISHER`（`type: "durable-object"`、`exportName: "Publisher"`）、`SITE`（`type: "r2"`）
   - `exports`: `Publisher: { type: "durable-object", state: "created", storage: "sqlite" }`（宣言的 SQLite DO 定義）
-  - `manifest`（`type: "complete"`）: `index.js`（`esm`、`src/worker-core.js` と依存および検証済み `rssspool.json`・`custom.css`・`src/style.css` を `esbuild` の `json` / `text` loader で単一バンドルにインライン化、`cloudflare:workers` のみ external 指定）。外部の `json` / `text` モジュール種別に依存しないため、Cloudflare 実環境でも設定オブジェクトと CSS 文字列の型が確実に保たれる。
+  - `manifest`（`type: "complete"`）: `index.js`（`esm`、`src/worker-core.js` と依存および検証済み `rssspool.json`・`custom.css`・`src/style.css` とビルドごとのランダムな非秘密識別子 `buildId` を `esbuild` の `json` / `text` loader で単一バンドルにインライン化、`cloudflare:workers` のみ external 指定）。外部の `json` / `text` モジュール種別に依存しないため、Cloudflare 実環境でも設定オブジェクトと CSS 文字列の型が確実に保たれ、deploy 後の認証付き読み取り専用 `GET /publish` と `POST /publish` の `x-rssspool-build-id` 照合により伝播中の旧 Worker・旧 DO への誤公開を防げる。
   - `PUBLISH_TOKEN`: `cf deploy` は既存シークレットを保持（`keepSecrets: true`）する。初回または明示的な再登録時は権限 `0600` の一時 JSON ファイルを `--secrets-file` で渡し、コマンドライン引数へ秘密を含めない。
 - **認証方式と必要権限**:
   - 対話利用では `cf auth login`（OAuth）、非対話利用では環境変数 `CLOUDFLARE_API_TOKEN` と `CLOUDFLARE_ACCOUNT_ID` を使用する。認証状態は `cf auth whoami --json -q`（stdout が JSON、stderr は無加工転送しない）で確認する。

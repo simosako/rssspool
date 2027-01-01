@@ -20,6 +20,8 @@ import {
 
 const stateDirectoryName = ".rssspool-state";
 const stateFileName = "deploy.json";
+const defaultReadinessTimeoutMs = 75_000;
+const defaultReadinessIntervalMs = 2_000;
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ipv4Pattern = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 const hostnameLabelPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -154,6 +156,7 @@ export async function writeDeployState(cwd, state) {
     workerId: isNonEmptyString(state.workerId) ? state.workerId : null,
     workerCreatedOn: isNonEmptyString(state.workerCreatedOn) ? state.workerCreatedOn : null,
     customDomainId: isNonEmptyString(state.customDomainId) ? state.customDomainId : null,
+    buildId: isNonEmptyString(state.buildId) ? state.buildId : null,
     secretRegistered: Boolean(state.secretRegistered),
     stage: state.stage ?? "planned",
     rssspoolVersion: state.rssspoolVersion ?? null,
@@ -1377,10 +1380,133 @@ export async function runDoctor({
   return report.ok ? 0 : 1;
 }
 
+function defaultSleep(ms) {
+  return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
+}
+
+export async function waitForBuildPropagation({
+  hostname,
+  token,
+  apiToken,
+  expectedBuildId,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = defaultReadinessTimeoutMs,
+  intervalMs = defaultReadinessIntervalMs,
+  sleepImpl = defaultSleep,
+  nowImpl = Date.now,
+  stdout = process.stdout,
+  stderr = process.stderr,
+} = {}) {
+  const normalizedHost = validateHostname(hostname);
+  if (!isNonEmptyString(token)) {
+    writeLine(stderr, "Manual publish token is missing. Refusing to send an unauthenticated readiness request.");
+    return { ok: false, code: 1, reason: "missing_token" };
+  }
+  if (apiToken && token === apiToken) {
+    writeLine(stderr, "Refusing to use CLOUDFLARE_API_TOKEN as the manual publish token.");
+    return { ok: false, code: 1, reason: "token_confusion" };
+  }
+  if (!isNonEmptyString(expectedBuildId)) {
+    writeLine(stderr, "Build identifier is missing for propagation check.");
+    return { ok: false, code: 1, reason: "missing_build_id" };
+  }
+
+  const endpoint = `https://${normalizedHost}/publish`;
+  const deadline = nowImpl() + Math.max(0, timeoutMs);
+  let lastReason = "propagation_timeout";
+  let lastDetail = "The deployed Worker and Publisher Durable Object did not report the new build within the timeout.";
+  let notifiedWaiting = false;
+
+  while (true) {
+    let response;
+    try {
+      response = await fetchImpl(endpoint, {
+        method: "GET",
+        headers: { authorization: `Bearer ${token}` },
+        redirect: "manual",
+      });
+    } catch (error) {
+      const safeError = redactText(error?.message ?? "Network error", [token, apiToken]);
+      lastReason = "network_error";
+      lastDetail = `Readiness check to ${endpoint} did not complete (${safeError}). If this is the first deploy, TLS certificate propagation may still be in progress.`;
+      const remaining = deadline - nowImpl();
+      if (remaining <= 0) {
+        writeLine(stderr, lastDetail);
+        writeLine(stderr, `Next step: Verify https://${normalizedHost}/ and Worker logs, then run "npm run sync" once the domain responds.`);
+        return { ok: false, code: 1, reason: "network_error" };
+      }
+      if (!notifiedWaiting) {
+        writeLine(stdout, `Waiting for https://${normalizedHost}/ to serve the new build...`);
+        notifiedWaiting = true;
+      }
+      await sleepImpl(Math.min(intervalMs, remaining));
+      continue;
+    }
+
+    if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
+      writeLine(stderr, `Readiness check to ${endpoint} received a redirect (HTTP ${response.status || "3xx"}) and was refused to protect PUBLISH_TOKEN.`);
+      writeLine(stderr, "Next step: Verify your custom domain DNS and Cloudflare SSL/TLS redirect rules, then retry.");
+      return { ok: false, code: 1, reason: "redirect_refused" };
+    }
+
+    if (response.status === 403) {
+      writeLine(stderr, "Readiness check was rejected (HTTP 403).");
+      writeLine(stderr, `Next step: Check access rules on https://${normalizedHost}/ and retry with "npm run sync".`);
+      return { ok: false, code: 1, reason: "auth_rejected" };
+    }
+
+    if (response.status === 200) {
+      let payload = null;
+      try {
+        payload = await response.json();
+      } catch {
+        payload = null;
+      }
+      const workerReady = payload?.workerBuildId === expectedBuildId;
+      const publisherReady = payload?.publisherBuildId === expectedBuildId;
+      if (workerReady && publisherReady) {
+        return { ok: true, code: 0 };
+      }
+      lastReason = "stale_build";
+      if (!workerReady && !publisherReady) {
+        lastDetail = "Both Worker and Publisher Durable Object are still serving an older build.";
+      } else if (!workerReady) {
+        lastDetail = "The edge Worker is still serving an older build.";
+      } else {
+        lastDetail = "The Publisher Durable Object is still running an older build.";
+      }
+    } else if (response.status === 401 || response.status === 503) {
+      lastReason = "auth_propagating";
+      lastDetail = `Authentication on ${endpoint} returned HTTP ${response.status} while the updated secret or Worker is still propagating.`;
+    } else if (response.status === 404) {
+      lastReason = "old_worker";
+      lastDetail = "An older Worker build without readiness support is still responding.";
+    } else {
+      lastReason = "transient_http";
+      lastDetail = `Readiness check returned HTTP ${response.status} while waiting for the new build to propagate.`;
+    }
+
+    const remaining = deadline - nowImpl();
+    if (remaining <= 0) {
+      writeLine(stderr, `New build did not finish propagating within the wait limit: ${lastDetail}`);
+      writeLine(stderr, "Publication was not triggered against the older build.");
+      writeLine(stderr, 'Next step: Wait briefly for Cloudflare propagation to finish, then run "npm run sync".');
+      return { ok: false, code: 1, reason: lastReason };
+    }
+
+    if (!notifiedWaiting) {
+      writeLine(stdout, `Waiting for the new Worker and Publisher Durable Object build to propagate on https://${normalizedHost}/...`);
+      notifiedWaiting = true;
+    }
+    await sleepImpl(Math.min(intervalMs, remaining));
+  }
+}
+
 export async function executePublishRequest({
   hostname,
   token,
   apiToken,
+  expectedBuildId = null,
   fetchImpl = globalThis.fetch,
   stdout = process.stdout,
   stderr = process.stderr,
@@ -1398,11 +1524,16 @@ export async function executePublishRequest({
   }
 
   const endpoint = `https://${normalizedHost}/publish`;
+  const headers = { authorization: `Bearer ${token}` };
+  if (isNonEmptyString(expectedBuildId)) {
+    headers["x-rssspool-build-id"] = expectedBuildId;
+  }
+
   let response;
   try {
     response = await fetchImpl(endpoint, {
       method: "POST",
-      headers: { authorization: `Bearer ${token}` },
+      headers,
       redirect: "manual",
     });
   } catch (error) {
@@ -1424,6 +1555,23 @@ export async function executePublishRequest({
     bodyText = redactText(await response.text(), [token, apiToken]);
   } catch {
     bodyText = "";
+  }
+
+  if (response.status === 412) {
+    writeLine(stderr, "Publish request reached an older Worker or Publisher Durable Object build (HTTP 412) and was rejected without running publication.");
+    writeLine(stderr, 'Next step: Wait briefly for Cloudflare propagation to complete, then run "npm run sync".');
+    return { ok: false, code: 1, status: 412, reason: "build_mismatch" };
+  }
+
+  if (response.status === 200 || response.status === 202) {
+    if (isNonEmptyString(expectedBuildId)) {
+      const echoedBuildId = response.headers?.get?.("x-rssspool-build-id");
+      if (echoedBuildId !== expectedBuildId) {
+        writeLine(stderr, "Publish response did not confirm the newly deployed build identifier. An older Worker may still be serving.");
+        writeLine(stderr, 'Next step: Wait briefly for Cloudflare propagation to complete, then run "npm run sync" to publish the new changes.');
+        return { ok: false, code: 1, status: response.status, reason: "build_mismatch" };
+      }
+    }
   }
 
   if (response.status === 200) {
@@ -1451,7 +1599,7 @@ export async function executePublishRequest({
 
   if (response.status === 401 || response.status === 403 || response.status === 503) {
     writeLine(stderr, `Publish authentication failed (HTTP ${response.status}).`);
-    writeLine(stderr, 'Next step: Verify RSSSPOOL_PUBLISH_TOKEN matches the Worker secret, or run "npm run deploy -- --rotate-publish-token".');
+    writeLine(stderr, 'After a recent deployment, wait for propagation and retry "npm run sync". If authentication still fails, verify the publish token before rotating it with "npm run deploy -- --rotate-publish-token".');
     return { ok: false, code: 1, status: response.status, reason: "auth_rejected" };
   }
 
@@ -1510,6 +1658,10 @@ export async function runDeploy({
   stderr = process.stderr,
   cfRunner,
   fetchImpl = globalThis.fetch,
+  readinessTimeoutMs = defaultReadinessTimeoutMs,
+  readinessIntervalMs = defaultReadinessIntervalMs,
+  sleepImpl = defaultSleep,
+  nowImpl = Date.now,
 } = {}) {
   const cf = createCfClient({ cwd, env, runner: cfRunner });
   const interactive = Boolean(stdin?.isTTY && stdout?.isTTY && !env.CI);
@@ -1695,6 +1847,7 @@ export async function runDeploy({
   let tempSecrets = null;
   let publishToken = existingToken;
   let generatedLocalTokenToPersist = null;
+  let deployedBuildId = null;
 
   try {
     bundle = await buildWorkerBundle({
@@ -1709,6 +1862,7 @@ export async function runDeploy({
       baseCss: report.projectInputs.baseCss,
       version,
     });
+    deployedBuildId = bundle.buildId;
 
     stage = "ensure_r2";
     if (!preWriteCheck.remote.bucket) {
@@ -1767,6 +1921,7 @@ export async function runDeploy({
       workerId: remoteWorker.id,
       workerCreatedOn: isNonEmptyString(remoteWorker.created_on) ? remoteWorker.created_on : state.workerCreatedOn,
       customDomainId: isNonEmptyString(postDomainCheck.domain?.id) ? postDomainCheck.domain.id : state.customDomainId,
+      buildId: deployedBuildId,
       secretRegistered: true,
       stage: "worker_deployed",
     });
@@ -1790,11 +1945,32 @@ export async function runDeploy({
     if (bundle) await bundle.cleanup();
   }
 
-  writeLine(stdout, `Worker deployed to https://${state.hostname}. Requesting site publication...`);
+  writeLine(stdout, `Worker deployed to https://${state.hostname}. Verifying new build propagation...`);
+  const readiness = await waitForBuildPropagation({
+    hostname: state.hostname,
+    token: publishToken,
+    apiToken: env.CLOUDFLARE_API_TOKEN,
+    expectedBuildId: deployedBuildId,
+    fetchImpl,
+    timeoutMs: readinessTimeoutMs,
+    intervalMs: readinessIntervalMs,
+    sleepImpl,
+    nowImpl,
+    stdout,
+    stderr,
+  });
+
+  if (!readiness.ok) {
+    writeLine(stderr, `Deployed resources: ${createdSummary()}`);
+    return 1;
+  }
+
+  writeLine(stdout, `New build verified on https://${state.hostname}. Requesting site publication...`);
   const publishResult = await executePublishRequest({
     hostname: state.hostname,
     token: publishToken,
     apiToken: env.CLOUDFLARE_API_TOKEN,
+    expectedBuildId: deployedBuildId,
     fetchImpl,
     stdout,
     stderr,
