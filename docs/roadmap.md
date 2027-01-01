@@ -1,18 +1,17 @@
 # RssSpool ロードマップ
 
-現在地：Step 15 まで実装・ローカル検証を完了した。v1.0 公開までの残作業は Step 16〜20。Step 16 は [Cloudflare 導入の簡略化](../openspec/changes/simplify-cloudflare-setup/proposal.md)を提案中。
+現在地：Step 16 まで実装と実機検証を完了した。v1.0 公開までの残作業は Step 17〜20。
 
 ## v1.0 公開までの残作業
 
 | Step | Change | 完了の目安 |
 |---|---|---|
-| 16 | `simplify-cloudflare-setup` | npm 依存の `cf` を内部利用し、認証・公開先・費用の確認、初回公開、再デプロイ、手動同期、設定診断を行える |
 | 17 | `add-localization` | サイトの言語属性と表示、CLI の案内とエラーに英語・日本語で対応し、番組に合わせて表示言語を選べる |
 | 18 | `prepare-public-documentation` | 英語正本と日本語訳で README、Quick Start、設定・料金・更新・復旧・撤去手順、画面例、免責・貢献案内を揃え、ライセンスと報告窓口を確認する |
 | 19 | `verify-public-installation` | Node.js と npm のみ導入済みの環境で、配布物と公開ガイドだけで導入・公開・更新・撤去し、Linux、macOS、Windows での検証範囲を明記する |
 | 20 | `publish-v1-release` | 残るリスク、配布内容、権限を確認し、公開判断後に npm、タグ、GitHub Release を公開して導入を確認する |
 
-[v1.0 の導入方針](decisions/0007-deployment-and-configuration.md)では、利用者による `cf` や Wrangler の個別導入・直接操作を不要とする。Step 16 では新規環境での SQLite 付き DO の作成と再デプロイを検証する。v1.0 未満の開発版からの移行は公開条件に含めない。
+[v1.0 の導入方針](decisions/0007-deployment-and-configuration.md)では、利用者による `cf` や Wrangler の個別導入・直接操作を不要とする。Step 16 で新規環境での SQLite 付き DO の作成と再デプロイを検証した。v1.0 未満の開発版からの移行は公開条件に含めない。
 
 Step 18 のうち、[免責事項](../DISCLAIMER_ja.md)と[貢献ガイド](../CONTRIBUTING_ja.md)は英語正本と日本語訳を作成済み。
 
@@ -24,6 +23,10 @@ Step 18 のうち、[免責事項](../DISCLAIMER_ja.md)と[貢献ガイド](../C
 - CLI は `--lang`、環境変数 `RSSSPOOL_LANG`、OS ロケール、英語の順で決める。ヘルプ、対話、診断、公開操作、エラーを対象とし、CLI の言語だけを変えても公開内容は変えない。
 - 英語を正本とし、日本語の辞書を用意する。翻訳ライブラリは追加しない。RSS が HTTP 304 でも表示言語の変更時は全 HTML を再生成し、変更のない CSS を再利用する。両言語でモバイル表示を検証する。
 - v1.0 では閲覧者による切り替え、ブラウザ言語による動的表示、番組内容の機械翻訳は扱わない。
+
+## Step 16 — Cloudflare 導入の簡略化（完了）
+
+[提案](../openspec/changes/simplify-cloudflare-setup/proposal.md) に沿って番組プロジェクトの npm 依存に cf を追加し、doctor、deploy、sync を実装した。[実機検証](step16-verification.md) で分割公開、定期更新、過去回保持、Worker と Publisher のビルド照合後の公開を確認した。
 
 ## Step 15 — npm 配布と CLI の基盤（実装・ローカル検証完了）
 

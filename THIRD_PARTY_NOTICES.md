@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-本ファイルは、`package-lock.json` に記録されている本番依存パッケージ（`devDependencies` を除く全16件、`entities` の2版を含む）の第三者ライセンス通知をまとめたものです。各パッケージの名称、バージョン、SPDX 識別子、および `LICENSE` 原文を掲載しています。
+本ファイルは、`package-lock.json` に記録されている本番依存パッケージ（`devDependencies` を除く全17件、`entities` の2版および `esbuild` のプラットフォーム別任意バイナリ `@esbuild/*` を含む）の第三者ライセンス通知をまとめたものです。各パッケージの名称、バージョン、SPDX 識別子、および `LICENSE` 原文を掲載しています。
 
 `@nodable/entities@3.1.0` は npm 配布物に `LICENSE` ファイルが含まれていないため、npm メタデータの `gitHead`（`ac48e7ea591da372be023a481875c747535812b3`）に対応するリポジトリの `LICENSE` を参照し、出典リンクを付記しています。その他のパッケージはインストールされた配布物内の `LICENSE` 原文を転載（空行の空白を除去）しています。
 
@@ -16,6 +16,7 @@
 | `domutils` | `4.1.2` | `BSD-2-Clause` |  |
 | `entities` | `8.1.0` | `BSD-2-Clause` |  |
 | `entities` | `9.0.0` | `BSD-2-Clause` | `node_modules/dom-serializer/node_modules/entities`（`dom-serializer@3.2.0` 配下） |
+| `esbuild` | `0.28.2` | `MIT` | プラットフォーム別任意依存 `@esbuild/*@0.28.2` を含む |
 | `fast-xml-builder` | `1.3.4` | `MIT` |  |
 | `fast-xml-parser` | `5.12.2` | `MIT` |  |
 | `hono` | `4.13.28` | `MIT` |  |
@@ -420,6 +421,36 @@ SOFTWARE.
 MIT License
 
 Copyright (c) 2026 Natural Intelligence
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## esbuild@0.28.2
+
+- Package: `esbuild`（およびプラットフォーム別任意依存 `@esbuild/*@0.28.2`）
+- Version: `0.28.2`
+- SPDX: `MIT`
+
+```text
+MIT License
+
+Copyright (c) 2020 Evan Wallace
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

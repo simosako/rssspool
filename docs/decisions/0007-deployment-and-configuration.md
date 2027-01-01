@@ -62,3 +62,21 @@ Step 14 の Git 導入限定の方針を見直し、v1.0 では単一の npm パ
 Cloudflare API の直接実装は、認証・ビルド・デプロイの保守範囲が広がるため見送る。Step 16 で `cf` を使った新規デプロイと再デプロイを検証する。内部のビルド依存や設定形式は検証を経て決める。
 
 v1.0 公開前は本番利用者がいないため、開発版の設定形式や保存形式の破壊的変更を許容する。旧開発版の DO や R2 からのデータ移行手順は不要とする。新規サイトで SQLite 付き DO を初期化し、同じ版の再デプロイで過去回や設定を保持できることは確認する。v1.0 を互換性の基準とし、以降の変更では既存利用者への影響と必要な移行手順を検討する。
+
+### Step 16 技術検証の結果（ローカル・Cloudflare 実機で確認済み）
+
+Node.js 24.24.0 / npm 11.21.3（Linux）の独立環境でローカル導入した `cf` の挙動を確認し、以下を採用する。
+
+- **採用する `cf` の版と依存**: `cf@1.4.0`（`engines.node >= 22.19.0`）を番組プロジェクトの `package.json` に固定する。直接依存は `miniflare`、`@cloudflare/config`、`@cloudflare/runtime-types`、`@cloudflare/build-output-utils`（計 35 パッケージ、約 226 MB、`workerd` の postinstall を含む）。CLI は番組プロジェクト直下の `node_modules/.bin/cf`（Windows では `.cmd` / `node_modules/cf/bin/cf`）だけを解決してシェルを介さず呼び出し、グローバルの `cf` や自動ダウンロードを使用しない。なお、`miniflare` が推移依存する `ws <= 8.23.3` に関する npm audit の警告は `overrides` または上流更新の注記対象として管理する。
+- **ビルド依存と設定形式**: `cf` の既定ビルド（Vite+ / `vp`）は導入規模が大きいため採用せず、`rssspool` 本体の依存に `esbuild@0.28.2`（MIT、2 パッケージ・約 11 MB）を追加して Worker バンドルを生成する。番組内の一時作業ディレクトリに Build Output Specification v1（`.cloudflare/output/v1/config.json`、`workers/default/worker.config.json`、`workers/default/bundle/`）を出力し、`cf deploy --prebuilt --provision=false` へ渡す。`node_modules` は一切書き換えない。
+- **Worker バインディングとデータ分離**:
+  - `config.json`: `producer`（`rssspool`）、`settings.accountId`、`buildContext: { isPreview: false }`
+  - `worker.config.json`: `name`、`compatibilityDate: "2026-12-28"`、`workersDev: false`、`previewUrls: false`、`domains: [hostname]`、`triggers: [{ type: "scheduled", schedule: "*/15 * * * *" }]`、`observability: { enabled: true, traces: { enabled: true } }`
+  - `env`: `RSS_URL`（`type: "text"`）、`PUBLISHER`（`type: "durable-object"`、`exportName: "Publisher"`）、`SITE`（`type: "r2"`）
+  - `exports`: `Publisher: { type: "durable-object", state: "created", storage: "sqlite" }`（宣言的 SQLite DO 定義）
+  - `manifest`（`type: "complete"`）: `index.js`（`esm`、`src/worker-core.js` と依存および検証済み `rssspool.json`・`custom.css`・`src/style.css` とビルドごとのランダムな非秘密識別子 `buildId` を `esbuild` の `json` / `text` loader で単一バンドルにインライン化、`cloudflare:workers` のみ external 指定）。外部の `json` / `text` モジュール種別に依存しないため、Cloudflare 実環境でも設定オブジェクトと CSS 文字列の型が確実に保たれ、deploy 後の認証付き読み取り専用 `GET /publish` と `POST /publish` の `x-rssspool-build-id` 照合により伝播中の旧 Worker・旧 DO への誤公開を防げる。
+  - `PUBLISH_TOKEN`: `cf deploy` は既存シークレットを保持（`keepSecrets: true`）する。初回または明示的な再登録時は権限 `0600` の一時 JSON ファイルを `--secrets-file` で渡し、コマンドライン引数へ秘密を含めない。
+- **認証方式と必要権限**:
+  - 対話利用では `cf auth login`（OAuth）、非対話利用では環境変数 `CLOUDFLARE_API_TOKEN` と `CLOUDFLARE_ACCOUNT_ID` を使用する。認証状態は `cf auth whoami --json -q`（stdout が JSON、stderr は無加工転送しない）で確認する。
+  - 必要な API トークン権限の目安は、アカウント権限で `Workers Scripts: Edit`、`Workers R2 Storage: Edit`（診断のみは Read）、`Account Settings: Read`（アカウント一覧照合用）、対象ゾーン権限で `Zone: Read`、`DNS: Read`、`Workers Routes: Edit`（独自ドメイン付与）。読み取り専用の診断では書き込み権限や無料枠残量は保証できない。
+- **ローカル検証の記録**: 認証なしの独立環境で RssSpool の実モジュールをバンドルし、`cf deploy --prebuilt --dry-run --provision=false`（`--secrets-file` 有無とも）、`cf workers triggers deploy --prebuilt --dry-run`（独自ドメインと `*/15 * * * *` の Cron）、`cf workers check --prebuilt`（`workerd` での起動計測、合計約 322 KiB / gzip 約 87 KiB）の成功を確認した。Cloudflare Free での初回構築、定期同期、再デプロイの結果と未確認範囲は [Step 16 検証記録](../step16-verification.md) を参照。

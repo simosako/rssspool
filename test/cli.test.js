@@ -69,19 +69,24 @@ test("CLI --help と --version を認証なしで表示し、不正なコマン�
     assert.match(result.stdout, /Usage: rssspool <command>/);
     assert.match(result.stdout, /\binit\b/);
     assert.match(result.stdout, /\bpreview\b/);
+    assert.match(result.stdout, /\bdoctor\b/);
+    assert.match(result.stdout, /\bdeploy\b/);
+    assert.match(result.stdout, /\bsync\b/);
     assert.equal(result.stderr, "");
   }
 
-  for (const args of [["init", "--help"], ["help", "init"]]) {
-    const result = await runSubprocess(args, cwd);
-    assert.equal(result.code, 0);
-    assert.match(result.stdout, /Usage: rssspool init <directory>/);
-  }
-
-  for (const args of [["preview", "--help"], ["help", "preview"]]) {
-    const result = await runSubprocess(args, cwd);
-    assert.equal(result.code, 0);
-    assert.match(result.stdout, /Usage: rssspool preview/);
+  for (const [cmd, pattern] of [
+    ["init", /Usage: rssspool init <directory>/],
+    ["preview", /Usage: rssspool preview/],
+    ["doctor", /Usage: rssspool doctor/],
+    ["deploy", /Usage: rssspool deploy/],
+    ["sync", /Usage: rssspool sync/],
+  ]) {
+    for (const args of [[cmd, "--help"], ["help", cmd]]) {
+      const result = await runSubprocess(args, cwd);
+      assert.equal(result.code, 0);
+      assert.match(result.stdout, pattern);
+    }
   }
 
   for (const args of [["--version"], ["-v"], ["-V"]]) {
@@ -91,7 +96,7 @@ test("CLI --help と --version を認証なしで表示し、不正なコマン�
     assert.equal(result.stderr, "");
   }
 
-  for (const args of [[], ["deploy"], ["--unknown"], ["--version", "extra"]]) {
+  for (const args of [[], ["unknown-cmd"], ["--unknown"], ["--version", "extra"]]) {
     const result = await runSubprocess(args, cwd);
     assert.notEqual(result.code, 0);
     assert.equal(result.stdout, "");
@@ -182,8 +187,16 @@ test("rssspool init は非対話・対話の両方で独立プロジェクトを
   const createdPkg = JSON.parse(await readFile(join(projectDir, "package.json"), "utf8"));
   assert.equal(createdPkg.name, "my-show");
   assert.equal(createdPkg.private, true);
-  assert.deepEqual(createdPkg.scripts, { preview: "rssspool preview" });
-  assert.deepEqual(createdPkg.dependencies, { rssspool: packageJson.version });
+  assert.deepEqual(createdPkg.scripts, {
+    preview: "rssspool preview",
+    doctor: "rssspool doctor",
+    deploy: "rssspool deploy",
+    sync: "rssspool sync",
+  });
+  assert.deepEqual(createdPkg.dependencies, {
+    cf: "1.4.0",
+    rssspool: packageJson.version,
+  });
   assert.ok(!JSON.stringify(createdPkg.scripts).includes("example.com"));
 
   const createdFeed = JSON.parse(await readFile(join(projectDir, "rssspool.feed.json"), "utf8"));
@@ -414,12 +427,17 @@ test("npm pack の配布ファイルは必要最小限に限定され、ライ�
     "THIRD_PARTY_NOTICES.md",
     "package.json",
     "src/cli.js",
+    "src/cloudflare.js",
     "src/commands.js",
+    "src/deploy.js",
     "src/description.js",
     "src/feed.js",
     "src/generate.js",
+    "src/publication.js",
     "src/site.js",
     "src/style.css",
+    "src/worker-build.js",
+    "src/worker-core.js",
   ]);
   for (const forbidden of [
     /^test\//,
