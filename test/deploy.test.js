@@ -3176,4 +3176,24 @@ test("rssspool upgrade は Node 要件検査・足場非破壊同期・dry-run �
     assert.equal(interactiveOk, 0, err2.text());
     assert.equal(npmInstallCalls, 1);
   }
+
+  {
+    let fetchCalls = 0;
+    const out = createCapture();
+    const err = createCapture();
+    const mismatchCode = await runCli(["upgrade", "--dry-run", "--domain", "other.example.com"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      fetchImpl: async () => {
+        fetchCalls++;
+        return new Response("{}", { status: 200 });
+      },
+    });
+    assert.notEqual(mismatchCode, 0);
+    assert.equal(fetchCalls, 0);
+    assert.match(err.text(), /mismatch/i);
+  }
 });

@@ -2731,9 +2731,30 @@ export async function planProjectScaffoldSync({
   };
 }
 
+async function writeTextFileAtomic(filePath, content) {
+  const dir = dirname(filePath);
+  const tempPath = join(dir, `.rssspool-tmp-${randomUUID()}`);
+  try {
+    await writeFile(tempPath, content, "utf8");
+    await rename(tempPath, filePath);
+  } catch (error) {
+    await rm(tempPath, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
 async function runDefaultNpmInstall({ cwd, env }) {
-  const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
-  await execFileAsync(npmCmd, ["install"], { cwd, env, shell: false });
+  const npmExecPath = env?.npm_execpath ?? process.env.npm_execpath;
+  if (typeof npmExecPath === "string" && /\.(?:mjs|cjs|js)$/i.test(npmExecPath)) {
+    await execFileAsync(process.execPath, [npmExecPath, "install"], { cwd, env, shell: false });
+    return;
+  }
+  if (process.platform === "win32") {
+    const comspec = env?.ComSpec ?? process.env.ComSpec ?? "cmd.exe";
+    await execFileAsync(comspec, ["/d", "/s", "/c", "npm.cmd install"], { cwd, env, windowsHide: true });
+    return;
+  }
+  await execFileAsync("npm", ["install"], { cwd, env, shell: false });
 }
 
 export async function runUpgrade({
@@ -2837,6 +2858,22 @@ export async function runUpgrade({
     }
 
     const state = stateRecord.state;
+    if (domain !== undefined) {
+      let requestedHost;
+      try {
+        requestedHost = validateHostname(domain);
+      } catch (error) {
+        writeLine(stderr, formatCliError(error, lang, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN], redactText));
+        return 1;
+      }
+      if (requestedHost !== state.hostname) {
+        writeLine(stderr, cliText(lang, "check_domain_mismatch", { recorded: state.hostname, requested: requestedHost }));
+        writeLine(stderr, cliText(lang, "doctor_next_step", {
+          remediation: cliText(lang, "check_domain_mismatch_rem", { recorded: state.hostname, requested: requestedHost }),
+        }));
+        return 1;
+      }
+    }
     const trusted = await readTrustedTarget(state.projectId, env);
     if (trusted && !trustedTargetMatchesState(trusted, state)) {
       writeLine(stderr, cliText(lang, "check_trusted_mismatch"));
@@ -2921,10 +2958,10 @@ export async function runUpgrade({
   }
 
   if (scaffold.packageChanged) {
-    await writeFile(scaffold.pkgPath, scaffold.nextPkgContent, "utf8");
+    await writeTextFileAtomic(scaffold.pkgPath, scaffold.nextPkgContent);
   }
   if (scaffold.gitignoreChanged) {
-    await writeFile(scaffold.gitignorePath, scaffold.nextGitignoreContent, "utf8");
+    await writeTextFileAtomic(scaffold.gitignorePath, scaffold.nextGitignoreContent);
   }
   if (scaffold.hasChanges) {
     writeLine(stdout, cliText(lang, "upgrade_scaffold_applied"));
