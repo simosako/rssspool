@@ -1,10 +1,10 @@
 # RssSpool ロードマップ
 
-現在地：RssSpool `v1.1.0`（npm: `rssspool@1.1.0`、Git タグ `v1.1.0`、GitHub Release）を公開し、live npm レジストリでの新規導入および `v1.0.0` → `v1.1.0` アップグレードのスモーク検証を完了した。現在は **Step 22（GitHub Actions 運用オプション）** の実装・ローカル／クリーン環境検証を完了（[add-github-actions-ci](../openspec/changes/add-github-actions-ci/proposal.md)）。
+現在地：RssSpool `v1.1.0`（npm: `rssspool@1.1.0`、Git タグ `v1.1.0`、GitHub Release）を公開し、**Step 22（GitHub Actions 運用オプション）**（[add-github-actions-ci](../openspec/changes/archive/2027-01-02-add-github-actions-ci/proposal.md)）の実装・コードおよび公開ドキュメント全体レビュー・ローカル／クリーン環境検証を完了した。
 
-## Step 22 — GitHub Actions 運用オプション（実装・ローカル検証完了）
+## Step 22 — GitHub Actions 運用オプション（完了）
 
-[add-github-actions-ci](../openspec/changes/add-github-actions-ci/proposal.md) および [ADR 0010](decisions/0010-github-actions-ci.md) に基づき、初回ローカル構築後の設定・CSS 更新と RssSpool／Node.js アップグレードを GitHub のプライベートリポジトリと GitHub Actions で省力運用できる任意オプションを実装した（既存のローカル単独運用は維持）。
+[add-github-actions-ci](../openspec/changes/archive/2027-01-02-add-github-actions-ci/proposal.md) および [ADR 0010](decisions/0010-github-actions-ci.md) に基づき、初回ローカル構築後の設定・CSS 更新と RssSpool／Node.js アップグレードを GitHub のプライベートリポジトリと GitHub Actions で省力運用できる任意オプションを実装した（既存のローカル単独運用は維持）。
 
 - `src/ci.js` を新設し、`package.json` の `files` に追加（配布物 19 ファイル構成、新規外部依存なし）。`rssspool ci init [--force] [--dry-run]`（`ci --help`・`ci init --help`・`help ci`・`help ci init` 含む）および `rssspool init <dir> --ci github` を追加した。
 - 自己完結ワークフロー（`.github/workflows/rssspool.yml`：Private Repo 必須ガード、`permissions: { contents: read }`、`concurrency` 排他制御、Dependabot PR を含む Secrets なし PR 事前検証、`main` push 自動 `deploy --yes`、`workflow_dispatch` の `action` / `allow_schema_upgrade` を `env:` 経由で安全受け渡し）、`.github/dependabot.yml`（`rssspool`・`cf` の `rssspool-runtime` グループ週次更新＋`github-actions` 週次更新）、および `.gitignore` 例外（`!/.rssspool-state/`・`/.rssspool-state/*`・`!/.rssspool-state/deploy.json`）の非破壊・原子的生成を実装した。
