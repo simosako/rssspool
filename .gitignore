@@ -6,3 +6,4 @@ node_modules/
 /wrangler.site.local.jsonc
 /.dev.vars*
 /.env*
+.codegraph/
