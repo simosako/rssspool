@@ -16,22 +16,9 @@ import {
   validateCiProvider,
 } from "../src/ci.js";
 import { projectGitignoreLines } from "../src/commands.js";
+import { createCapture } from "./helpers.js";
 
 const execFileAsync = promisify(execFile);
-
-function createCapture() {
-  let buffer = "";
-  return {
-    stream: {
-      write(chunk) {
-        buffer += String(chunk);
-      },
-    },
-    text() {
-      return buffer;
-    },
-  };
-}
 
 async function createSampleProject(cwd, { withState = null, gitignore = `${projectGitignoreLines.join("\n")}\n` } = {}) {
   await writeFile(join(cwd, "package.json"), JSON.stringify({ name: "my-show", private: true }, null, 2) + "\n", "utf8");
@@ -101,6 +88,8 @@ test("renderGitHubWorkflow は最小権限・Private Repo 必須・安全な入�
   const runBody = runOpSection.slice(runBodyStart);
   assert.match(runOpSection, /RSSSPOOL_ACTION: \$\{\{ github\.event_name == 'workflow_dispatch' && inputs\.action \|\| 'deploy' \}\}/);
   assert.match(runOpSection, /RSSSPOOL_ALLOW_SCHEMA_UPGRADE: \$\{\{ github\.event_name == 'workflow_dispatch' && inputs\.allow_schema_upgrade \|\| false \}\}/);
+  assert.match(runBody, /if \[ "\$RSSSPOOL_ACTION" != "sync" \] && \[ -z "\$\{CLOUDFLARE_API_TOKEN:-\}" \]/);
+  assert.match(runBody, /if \[ "\$RSSSPOOL_ACTION" != "doctor" \] && \[ -z "\$\{RSSSPOOL_PUBLISH_TOKEN:-\}" \]/);
   assert.ok(!runBody.includes("${{"));
   assert.ok(!runBody.includes("github.event.inputs"));
   assert.match(runBody, /npm run deploy -- --domain "\$RSSSPOOL_DOMAIN" --yes --allow-schema-upgrade/);
