@@ -629,6 +629,17 @@ test("CLI の操作言語はサイトから独立し、優先順位・前後指�
     assert.match(enRes.stdout, enPattern);
   }
 
+  const doctorHelpJa = await runSubprocess(["doctor", "--help", "--lang", "ja"], cwd);
+  const doctorHelpEn = await runSubprocess(["doctor", "--help", "--lang", "en"], cwd);
+  assert.equal(doctorHelpJa.code, 0);
+  assert.equal(doctorHelpEn.code, 0);
+  for (const res of [doctorHelpJa, doctorHelpEn]) {
+    assert.match(res.stdout, /--no-update-check/);
+    assert.match(res.stdout, /RSSSPOOL_NO_UPDATE_CHECK=1/);
+    assert.match(res.stdout, /NO_UPDATE_NOTIFIER=1/);
+    assert.match(res.stdout, /\bCI\b/);
+  }
+
   for (const args of [
     ["help", "ci"],
     ["help", "ci", "init"],
