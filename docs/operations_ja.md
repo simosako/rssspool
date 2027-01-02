@@ -153,6 +153,7 @@ Cloudflare ダッシュボードの Worker ログで `scheduled_publication_fail
 | 症状 | 主な原因 | 確認先と復旧方法 |
 | --- | --- | --- |
 | Node.js 要件不足・ローカル `cf` レンジ外 | Node.js が `>=24` 未満、または `node_modules/cf` が `~1.4.0` の範囲外 | Node.js 24 以降へ更新するか、`npm install cf@~1.4.0`（または `npm run upgrade`）でローカル `cf` を更新します。PATH 上のグローバル `cf` は使用されません。 |
+| `npm warn install-scripts`（`esbuild`・`workerd`）や `miniflare` 経由の `ws` に対する `npm audit` 警告 | 新しい npm（`allowScripts`）による未設定警告、または旧プロジェクトで `cf` → `miniflare` が脆弱版 `ws`（`<=8.23.3`）を固定している | **`npm audit fix --force` は実行しないでください**（`cf` が互換性のない旧版へダウングレードされます）。RssSpool を更新して `npm run upgrade` の後に `npm install` を実行すると、安全な `allowScripts`（`esbuild: false`・`workerd: false`、通常の `optionalDependencies` だけで動作）とスコープ限定 `overrides`（`miniflare` 配下の `ws@>=8.0.0 <=8.23.3` → `^8.23.4`）が非破壊で追加されます。利用者が明示設定済みの項目は上書きされません。 |
 | ダウングレード拒否 / HTTP 426 / `schema_downgrade_rejected` | クラウドの Durable Object SQLite スキーマがローカルまたはデプロイ済み RssSpool より新しい | 逆マイグレーションは非提供です。既存の公開サイトは R2 から配信され続けます。`npm install rssspool@latest` で新しい RssSpool へ更新し、`npm run upgrade` を実行してください。 |
 | 非対話実行がスキーマ移行ゲートで停止 | 新版 RssSpool で不可逆な DO SQLite スキーマ移行が発生する（またはクラウド実状態を確認できなかった） | 変更履歴を確認のうえ不可逆移行を許容する場合のみ、`--yes` に加えて `--allow-schema-upgrade` を明示指定して再実行してください。 |
 | 未認証・認証切れ | OAuth プロファイルまたは `CLOUDFLARE_API_TOKEN` の不足・期限切れ | 対話端末で `npm run deploy` を実行して `cf auth login` するか、`CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` を更新します（`doctor` はログインを開始しません）。 |

@@ -88,3 +88,11 @@ Node.js 24.24.0 / npm 11.21.3（Linux）の独立環境でローカル導入し�
 - **サイト**: `rssspool.json` に任意の `language`（厳密に `"en"` または `"ja"` のみ）を追加する。省略時は RSS の `channel/language` の BCP 47 主言語（大文字小文字不問）を使い、欠落・不正・未対応なら `"en"` にする（従来の言語なし時の日本語既定から変更）。`language` を省略した場合はテーマ直列化に含めない。
 - **CLI**: `--lang`（`"en"` / `"ja"` のみ、サブコマンド前後および `--lang=` 形式に対応）、環境変数 `RSSSPOOL_LANG`（未対応なら次候補へ進む）、OS ロケール（`LC_ALL` → `LC_MESSAGES` → `LANG`、POSIX の `C` / `POSIX` は英語）、英語の順で操作言語を決める。明示 `--lang` の不正値は操作を開始せず、秘密を含めない案内で非ゼロ終了する。`init` は端末言語を `rssspool.json` に書き込まない。
 - **辞書とエラー**: `src/i18n.js` に英語正本と日本語の辞書（サイト用・CLI 用）を置き、外部翻訳依存を追加しない。共有処理は `AppError` の識別子と引数でエラーを返し、CLI 出力時に翻訳する。外部 `cf` のエラー原文は利用者に転送せず、コマンド名・HTTP ステータス・API コードなどの安全な情報だけを表示する。`src/i18n.js` を `package.json` の `files` に追加する。
+
+## Step 24 — 番組プロジェクトの安全な npm 既定設定（`allowScripts`・`overrides`）
+
+Node.js 26（npm 11.20+）など最近の npm 環境で `rssspool init` 後の `npm install` 時に表示される `allowScripts` 警告（`esbuild`・`workerd`）および `cf` → `miniflare` が固定依存する `ws <= 8.23.3` の `npm audit` 警告（`npm audit fix --force` による `cf@0.8.0` 破壊的ダウングレード誘発）に対処するため、番組プロジェクトの `package.json` 既定設定と足場同期（`upgrade`・`doctor`）に以下を追加する。
+
+- **`allowScripts` は明示拒否（`esbuild: false`, `workerd: false`）**: 両パッケージとも通常の `optionalDependencies` からプラットフォーム別ネイティブバイナリを直接解決でき、`postinstall` (`node install.js`) の実行は不要である（Linux x86_64・Node.js v24.24.0 / npm 11.21.3 のクリーン環境で `npm install --strict-allow-scripts` と `deploy --dry-run` / `cf workers check --prebuilt` の通過を確認済み；macOS / Windows は実機未検証）。将来の侵害版を無条件実行する name-only `true` やパッチ追従で外れるバージョン固定 `true` を避けつつ、他の未知パッケージのスクリプト警告・ブロックは維持する。
+- **`overrides` は脆弱範囲へスコープ限定（`miniflare` 配下の `ws@>=8.0.0 <=8.23.3` → `^8.23.4`）**: 上流が `ws@8.23.4+` や `9.x` へ更新された際は自動的に効かなくなり、誤ダウングレードを防ぐ。
+- **既存プロジェクトへの非破壊同期**: `planProjectScaffoldSync` は利用者が既に設定済みの `esbuild` / `workerd` の `allowScripts`（バージョンピン留め承認を含む）や `ws` の `overrides`、非オブジェクト値を上書きせず尊重し、未設定分のみ追記する。`upgrade` で `overrides` を追記し自動 `npm install` が走らなかった場合は `npm install` 実行を英日で案内する。

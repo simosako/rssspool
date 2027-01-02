@@ -192,13 +192,49 @@ export async function checkLatestRssSpoolVersion({
   return { status: "update_available", latest, updateType };
 }
 
-async function inspectScaffoldDrift({ cwd, standardScripts, gitignoreLines, warnings, lang }) {
+function isPlainObject(value) {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function extractPackageName(spec) {
+  if (typeof spec !== "string") return null;
+  const trimmed = spec.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("@")) {
+    const slashIndex = trimmed.indexOf("/");
+    if (slashIndex === -1) return null;
+    const atIndex = trimmed.indexOf("@", slashIndex + 1);
+    return atIndex === -1 ? trimmed : trimmed.slice(0, atIndex);
+  }
+  const atIndex = trimmed.indexOf("@");
+  return atIndex === -1 ? trimmed : trimmed.slice(0, atIndex);
+}
+
+function hasPackageKey(record, packageName) {
+  return Object.keys(record).some((key) => extractPackageName(key) === packageName);
+}
+
+async function inspectScaffoldDrift({
+  cwd,
+  standardScripts,
+  standardAllowScripts,
+  standardOverrides,
+  gitignoreLines,
+  warnings,
+  lang,
+}) {
   if (!standardScripts || typeof standardScripts !== "object" || !Array.isArray(gitignoreLines)) {
     return;
   }
   let scaffold;
   try {
-    scaffold = await planProjectScaffoldSync({ cwd, standardScripts, gitignoreLines });
+    scaffold = await planProjectScaffoldSync({
+      cwd,
+      standardScripts,
+      standardAllowScripts,
+      standardOverrides,
+      gitignoreLines,
+    });
   } catch {
     return;
   }
@@ -209,6 +245,12 @@ async function inspectScaffoldDrift({ cwd, standardScripts, gitignoreLines, warn
   }
   if (scaffold.addedScripts.length > 0) {
     parts.push(`scripts: ${scaffold.addedScripts.join(", ")}`);
+  }
+  if (scaffold.addedAllowScripts.length > 0) {
+    parts.push(`allowScripts: ${scaffold.addedAllowScripts.join(", ")}`);
+  }
+  if (scaffold.addedOverrides.length > 0) {
+    parts.push(`overrides: ${scaffold.addedOverrides.join(", ")}`);
   }
   if (scaffold.addedGitignore.length > 0) {
     parts.push(`.gitignore: ${scaffold.addedGitignore.join(", ")}`);
@@ -1112,6 +1154,8 @@ async function inspectLocalPrerequisites({
   requiredNodeRange,
   recommendedNodeRange,
   standardScripts,
+  standardAllowScripts,
+  standardOverrides,
   gitignoreLines,
 }) {
   const nodeCompat = checkNodeVersionCompatibility(nodeVersion, requiredNodeRange, {
@@ -1146,7 +1190,15 @@ async function inspectLocalPrerequisites({
     });
   }
 
-  await inspectScaffoldDrift({ cwd, standardScripts, gitignoreLines, warnings, lang });
+  await inspectScaffoldDrift({
+    cwd,
+    standardScripts,
+    standardAllowScripts,
+    standardOverrides,
+    gitignoreLines,
+    warnings,
+    lang,
+  });
 
   let cfInfo = null;
   try {
@@ -1614,6 +1666,8 @@ async function inspectPreflight({
   targetSchemaVersion = currentDoSchemaVersion,
   version,
   standardScripts,
+  standardAllowScripts,
+  standardOverrides,
   gitignoreLines,
   includeDriftWarnings = false,
 }) {
@@ -1640,6 +1694,8 @@ async function inspectPreflight({
     requiredNodeRange: resolvedNodeRange,
     recommendedNodeRange,
     standardScripts,
+    standardAllowScripts,
+    standardOverrides,
     gitignoreLines,
   });
   const base = { checks, issues, warnings, unverified, ...prereq };
@@ -1933,6 +1989,8 @@ export async function runDoctor({
   noUpdateCheck = false,
   version,
   standardScripts,
+  standardAllowScripts,
+  standardOverrides,
   gitignoreLines,
   nodeVersion = process.versions.node,
   requiredNodeRange,
@@ -1978,6 +2036,8 @@ export async function runDoctor({
       targetSchemaVersion,
       version: resolvedVersion,
       standardScripts,
+      standardAllowScripts,
+      standardOverrides,
       gitignoreLines,
       includeDriftWarnings: true,
     }),
@@ -2859,6 +2919,8 @@ export async function runSync({
 export async function planProjectScaffoldSync({
   cwd = process.cwd(),
   standardScripts,
+  standardAllowScripts,
+  standardOverrides,
   gitignoreLines,
 } = {}) {
   const pkgPath = join(cwd, "package.json");
@@ -2883,12 +2945,8 @@ export async function planProjectScaffoldSync({
   }
 
   const nextPkg = { ...pkg };
-  const existingDeps = pkg.dependencies && typeof pkg.dependencies === "object" && !Array.isArray(pkg.dependencies)
-    ? { ...pkg.dependencies }
-    : {};
-  const existingScripts = pkg.scripts && typeof pkg.scripts === "object" && !Array.isArray(pkg.scripts)
-    ? { ...pkg.scripts }
-    : {};
+  const existingDeps = isPlainObject(pkg.dependencies) ? { ...pkg.dependencies } : {};
+  const existingScripts = isPlainObject(pkg.scripts) ? { ...pkg.scripts } : {};
 
   let cfChange = null;
   if (existingDeps.cf !== recommendedCfRange) {
@@ -2908,7 +2966,52 @@ export async function planProjectScaffoldSync({
     nextPkg.scripts = existingScripts;
   }
 
-  const packageChanged = cfChange !== null || addedScripts.length > 0;
+  const addedAllowScripts = [];
+  if (isPlainObject(standardAllowScripts) && (pkg.allowScripts === undefined || isPlainObject(pkg.allowScripts))) {
+    const existingAllowScripts = isPlainObject(pkg.allowScripts) ? { ...pkg.allowScripts } : {};
+    for (const [pkgName, allowed] of Object.entries(standardAllowScripts)) {
+      if (!hasPackageKey(existingAllowScripts, pkgName)) {
+        existingAllowScripts[pkgName] = allowed;
+        addedAllowScripts.push(pkgName);
+      }
+    }
+    if (addedAllowScripts.length > 0) {
+      nextPkg.allowScripts = existingAllowScripts;
+    }
+  }
+
+  const addedOverrides = [];
+  if (isPlainObject(standardOverrides) && (pkg.overrides === undefined || isPlainObject(pkg.overrides))) {
+    const existingOverrides = isPlainObject(pkg.overrides) ? { ...pkg.overrides } : {};
+    for (const [parentKey, nestedRules] of Object.entries(standardOverrides)) {
+      if (!isPlainObject(nestedRules)) continue;
+      const existingParent = existingOverrides[parentKey];
+      if (existingParent !== undefined && !isPlainObject(existingParent)) continue;
+      const nextParent = isPlainObject(existingParent) ? { ...existingParent } : {};
+      let parentChanged = false;
+      for (const [specKey, targetSpec] of Object.entries(nestedRules)) {
+        const targetPkg = extractPackageName(specKey);
+        if (targetPkg && (hasPackageKey(existingOverrides, targetPkg) || hasPackageKey(nextParent, targetPkg))) {
+          continue;
+        }
+        nextParent[specKey] = targetSpec;
+        addedOverrides.push(`${parentKey} > ${specKey}`);
+        parentChanged = true;
+      }
+      if (parentChanged) {
+        existingOverrides[parentKey] = nextParent;
+      }
+    }
+    if (addedOverrides.length > 0) {
+      nextPkg.overrides = existingOverrides;
+    }
+  }
+
+  const packageChanged =
+    cfChange !== null ||
+    addedScripts.length > 0 ||
+    addedAllowScripts.length > 0 ||
+    addedOverrides.length > 0;
   const nextPkgContent = packageChanged ? `${JSON.stringify(nextPkg, null, 2)}\n` : null;
 
   const gitignorePath = join(cwd, ".gitignore");
@@ -2941,6 +3044,8 @@ export async function planProjectScaffoldSync({
     packageChanged,
     cfChange,
     addedScripts,
+    addedAllowScripts,
+    addedOverrides,
     nextPkgContent,
     gitignorePath,
     gitignoreChanged,
@@ -3001,6 +3106,8 @@ export async function runUpgrade({
   requiredNodeRange,
   targetSchemaVersion = currentDoSchemaVersion,
   standardScripts,
+  standardAllowScripts,
+  standardOverrides,
   gitignoreLines,
 } = {}) {
   const resolvedNodeRange = requiredNodeRange ?? await readRequiredNodeRange();
@@ -3015,7 +3122,13 @@ export async function runUpgrade({
 
   let scaffold;
   try {
-    scaffold = await planProjectScaffoldSync({ cwd, standardScripts, gitignoreLines });
+    scaffold = await planProjectScaffoldSync({
+      cwd,
+      standardScripts,
+      standardAllowScripts,
+      standardOverrides,
+      gitignoreLines,
+    });
   } catch (error) {
     writeLine(stderr, errorDetail(error, lang, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN]));
     return 1;
@@ -3035,6 +3148,16 @@ export async function runUpgrade({
     if (scaffold.addedScripts.length > 0) {
       writeLine(stdout, cliText(lang, "upgrade_scaffold_scripts_add", {
         scripts: scaffold.addedScripts.join(", "),
+      }));
+    }
+    if (scaffold.addedAllowScripts.length > 0) {
+      writeLine(stdout, cliText(lang, "upgrade_scaffold_allow_scripts_add", {
+        packages: scaffold.addedAllowScripts.join(", "),
+      }));
+    }
+    if (scaffold.addedOverrides.length > 0) {
+      writeLine(stdout, cliText(lang, "upgrade_scaffold_overrides_add", {
+        overrides: scaffold.addedOverrides.join(", "),
       }));
     }
     if (scaffold.addedGitignore.length > 0) {
@@ -3199,6 +3322,7 @@ export async function runUpgrade({
     writeLine(stderr, formatCliError(error, lang, [], redactText));
   }
 
+  let ranNpmInstall = false;
   if (!cfReady) {
     let runInstall = false;
     if (interactive) {
@@ -3226,6 +3350,7 @@ export async function runUpgrade({
     try {
       const executeInstall = npmRunner ?? runDefaultNpmInstall;
       await executeInstall({ cwd, env });
+      ranNpmInstall = true;
     } catch {
       writeLine(stderr, cliText(lang, "upgrade_npm_install_failed"));
       return 1;
@@ -3237,6 +3362,10 @@ export async function runUpgrade({
       writeLine(stderr, errorDetail(error, lang));
       return 1;
     }
+  }
+
+  if (scaffold.addedOverrides.length > 0 && !ranNpmInstall) {
+    writeLine(stdout, cliText(lang, "upgrade_overrides_install_hint"));
   }
 
   if (skipDeploy) {

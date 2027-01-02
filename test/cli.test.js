@@ -192,6 +192,15 @@ test("rssspool init は非対話・対話の両方で独立プロジェクトを
     cf: "~1.4.0",
     rssspool: packageJson.version,
   });
+  assert.deepEqual(createdPkg.allowScripts, {
+    esbuild: false,
+    workerd: false,
+  });
+  assert.deepEqual(createdPkg.overrides, {
+    miniflare: {
+      "ws@>=8.0.0 <=8.23.3": "^8.23.4",
+    },
+  });
   assert.ok(!JSON.stringify(createdPkg.scripts).includes("example.com"));
 
   const createdFeed = JSON.parse(await readFile(join(projectDir, "rssspool.feed.json"), "utf8"));

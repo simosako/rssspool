@@ -35,6 +35,17 @@ export const standardProjectScripts = Object.freeze({
   upgrade: "rssspool upgrade",
 });
 
+export const standardProjectAllowScripts = Object.freeze({
+  esbuild: false,
+  workerd: false,
+});
+
+export const standardProjectOverrides = Object.freeze({
+  miniflare: Object.freeze({
+    "ws@>=8.0.0 <=8.23.3": "^8.23.4",
+  }),
+});
+
 export const projectGitignoreLines = Object.freeze([
   "node_modules/",
   "/dist/",
@@ -210,6 +221,10 @@ export async function initProject(
         dependencies: {
           cf: recommendedCfRange,
           rssspool: version,
+        },
+        allowScripts: { ...standardProjectAllowScripts },
+        overrides: {
+          miniflare: { ...standardProjectOverrides.miniflare },
         },
       }, null, 2)}\n`,
     ],
@@ -410,6 +425,8 @@ async function handleDoctorCommand(
     noUpdateCheck: Boolean(parsed.values["no-update-check"]),
     version,
     standardScripts: standardProjectScripts,
+    standardAllowScripts: standardProjectAllowScripts,
+    standardOverrides: standardProjectOverrides,
     gitignoreLines: projectGitignoreLines,
     lang,
     stdin,
@@ -546,6 +563,8 @@ async function handleUpgradeCommand(
     npmRunner,
     fetchImpl,
     standardScripts: standardProjectScripts,
+    standardAllowScripts: standardProjectAllowScripts,
+    standardOverrides: standardProjectOverrides,
     gitignoreLines: projectGitignoreLines,
     ...(readinessTimeoutMs !== undefined ? { readinessTimeoutMs } : {}),
     ...(readinessIntervalMs !== undefined ? { readinessIntervalMs } : {}),
