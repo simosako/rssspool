@@ -61,7 +61,7 @@
     "pagination:verify": "vitest run --config benchmark/pagination.config.js"
   },
   "dependencies": {
-    "entities": "^8.1.0",
+    "entities": "^9.0.0",
     "esbuild": "^0.28.2",
     "fast-xml-parser": "^5.12.2",
     "hono": "^4.0.0",
