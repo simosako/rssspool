@@ -58,7 +58,7 @@ Notes on local previews:
 - Local previews do **not** retain episodes that were already removed from the RSS feed.
 - `dist/` is only for local checks and is not uploaded to Cloudflare.
 
-If you want to customize the title, label, accent color, pagination, language, or CSS before deploying, see [Configuration](configuration.md).
+If you want to customize the title, label, accent color, pagination, language, or CSS before deploying, see [Configuration](configuration.md). To manage ongoing updates via a private GitHub repository later, you can also pass `--ci github` to `init` (see [GitHub Actions](github-actions.md)).
 
 ## Part 2: Publish on Cloudflare
 
@@ -112,4 +112,4 @@ If you are not signed in yet, the interactive CLI asks whether to run browser au
 - Check the home page, `/style.css`, an episode page, show-note links, and audio playback. If `episodesPerPage` is set, also test the **Last** pagination link.
 - If the initial TLS certificate takes a little longer to propagate, wait a few minutes and run `npm run sync`.
 
-For day-to-day updates, manual sync, troubleshooting, secret protection, and manual removal, continue to [Operations](operations.md).
+For day-to-day updates, manual sync, troubleshooting, secret protection, and manual removal, continue to [Operations](operations.md). If you prefer browser-based config edits and Dependabot upgrade PRs after your first deploy, see the optional [GitHub Actions guide](github-actions.md) (`npx rssspool ci init`).

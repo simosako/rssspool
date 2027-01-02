@@ -10,12 +10,13 @@
 
 | コマンド | 用途 |
 | --- | --- |
-| `rssspool init <directory> [--rss <url>]` | ローカル確認と Cloudflare 公開スクリプトを含む独立した番組サイトプロジェクトを作成 |
+| `rssspool init <directory> [--rss <url>] [--ci github]` | ローカル確認と Cloudflare 公開スクリプトを含む独立した番組サイトプロジェクトを作成（任意で GitHub Actions 設定を同梱） |
 | `rssspool preview [--rss <url>]` | `rssspool.json`、`custom.css`、`rssspool.feed.json` を使って `dist/` に静的サイトを生成（`--rss` で一時上書き） |
 | `rssspool doctor [--domain <hostname>]` | Node.js 要件、ローカル設定、ローカル `cf` CLI（`~1.4.0`）、Cloudflare 認証、ゾーン、R2、既存リソース衝突、および公開済み環境のクラウド稼働版・スキーマ版を読み取り専用で診断（ログインは開始しない） |
 | `rssspool deploy [--domain <hostname>] [--yes] [--dry-run] [--allow-schema-upgrade] [--rotate-publish-token]` | プロジェクト内の `cf` CLI を使ってビルドし、Cloudflare へ公開 |
 | `rssspool sync [--domain <hostname>]` | 再デプロイせずに、公開済みサイトへ認証付きの手動更新を要求 |
 | `rssspool upgrade [--domain <hostname>] [--yes] [--dry-run] [--allow-schema-upgrade] [--rotate-publish-token] [--skip-deploy]` | Node.js 要件検査、`package.json` と `.gitignore` の非破壊同期、および公開済み Cloudflare 環境の安全なアップグレードを実行 |
+| `rssspool ci init [--force] [--dry-run]` | プライベートリポジトリ前提の GitHub Actions ワークフロー、Dependabot 設定、`.rssspool-state/deploy.json` のみ追跡許可する `.gitignore` 設定を生成 |
 
 共通オプション:
 
@@ -168,6 +169,8 @@ Cloudflare ダッシュボードの Worker ログで `scheduled_publication_fail
 - **端末変更・紛失時の制約:** `rssspool.feed.json`、`rssspool.json`、`custom.css`、`.rssspool-state/deploy.json`、および秘密・信頼記録ファイルを安全な場所にバックアップしてください。完全な `deploy.json` がない場合、RssSpool は既存クラウド資源を自動引き継ぎしません。`deploy.json` が残り秘密ファイルだけ紛失した場合は、`--domain` 付きで `RSSSPOOL_PUBLISH_TOKEN` を渡すか、所有権確認後に再発行してください。
 
 ## 非対話・CI 実行（API トークン）
+
+プライベートリポジトリ前提の GitHub Actions・Dependabot 一式（手動登録する Secrets は `CLOUDFLARE_API_TOKEN` と `RSSSPOOL_PUBLISH_TOKEN` の 2 件）を使いたい場合は、初回ローカルデプロイ後に `npx rssspool ci init` を実行し、[GitHub Actions 運用ガイド](github-actions_ja.md)を参照してください。
 
 自動化やヘッドレス環境では、秘密管理ツールから `CLOUDFLARE_API_TOKEN` と `CLOUDFLARE_ACCOUNT_ID` を渡し、`--domain` と `--yes` を指定します。
 

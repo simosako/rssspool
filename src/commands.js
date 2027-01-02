@@ -3,6 +3,7 @@ import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { applyCiPlan, formatCiSetupGuidance, planCiInit, runCiInit, validateCiProvider } from "./ci.js";
 import { recommendedCfRange, redactText } from "./cloudflare.js";
 import { runDeploy, runDoctor, runSync, runUpgrade } from "./deploy.js";
 import { generateSite, validateRssUrl } from "./generate.js";
@@ -23,6 +24,7 @@ const helpKeyMap = {
   deploy: "help_deploy",
   sync: "help_sync",
   upgrade: "help_upgrade",
+  ci: "help_ci",
 };
 
 export const standardProjectScripts = Object.freeze({
@@ -63,7 +65,7 @@ function extractLangOption(argv) {
   const rest = [];
   let lang;
   let invalid = false;
-  const valueOptions = new Set(["--rss", "--domain"]);
+  const valueOptions = new Set(["--rss", "--domain", "--ci"]);
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
     if (token === "--") {
@@ -187,11 +189,12 @@ async function promptRssUrl(stdin, stdout, lang) {
 
 export async function initProject(
   directory,
-  { rss, cwd = process.cwd(), stdin = process.stdin, stdout = process.stdout, lang = defaultLanguage } = {}
+  { rss, ci, cwd = process.cwd(), env = process.env, stdin = process.stdin, stdout = process.stdout, lang = defaultLanguage } = {}
 ) {
   if (typeof directory !== "string" || !directory.trim() || /[\p{Cc}]/u.test(directory)) {
     throw new AppError("init_invalid_directory");
   }
+  const ciProvider = ci !== undefined ? validateCiProvider(ci) : null;
   const targetDir = resolve(cwd, directory);
   await inspectInitTarget(targetDir);
   const feedUrl = rss !== undefined ? validateRssUrl(rss) : await promptRssUrl(stdin, stdout, lang);
@@ -221,7 +224,11 @@ export async function initProject(
   for (const [name, content] of files) {
     await writeFile(join(targetDir, name), content, { encoding: "utf8", flag: "wx" });
   }
-  return { targetDir, directory, version, feedUrl };
+  if (ciProvider === "github") {
+    const ciPlan = await planCiInit({ cwd: targetDir, env, force: false, requireProject: true });
+    await applyCiPlan(ciPlan);
+  }
+  return { targetDir, directory, version, feedUrl, ci: ciProvider };
 }
 
 export async function readFeedConfig(cwd = process.cwd()) {
@@ -275,15 +282,28 @@ function parseSubcommand(rest, options, helpKey, { lang, stdout, stderr, require
   return { done: false, values, positionals };
 }
 
-async function handleInitCommand(rest, { cwd, stdin, stdout, stderr, lang }) {
-  const parsed = parseSubcommand(rest, { rss: { type: "string" } }, "help_init", {
-    lang,
-    stdout,
-    stderr,
-    requireSinglePositional: true,
-  });
+async function handleInitCommand(rest, { cwd, env, stdin, stdout, stderr, lang }) {
+  const parsed = parseSubcommand(
+    rest,
+    { rss: { type: "string" }, ci: { type: "string" } },
+    "help_init",
+    {
+      lang,
+      stdout,
+      stderr,
+      requireSinglePositional: true,
+    }
+  );
   if (parsed.done) return parsed.code;
-  const result = await initProject(parsed.positionals[0], { rss: parsed.values.rss, cwd, stdin, stdout, lang });
+  const result = await initProject(parsed.positionals[0], {
+    rss: parsed.values.rss,
+    ci: parsed.values.ci,
+    cwd,
+    env,
+    stdin,
+    stdout,
+    lang,
+  });
   const lines = [
     cliText(lang, "init_created", { directory: result.directory }),
     "",
@@ -293,8 +313,49 @@ async function handleInitCommand(rest, { cwd, stdin, stdout, stderr, lang }) {
     lines.push(`  cd ${formatShellArg(result.directory)}`);
   }
   lines.push("  npm install", "  npm run preview", "  npm run doctor", "  npm run deploy");
+  if (result.ci === "github") {
+    lines.push("", ...formatCiSetupGuidance({ lang, isInit: true }));
+  }
   writeLine(stdout, lines.join("\n"));
   return 0;
+}
+
+async function handleCiCommand(rest, { cwd, env, stdout, stderr, lang }) {
+  const help = cliText(lang, "help_ci");
+  if (!rest.length) {
+    writeLine(stderr, help);
+    return 1;
+  }
+  const [subcommand, ...subRest] = rest;
+  if (subcommand === "-h" || subcommand === "--help") {
+    writeLine(stdout, help);
+    return 0;
+  }
+  if (subcommand !== "init") {
+    const kind = subcommand.startsWith("-") ? "option" : "command";
+    writeLine(stderr, `${formatUnknown(kind, subcommand, lang)}\n\n${help}`);
+    return 1;
+  }
+  const parsed = parseSubcommand(
+    subRest,
+    {
+      force: { type: "boolean" },
+      "dry-run": { type: "boolean" },
+    },
+    "help_ci_init",
+    { lang, stdout, stderr }
+  );
+  if (parsed.done) return parsed.code;
+  return runCiInit({
+    cwd,
+    env,
+    force: Boolean(parsed.values.force),
+    dryRun: Boolean(parsed.values["dry-run"]),
+    lang,
+    stdout,
+    stderr,
+    requireProject: true,
+  });
 }
 
 async function handlePreviewCommand(rest, { cwd, stdout, stderr, lang }) {
@@ -470,6 +531,7 @@ const commandHandlers = {
   deploy: handleDeployCommand,
   sync: handleSyncCommand,
   upgrade: handleUpgradeCommand,
+  ci: handleCiCommand,
 };
 
 export async function runCli(
@@ -520,6 +582,10 @@ export async function runCli(
     }
     if (rest.length === 1 && Object.hasOwn(helpKeyMap, rest[0])) {
       writeLine(stdout, cliText(lang, helpKeyMap[rest[0]]));
+      return 0;
+    }
+    if (rest.length === 2 && rest[0] === "ci" && rest[1] === "init") {
+      writeLine(stdout, cliText(lang, "help_ci_init"));
       return 0;
     }
     writeLine(stderr, `${formatUnknown("command", rest[0], lang)}\n\n${mainHelp}`);

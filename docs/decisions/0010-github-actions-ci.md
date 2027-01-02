@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed — Step 22（`add-github-actions-ci`）で設計・検証予定。
+Accepted — Step 22（`add-github-actions-ci`）で実装・ローカルおよびクリーン環境配布物検証を完了（新規 Cloudflare アカウントでの最小権限 API トークン実機通し検証は未実施）。
 
 ## Context
 
@@ -39,3 +39,14 @@ RssSpool v1.1.0 で `rssspool upgrade` と Durable Object SQLite スキーマ移
 - GitHub Actions を選ばない既存のローカル単独運用・他社 CI 運用への破壊的変更はゼロ。
 - 配信者は初回ローカルデプロイ後に `npx rssspool ci init` と 2 個の Secret 登録・private repo への push だけで、以後はブラウザ編集と Dependabot PR マージだけで継続運用・アップグレードできる。
 - 将来 Node.js メジャーバージョン（例: `24` → `26`）が上がった際は、`rssspool ci init --force`（または将来の `upgrade` 拡張）でワークフローの `node-version` を更新できる。
+
+## Verification
+
+- `npm test`: 108 passed, 0 failed（新規 `test/ci.test.js` のワークフロー安全ガード・YAML インジェクション拒否・Dependabot 設定・`git check-ignore` 実リポジトリ検証・既存保護・`--dry-run`・`--force`・シンボリックリンク拒否を含む）
+- `npm run test:workers`: 83 passed, 0 failed（benchmark 2 件 + Workers 81 件）
+- `npm run pagination:verify`: 1 passed, 0 failed
+- `npm pack --dry-run --json`: 19 files（`src/ci.js` 追加、新規外部依存なし、不要ファイル非混入）
+- リポジトリ外 `/tmp` クリーン環境での tarball 導入検証: 英日ヘルプ、`init --ci github`、`ci init --dry-run` / 適用 / 衝突拒否 / `--force`、および `git check-ignore` がすべて通過（検証後 `/tmp` 削除）
+- `OPENSPEC_TELEMETRY=0 openspec validate --all --strict`: 7 passed, 0 failed
+- `git diff --check`: 問題なし
+- 未実施: 新規 Cloudflare Free アカウント上での最小権限 API トークン＋本ワークフローの実機通し検証

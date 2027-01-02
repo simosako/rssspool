@@ -58,7 +58,7 @@ npm run preview
 - ローカルプレビューでは、すでに RSS から外れた過去回は保存されません。
 - `dist/` は手元確認用であり、Cloudflare への公開には使われません。
 
-公開前に番組名、ラベル、色、ページ分割、言語、CSS を調整したい場合は[設定ガイド](configuration_ja.md)を参照してください。
+公開前に番組名、ラベル、色、ページ分割、言語、CSS を調整したい場合は[設定ガイド](configuration_ja.md)を参照してください。将来の更新を GitHub のプライベートリポジトリで自動化する場合は、`init` に `--ci github` を付けることもできます（[GitHub Actions ガイド](github-actions_ja.md)）。
 
 ## Part 2: Cloudflare で公開する
 
@@ -112,4 +112,4 @@ npm run deploy -- --domain podcast.example.com
 - トップページ、`/style.css`、各回ページ、概要欄リンク、音声再生を確認します。`episodesPerPage` を設定している場合はページ移動の「末尾」も確認してください。
 - 初回の TLS 証明書伝播に少し時間がかかった場合は、数分待ってから `npm run sync` を実行してください。
 
-日常の更新、手動同期、障害対応、秘密保護、撤去手順は[運用ガイド](operations_ja.md)に進んでください。
+日常の更新、手動同期、障害対応、秘密保護、撤去手順は[運用ガイド](operations_ja.md)に進んでください。初回デプロイ後の設定変更や更新 PR を自動化したい場合は、任意の [GitHub Actions 運用ガイド](github-actions_ja.md)（`npx rssspool ci init`）を参照してください。

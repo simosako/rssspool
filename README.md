@@ -73,6 +73,7 @@ Open `dist/index.html` in your browser. See the [Quick Start guide](https://gith
 - [Quick Start (Part 1: Local preview / Part 2: Publish on Cloudflare)](https://github.com/simosako/rssspool/blob/main/docs/quick-start.md) ([日本語](https://github.com/simosako/rssspool/blob/main/docs/quick-start_ja.md))
 - [Configuration (`rssspool.feed.json`, `rssspool.json`, `custom.css`, `redirects.txt`, languages)](https://github.com/simosako/rssspool/blob/main/docs/configuration.md) ([日本語](https://github.com/simosako/rssspool/blob/main/docs/configuration_ja.md))
 - [Migration from an Existing Site (URL verification, redirects, DNS switch, rollback)](https://github.com/simosako/rssspool/blob/main/docs/migration.md) ([日本語](https://github.com/simosako/rssspool/blob/main/docs/migration_ja.md))
+- [GitHub Actions Automation (optional private-repo CI & Dependabot)](https://github.com/simosako/rssspool/blob/main/docs/github-actions.md) ([日本語](https://github.com/simosako/rssspool/blob/main/docs/github-actions_ja.md))
 - [Operations, Troubleshooting, Secrets, and Removal](https://github.com/simosako/rssspool/blob/main/docs/operations.md) ([日本語](https://github.com/simosako/rssspool/blob/main/docs/operations_ja.md))
 - [Costs and Cloudflare Free Tier Guide](https://github.com/simosako/rssspool/blob/main/docs/costs.md) ([日本語](https://github.com/simosako/rssspool/blob/main/docs/costs_ja.md))
 

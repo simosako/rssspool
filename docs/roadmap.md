@@ -1,15 +1,16 @@
 # RssSpool ロードマップ
 
-現在地：RssSpool `v1.1.0`（npm: `rssspool@1.1.0`、Git タグ `v1.1.0`、GitHub Release）を公開し、live npm レジストリでの新規導入および `v1.0.0` → `v1.1.0` アップグレードのスモーク検証を完了した。現在は **Step 22（GitHub Actions 運用オプション）** を [add-github-actions-ci](../openspec/changes/add-github-actions-ci/proposal.md) で提案中。
+現在地：RssSpool `v1.1.0`（npm: `rssspool@1.1.0`、Git タグ `v1.1.0`、GitHub Release）を公開し、live npm レジストリでの新規導入および `v1.0.0` → `v1.1.0` アップグレードのスモーク検証を完了した。現在は **Step 22（GitHub Actions 運用オプション）** の実装・ローカル／クリーン環境検証を完了（[add-github-actions-ci](../openspec/changes/add-github-actions-ci/proposal.md)）。
 
-## Step 22 — GitHub Actions 運用オプション（提案中）
+## Step 22 — GitHub Actions 運用オプション（実装・ローカル検証完了）
 
-[add-github-actions-ci](../openspec/changes/add-github-actions-ci/proposal.md) および [ADR 0010](decisions/0010-github-actions-ci.md) に基づき、初回ローカル構築後の設定・CSS 更新と RssSpool／Node.js アップグレードを GitHub のプライベートリポジトリと GitHub Actions で省力運用できる任意オプションを提供する（既存のローカル単独運用は維持）。
+[add-github-actions-ci](../openspec/changes/add-github-actions-ci/proposal.md) および [ADR 0010](decisions/0010-github-actions-ci.md) に基づき、初回ローカル構築後の設定・CSS 更新と RssSpool／Node.js アップグレードを GitHub のプライベートリポジトリと GitHub Actions で省力運用できる任意オプションを実装した（既存のローカル単独運用は維持）。
 
-- `rssspool ci init [--force] [--dry-run]` および `rssspool init <dir> --ci github` による自己完結ワークフロー（`.github/workflows/rssspool.yml`）、`.github/dependabot.yml`、`.gitignore` 例外設定（`.rssspool-state/deploy.json` のみ追跡許可）の一括生成
-- プライベートリポジトリ必須ガード（公開リポジトリ検出時即停止）、最小権限（`contents: read`）、排他制御（`concurrency`）、Dependabot PR を含む Secrets なし PR 事前検証、`main` push 時の自動 `deploy --yes`（不可逆スキーマ移行時は安全停止）、`workflow_dispatch` での手動 `deploy` / `upgrade` / `sync` / `doctor` と `allow_schema_upgrade` 承認
-- 既存 `deploy.json` の `hostname`・`accountId` をワークフロー `env` へ自動転記し、GitHub Secrets 登録を `CLOUDFLARE_API_TOKEN` と `RSSSPOOL_PUBLISH_TOKEN` の 2 個へ最小化
-- 英日ガイド（ブラウザ手順標準＋任意の `gh` 時短コマンド併記、Cloudflare API トークン権限確認）
+- `src/ci.js` を新設し、`package.json` の `files` に追加（配布物 19 ファイル構成、新規外部依存なし）。`rssspool ci init [--force] [--dry-run]`（`ci --help`・`ci init --help`・`help ci`・`help ci init` 含む）および `rssspool init <dir> --ci github` を追加した。
+- 自己完結ワークフロー（`.github/workflows/rssspool.yml`：Private Repo 必須ガード、`permissions: { contents: read }`、`concurrency` 排他制御、Dependabot PR を含む Secrets なし PR 事前検証、`main` push 自動 `deploy --yes`、`workflow_dispatch` の `action` / `allow_schema_upgrade` を `env:` 経由で安全受け渡し）、`.github/dependabot.yml`（`rssspool`・`cf` の `rssspool-runtime` グループ週次更新＋`github-actions` 週次更新）、および `.gitignore` 例外（`!/.rssspool-state/`・`/.rssspool-state/*`・`!/.rssspool-state/deploy.json`）の非破壊・原子的生成を実装した。
+- 既存 `.rssspool-state/deploy.json` の `hostname`・`accountId` を厳格検証＋ダブルクォートエスケープでワークフロー `env` へ自動転記（未デプロイ・不完全時は `""` プレースホルダー）し、GitHub Secrets 登録を `CLOUDFLARE_API_TOKEN` と `RSSSPOOL_PUBLISH_TOKEN` の 2 個へ最小化した。
+- 英日公開ガイド（[GitHub Actions Guide](github-actions.md) / [日本語](github-actions_ja.md)）を新設し、`README.md` / `README_ja.md`、`docs/quick-start.md` / `docs/quick-start_ja.md`、`docs/operations.md` / `docs/operations_ja.md` へ導線を反映した。
+- **検証結果**: `npm test` 108 件、`npm run test:workers` 83 件（ベンチマーク 2 件＋Workers 81 件）、`npm run pagination:verify` 1 件、`npm pack --dry-run`（19 ファイル構成、93.8 kB）、リポジトリ外 `/tmp` クリーン環境での tarball 導入・英日ヘルプ・`init --ci github`・`ci init --dry-run` / 適用 / 衝突拒否 / `--force`・`git check-ignore`、`OPENSPEC_TELEMETRY=0 openspec validate --all --strict`（7 件）、`git diff --check` がすべて通過。新規 Cloudflare Free アカウント上での最小権限 API トークン＋本テンプレートの通し実機検証は未実施。
 
 ## Step 21 — アップグレード基盤とスキーマ移行（完了）
 
