@@ -1,6 +1,15 @@
 # RssSpool ロードマップ
 
-現在地：RssSpool v1.0.0 を npm（`rssspool@1.0.0`）、Git タグ（`v1.0.0`）、GitHub Release として正式公開し、v1.0.0 後のコード・テスト全体リファクタリング（[PR #17](https://github.com/simosako/rssspool/pull/17)）および **Step 21（アップグレード基盤とスキーマ移行）**（[add-upgrade-workflow](../openspec/changes/archive/2027-01-02-add-upgrade-workflow/proposal.md)）の実装・ローカル／`workerd`／クリーン環境 tarball 検証・Cloudflare 実機での公開済み `rssspool@1.0.0` → Step 21 tarball アップグレード疎通検証を完了した。
+現在地：RssSpool `v1.1.0`（npm: `rssspool@1.1.0`、Git タグ `v1.1.0`、GitHub Release）を公開し、live npm レジストリでの新規導入および `v1.0.0` → `v1.1.0` アップグレードのスモーク検証を完了した。現在は **Step 22（GitHub Actions 運用オプション）** を [add-github-actions-ci](../openspec/changes/add-github-actions-ci/proposal.md) で提案中。
+
+## Step 22 — GitHub Actions 運用オプション（提案中）
+
+[add-github-actions-ci](../openspec/changes/add-github-actions-ci/proposal.md) および [ADR 0010](decisions/0010-github-actions-ci.md) に基づき、初回ローカル構築後の設定・CSS 更新と RssSpool／Node.js アップグレードを GitHub のプライベートリポジトリと GitHub Actions で省力運用できる任意オプションを提供する（既存のローカル単独運用は維持）。
+
+- `rssspool ci init [--force] [--dry-run]` および `rssspool init <dir> --ci github` による自己完結ワークフロー（`.github/workflows/rssspool.yml`）、`.github/dependabot.yml`、`.gitignore` 例外設定（`.rssspool-state/deploy.json` のみ追跡許可）の一括生成
+- プライベートリポジトリ必須ガード（公開リポジトリ検出時即停止）、最小権限（`contents: read`）、排他制御（`concurrency`）、Dependabot PR を含む Secrets なし PR 事前検証、`main` push 時の自動 `deploy --yes`（不可逆スキーマ移行時は安全停止）、`workflow_dispatch` での手動 `deploy` / `upgrade` / `sync` / `doctor` と `allow_schema_upgrade` 承認
+- 既存 `deploy.json` の `hostname`・`accountId` をワークフロー `env` へ自動転記し、GitHub Secrets 登録を `CLOUDFLARE_API_TOKEN` と `RSSSPOOL_PUBLISH_TOKEN` の 2 個へ最小化
+- 英日ガイド（ブラウザ手順標準＋任意の `gh` 時短コマンド併記、Cloudflare API トークン権限確認）
 
 ## Step 21 — アップグレード基盤とスキーマ移行（完了）
 
@@ -176,7 +185,6 @@ Cron 設定を空にし、Worker 2 個、DO 名前空間、DNS レコード 2 �
 以下は検討候補。採否、優先順位、対応バージョンは決めていない。利用者の要望と運用・保守の負担を踏まえて判断する。
 
 - **音源アーカイブ** — v1.0 は配信元の音源を参照する。保存やミラー配信を検討する際は[明示的な選択](decisions/0006-media-storage.md)、権利、保存料と削除手順を確認する。一括取り込みの参考は [PodAerie](https://github.com/simosako/podaerie)。
-- **CI / GitHub Actions 運用オプション** — 番組プロジェクトのプライベートリポジトリと GitHub Actions（＋ Dependabot / Renovate 連携）により、利用者のローカル PC の Node.js 更新負担を減らしつつ自動デプロイ・安全な自動アップグレードを行う公式ワークフロー雛形。アップグレード基盤（Step 21）の非対話安全停止契約の上に載せる。
 - **更新・非推奨の気づき導線とサポート方針** — `doctor` 等での最新版・`compatibilityDate`・Node.js サポート状況の確認と案内、およびマイナー／メジャー更新の互換性・サポートポリシーの明文化。
 - **運用支援** — CLI からの公開状況の確認、対象を確認してから行う撤去の自動化、ブラウザでの設定管理。
 - **利用者向け情報** — 常設デモサイト、専用ドキュメントサイト、英語・日本語以外への対応。
