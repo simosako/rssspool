@@ -2,6 +2,22 @@
 
 [English (Original)](CHANGELOG.md)
 
+## [1.2.0] - 2027-01-02
+
+### 追加機能
+
+- **任意の GitHub Actions・Dependabot 自動化オプション（Step 22）:** 新規モジュール `src/ci.js`（配布 19 ファイル構成、新規外部依存なし）により `rssspool ci init [--force] [--dry-run]` と `rssspool init <directory> --ci github` を追加。自己完結ワークフロー（`.github/workflows/rssspool.yml`：Private リポジトリ必須ガード、`permissions: { contents: read }`、`concurrency` 排他制御、Secrets 不要の PR 事前チェック、`main` push 時の自動 `deploy --yes`・不可逆スキーマ移行時の安全停止、`workflow_dispatch` での `deploy` / `upgrade` / `sync` / `doctor` と `allow_schema_upgrade` 承認）、`.github/dependabot.yml`（`rssspool`・`cf` のグループ週次更新＋`github-actions` 更新）、および `.rssspool-state/deploy.json` のみ追跡を許可する `.gitignore` 例外を一括生成します。`.rssspool-state/deploy.json` から `RSSSPOOL_DOMAIN` と `CLOUDFLARE_ACCOUNT_ID` を自動転記し、手動登録する GitHub Secrets を 2 件（`CLOUDFLARE_API_TOKEN`・`RSSSPOOL_PUBLISH_TOKEN`）に最小化しました。従来のローカル単独運用・非対話 CLI 契約は変更なし。
+- **GitHub Actions 運用ガイド（英日）:** 4 ステップの Private リポジトリ導入手順、ブラウザおよび任意の `gh` CLI による安全な Secret 登録、Dependabot 更新運用、不可逆スキーマ移行時の承認手順をまとめた [docs/github-actions_ja.md](docs/github-actions_ja.md)（[English](docs/github-actions.md)）を新設。
+
+### 改善
+
+- **導入ドキュメントのわかりやすさ改善:** `README.md` / `README_ja.md` と `docs/quick-start.md` / `docs/quick-start_ja.md` を整理し、1 分で試せるローカルプレビューを冒頭へ配置するとともに、初回 Cloudflare 公開を迷わない 1 本道に簡潔化し、内部実装の詳細を運用・設計資料側へ切り分けました。
+
+### 検証済み範囲と未検証範囲
+
+- **検証済み:** 自動テスト（`npm test` 108 件、`npm run test:workers` 83 件、`npm run pagination:verify` 1 件）、一時 Git リポジトリでの `git check-ignore` 検証、リポジトリ外クリーン環境での tarball 導入および `init --ci github`・`ci init --dry-run` / 適用 / 衝突拒否 / `--force` 検証。
+- **未検証:** 新規 Cloudflare Free アカウント上での厳密な最小権限 API トークン＋生成ワークフローの通し実機実行、実際の `v1 → v2` スキーマ移行の実機実行（現行スキーマ版は `1`）、macOS・Windows での動作確認、実デスクトップでの OAuth ブラウザログイン、実番組の DNS 切替、実 X 上のカード表示、大規模ページ分割や 5,000 件規模での Cloudflare Free 実機計測。
+
 ## [1.1.0] - 2027-01-02
 
 ### 追加機能

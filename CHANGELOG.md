@@ -2,6 +2,22 @@
 
 [日本語訳](CHANGELOG_ja.md)
 
+## [1.2.0] - 2027-01-02
+
+### Added
+
+- **Optional GitHub Actions & Dependabot automation (Step 22):** Adds `rssspool ci init [--force] [--dry-run]` and `rssspool init <directory> --ci github` via a new `src/ci.js` module (19 packaged files, zero new dependencies). Generates a self-contained `.github/workflows/rssspool.yml` (requiring a private repository, `permissions: { contents: read }`, `concurrency` serialization, secret-free PR checks, automatic `deploy --yes` on `main` pushes with safe stop on irreversible schema upgrades, and `workflow_dispatch` controls for `deploy` / `upgrade` / `sync` / `doctor` plus `allow_schema_upgrade`), `.github/dependabot.yml` (grouped weekly `rssspool` + `cf` updates and `github-actions` updates), and `.gitignore` rules tracking only `.rssspool-state/deploy.json`. Populates `RSSSPOOL_DOMAIN` and `CLOUDFLARE_ACCOUNT_ID` from `.rssspool-state/deploy.json` so users only register 2 GitHub Secrets (`CLOUDFLARE_API_TOKEN` and `RSSSPOOL_PUBLISH_TOKEN`). Local-only and non-interactive CLI workflows remain unchanged.
+- **GitHub Actions guide (EN/JA):** Adds [docs/github-actions.md](docs/github-actions.md) and [docs/github-actions_ja.md](docs/github-actions_ja.md) covering the 4-step private-repository setup, browser and optional `gh` CLI secret registration, Dependabot updates, and irreversible schema upgrade approvals.
+
+### Improved
+
+- **Streamlined onboarding documentation:** Reorganized `README.md` / `README_ja.md` and `docs/quick-start.md` / `docs/quick-start_ja.md` to put the 1-minute local preview up front, simplify first-time Cloudflare deployment to a single guided path, and keep internal implementation details in the operations and architecture docs.
+
+### Verified & unverified scope
+
+- **Verified:** Automated tests (`npm test` 108, `npm run test:workers` 83, `npm run pagination:verify` 1), temporary Git repository `git check-ignore` checks, and clean-environment tarball install verifying `init --ci github` and `ci init --dry-run` / apply / conflict protection / `--force`.
+- **Still unverified:** End-to-end execution of the generated GitHub Actions template against a fresh Cloudflare Free account with a strict minimum-permission API token, actual `v1 -> v2` schema migration on live Cloudflare (current schema version is `1`), macOS and Windows verification, real desktop OAuth browser login, real-podcast DNS cutover, live X card rendering, and live Cloudflare Free measurements for heavily paginated or 5,000-episode sites.
+
 ## [1.1.0] - 2027-01-02
 
 ### Added
