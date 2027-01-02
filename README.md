@@ -74,6 +74,7 @@ Open `dist/index.html` in your browser. When you are ready to publish on your ow
 ## Support, policies, and development
 
 - [Before you publish with RssSpool (Disclaimer)](https://github.com/simosako/rssspool/blob/main/DISCLAIMER.md) ([日本語](https://github.com/simosako/rssspool/blob/main/DISCLAIMER_ja.md))
+- [Support and Compatibility Policy](https://github.com/simosako/rssspool/blob/main/docs/support.md) ([日本語](https://github.com/simosako/rssspool/blob/main/docs/support_ja.md))
 - [Security Policy & Private Vulnerability Reporting](https://github.com/simosako/rssspool/blob/main/SECURITY.md) ([日本語](https://github.com/simosako/rssspool/blob/main/SECURITY_ja.md))
 - [Changelog](https://github.com/simosako/rssspool/blob/main/CHANGELOG.md) ([日本語](https://github.com/simosako/rssspool/blob/main/CHANGELOG_ja.md))
 - [Contributing & Local Development](https://github.com/simosako/rssspool/blob/main/CONTRIBUTING.md) ([日本語](https://github.com/simosako/rssspool/blob/main/CONTRIBUTING_ja.md))

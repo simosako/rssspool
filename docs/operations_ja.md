@@ -12,7 +12,7 @@
 | --- | --- |
 | `rssspool init <directory> [--rss <url>] [--ci github]` | ローカル確認と Cloudflare 公開スクリプトを含む独立した番組サイトプロジェクトを作成（任意で GitHub Actions 設定を同梱） |
 | `rssspool preview [--rss <url>]` | `rssspool.json`、`custom.css`、`rssspool.feed.json` を使って `dist/` に静的サイトを生成（`--rss` で一時上書き） |
-| `rssspool doctor [--domain <hostname>]` | Node.js 要件、ローカル設定、ローカル `cf` CLI（`~1.4.0`）、Cloudflare 認証、ゾーン、R2、既存リソース衝突、および公開済み環境のクラウド稼働版・スキーマ版を読み取り専用で診断（ログインは開始しない） |
+| `rssspool doctor [--domain <hostname>] [--no-update-check]` | Node.js 要件、ローカル設定、ローカル `cf` CLI（`~1.4.0`）、プロジェクト足場の差分、Cloudflare 認証、ゾーン、R2、既存リソース衝突、公開済み環境のクラウド稼働版・スキーマ版、および npm 最新版の有無を読み取り専用で診断（ログインは開始しない） |
 | `rssspool deploy [--domain <hostname>] [--yes] [--dry-run] [--allow-schema-upgrade] [--rotate-publish-token]` | プロジェクト内の `cf` CLI を使ってビルドし、Cloudflare へ公開 |
 | `rssspool sync [--domain <hostname>]` | 再デプロイせずに、公開済みサイトへ認証付きの手動更新を要求 |
 | `rssspool upgrade [--domain <hostname>] [--yes] [--dry-run] [--allow-schema-upgrade] [--rotate-publish-token] [--skip-deploy]` | Node.js 要件検査、`package.json` と `.gitignore` の非破壊同期、および公開済み Cloudflare 環境の安全なアップグレードを実行 |
@@ -74,6 +74,22 @@ npm run sync
 npm run sync -- --domain podcast.example.com
 ```
 
+### 更新・差分の確認（`rssspool doctor`）
+
+`npm run doctor` はローカルファイルやクラウド資源を変更せずに、前提条件や衝突に加えて次の気づきを警告・案内します。
+
+- **プロジェクト足場の更新余地:** `package.json`（`dependencies.cf` のレンジや不足する標準 `scripts`）や `.gitignore` に差分がある場合に `npm run upgrade` を案内します。
+- **クラウド実状態との差分:** 稼働中の Worker が旧版（`v1.0.0`）、RssSpool 版や `compatibility_date` がローカルと異なる、または不可逆な Durable Object SQLite スキーマ移行（`doSchemaVersion < targetSchemaVersion`）が控えている場合に警告します。
+- **Node.js 最小対応ライン使用時の注意:** 実行中の Node.js が `engines.node` は満たすものの将来の推奨ライン未満の場合に更新検討を案内します。
+- **npm レジストリの最新安定版確認:** `https://registry.npmjs.org/rssspool/latest` を 3 秒タイムアウト・`redirect: "manual"` で確認します。パッチ／マイナー更新は `npm install rssspool@latest && npx rssspool upgrade`、メジャー更新は [CHANGELOG](../CHANGELOG_ja.md) と移行手順の確認を案内します。通信失敗・タイムアウト・リダイレクト・不正応答は非致命（未確認として表示）です。`preview`・`deploy`・`sync`・`upgrade` は npm レジストリへ自動問い合わせしません。
+
+npm 最新版確認を抑止する方法:
+
+- `--no-update-check` を指定する（`npm run doctor -- --no-update-check`）。
+- 環境変数 `CI`（非空文字列）、`RSSSPOOL_NO_UPDATE_CHECK=1`、または `NO_UPDATE_NOTIFIER=1`（`1` / `true` / `yes`、大文字小文字無視）を設定する。
+
+Cloudflare 未認証やローカル `cf` 未導入の場合でも、`doctor` はローカルで判定できる Node.js 状況、足場ズレ警告、および（抑止されていなければ）npm 最新版チェック結果を表示します。
+
 ### RssSpool 本体のアップグレード（`rssspool upgrade`）
 
 `rssspool.feed.json`、`rssspool.json`、`custom.css`、`redirects.txt`（使用時）、`.rssspool-state/deploy.json` を残したまま番組プロジェクト内で更新します。
@@ -100,7 +116,7 @@ npx rssspool upgrade
 - **不可逆スキーマ移行時のアップロード前確認:** スキーマ版が上がる更新（または目標版が v2 以上でクラウド実状態を確認できない場合）では、ロールバック不可である旨をアップロード前に表示します。対話実行では明示的な確認を求め、非対話実行では `--yes` に加えて `--allow-schema-upgrade` の明示指定が必要です（`--yes` のみでは実行しません）。
 - **ダウングレード拒否（フェイルクローズ・公開サイト継続）:** クラウドの DO スキーマ版がローカルの RssSpool より新しい場合、`--yes` や `--allow-schema-upgrade` があってもアップロード前に拒否します。万一 Worker 側で検知した場合も、DO は書き込み・公開処理をすべて拒否（HTTP 426、構造化ログ `schema_downgrade_rejected`）しつつ、R2 からの既存静的サイト配信（`GET`/`HEAD`）は継続します。
 
-破壊的変更や依存関係の注意事項がないか、事前に [CHANGELOG](../CHANGELOG_ja.md) を確認してください。
+破壊的変更や依存関係の注意事項がないか事前に [CHANGELOG](../CHANGELOG_ja.md) を確認し、サポート対象バージョン・SemVer・ランタイム・非推奨方針については[サポート・互換性方針](support_ja.md)を参照してください。
 
 ### HTTP 200 と HTTP 202 の区別
 

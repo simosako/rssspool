@@ -11,8 +11,12 @@ import {
   CfMissingError,
   checkNodeVersionCompatibility,
   classifyCfError,
+  compareSemver,
   createCfClient,
+  getSemverUpdateType,
+  parseSemver,
   recommendedCfRange,
+  recommendedNodeRange as defaultRecommendedNodeRange,
   redactText,
 } from "./cloudflare.js";
 import {
@@ -41,6 +45,8 @@ const defaultReadinessTimeoutMs = 75_000;
 const defaultReadinessIntervalMs = 2_000;
 const defaultPublishTimeoutMs = 90_000;
 const defaultRemoteStatusTimeoutMs = 15_000;
+const defaultUpdateCheckTimeoutMs = 3_000;
+const defaultRegistryLatestUrl = "https://registry.npmjs.org/rssspool/latest";
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ipv4Pattern = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 const hostnameLabelPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -87,15 +93,127 @@ function errorDetail(error, lang, extraSecrets = []) {
   return formatCliError(error, lang, extraSecrets, redactText);
 }
 
-export async function readRequiredNodeRange() {
+async function readLocalPackageMeta() {
   try {
     const raw = await readFile(new URL("../package.json", import.meta.url), "utf8");
     const parsed = JSON.parse(raw);
-    if (typeof parsed?.engines?.node === "string" && parsed.engines.node.trim()) {
-      return parsed.engines.node.trim();
-    }
-  } catch {}
-  return ">=24";
+    return {
+      version: typeof parsed?.version === "string" && parsed.version.trim() ? parsed.version.trim() : null,
+      nodeRange: typeof parsed?.engines?.node === "string" && parsed.engines.node.trim()
+        ? parsed.engines.node.trim()
+        : ">=24",
+    };
+  } catch {
+    return { version: null, nodeRange: ">=24" };
+  }
+}
+
+export async function readRequiredNodeRange() {
+  return (await readLocalPackageMeta()).nodeRange;
+}
+
+function isTruthyDisableFlag(value) {
+  if (typeof value !== "string") return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized === "1" || normalized === "true" || normalized === "yes";
+}
+
+export async function checkLatestRssSpoolVersion({
+  currentVersion,
+  env = {},
+  disabled = false,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = defaultUpdateCheckTimeoutMs,
+  registryUrl = defaultRegistryLatestUrl,
+} = {}) {
+  if (disabled === true) {
+    return { status: "skipped", reason: "option" };
+  }
+  if (Boolean(env?.CI)) {
+    return { status: "skipped", reason: "ci" };
+  }
+  if (isTruthyDisableFlag(env?.RSSSPOOL_NO_UPDATE_CHECK) || isTruthyDisableFlag(env?.NO_UPDATE_NOTIFIER)) {
+    return { status: "skipped", reason: "env" };
+  }
+  if (typeof fetchImpl !== "function") {
+    return { status: "skipped", reason: "disabled_fetch" };
+  }
+  const parsedCurrent = parseSemver(currentVersion);
+  if (!parsedCurrent || parsedCurrent.prerelease !== null) {
+    return { status: "skipped", reason: "invalid_current" };
+  }
+
+  let response;
+  try {
+    response = await fetchImpl(registryUrl, {
+      method: "GET",
+      headers: { accept: "application/json" },
+      signal: AbortSignal.timeout(Math.max(1, timeoutMs)),
+      redirect: "manual",
+    });
+  } catch {
+    return { status: "unavailable", reason: "network" };
+  }
+
+  if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
+    await response.body?.cancel?.().catch(() => {});
+    return { status: "unavailable", reason: "redirect" };
+  }
+
+  if (response.status !== 200) {
+    await response.body?.cancel?.().catch(() => {});
+    return { status: "unavailable", reason: "http_error" };
+  }
+
+  let payload;
+  try {
+    payload = await response.json();
+  } catch {
+    return { status: "unavailable", reason: "invalid_json" };
+  }
+
+  if (!payload || typeof payload !== "object" || Array.isArray(payload) || typeof payload.version !== "string") {
+    return { status: "unavailable", reason: "invalid_payload" };
+  }
+
+  const parsedLatest = parseSemver(payload.version);
+  if (!parsedLatest) {
+    return { status: "unavailable", reason: "invalid_payload" };
+  }
+  if (parsedLatest.prerelease !== null) {
+    return { status: "up_to_date", reason: "prerelease_ignored" };
+  }
+
+  const latest = `${parsedLatest.major}.${parsedLatest.minor}.${parsedLatest.patch}`;
+  const updateType = getSemverUpdateType(currentVersion, latest);
+  if (!updateType) {
+    return { status: "up_to_date", latest };
+  }
+  return { status: "update_available", latest, updateType };
+}
+
+async function inspectScaffoldDrift({ cwd, standardScripts, gitignoreLines, warnings, lang }) {
+  if (!standardScripts || typeof standardScripts !== "object" || !Array.isArray(gitignoreLines)) {
+    return;
+  }
+  let scaffold;
+  try {
+    scaffold = await planProjectScaffoldSync({ cwd, standardScripts, gitignoreLines });
+  } catch {
+    return;
+  }
+  if (!scaffold.hasChanges) return;
+  const parts = [];
+  if (scaffold.cfChange) {
+    parts.push(`cf ${scaffold.cfChange.from ?? cliText(lang, "upgrade_scaffold_cf_missing")} -> ${scaffold.cfChange.to}`);
+  }
+  if (scaffold.addedScripts.length > 0) {
+    parts.push(`scripts: ${scaffold.addedScripts.join(", ")}`);
+  }
+  if (scaffold.addedGitignore.length > 0) {
+    parts.push(`.gitignore: ${scaffold.addedGitignore.join(", ")}`);
+  }
+  warnings.push(cliText(lang, "warn_scaffold_drift", { details: parts.join("; ") }));
 }
 
 function formatRemoteStatusFailure(result, lang) {
@@ -986,13 +1104,22 @@ async function inspectLocalPrerequisites({
   cf,
   checks,
   issues,
+  warnings,
   lang,
   nodeVersion,
   requiredNodeRange,
+  recommendedNodeRange,
+  standardScripts,
+  gitignoreLines,
 }) {
-  const nodeCompat = checkNodeVersionCompatibility(nodeVersion, requiredNodeRange);
+  const nodeCompat = checkNodeVersionCompatibility(nodeVersion, requiredNodeRange, {
+    recommendedRange: recommendedNodeRange,
+  });
   if (nodeCompat.ok) {
     checks.push({ name: "node-version", ok: true, detail: cliText(lang, "check_node_ok", nodeCompat) });
+    if (nodeCompat.atMinimumWarning) {
+      warnings.push(cliText(lang, "warn_node_minimum", nodeCompat));
+    }
   } else {
     const message = cliText(lang, "check_node_incompatible", nodeCompat);
     checks.push({ name: "node-version", ok: false, detail: message });
@@ -1016,6 +1143,8 @@ async function inspectLocalPrerequisites({
       remediation: cliText(lang, "check_config_rem"),
     });
   }
+
+  await inspectScaffoldDrift({ cwd, standardScripts, gitignoreLines, warnings, lang });
 
   let cfInfo = null;
   try {
@@ -1479,7 +1608,11 @@ async function inspectPreflight({
   fetchImpl = globalThis.fetch,
   nodeVersion = process.versions.node,
   requiredNodeRange,
+  recommendedNodeRange = defaultRecommendedNodeRange,
   targetSchemaVersion = currentDoSchemaVersion,
+  version,
+  standardScripts,
+  gitignoreLines,
 }) {
   const resolvedNodeRange = requiredNodeRange ?? await readRequiredNodeRange();
   const checks = [];
@@ -1498,9 +1631,13 @@ async function inspectPreflight({
     cf,
     checks,
     issues,
+    warnings,
     lang,
     nodeVersion,
     requiredNodeRange: resolvedNodeRange,
+    recommendedNodeRange,
+    standardScripts,
+    gitignoreLines,
   });
   const base = { checks, issues, warnings, unverified, ...prereq };
   if (!prereq.cfInfo) {
@@ -1621,6 +1758,36 @@ async function inspectPreflight({
             warnings.push(cliText(lang, "remote_status_cloud_incompatible", {
               remote: st.doSchemaVersion,
               cloudTarget: st.targetSchemaVersion,
+              target: targetSchemaVersion,
+            }));
+          }
+          if (version) {
+            if (st.legacyStatus) {
+              warnings.push(cliText(lang, "warn_cloud_version_legacy", { local: version }));
+            } else if (st.rssspoolVersion) {
+              const versionCmp = compareSemver(version, st.rssspoolVersion);
+              if (versionCmp !== null && versionCmp > 0) {
+                warnings.push(cliText(lang, "warn_cloud_version_older", {
+                  remote: st.rssspoolVersion,
+                  local: version,
+                }));
+              } else if (versionCmp !== null && versionCmp < 0) {
+                warnings.push(cliText(lang, "warn_cloud_version_newer", {
+                  remote: st.rssspoolVersion,
+                  local: version,
+                }));
+              }
+            }
+          }
+          if (!st.legacyStatus && st.compatibilityDate && st.compatibilityDate !== workerCompatibilityDate) {
+            warnings.push(cliText(lang, "warn_cloud_compat_date_diff", {
+              remote: st.compatibilityDate,
+              local: workerCompatibilityDate,
+            }));
+          }
+          if (st.doSchemaVersion < targetSchemaVersion) {
+            warnings.push(cliText(lang, "warn_cloud_schema_upgrade_pending", {
+              remote: st.doSchemaVersion,
               target: targetSchemaVersion,
             }));
           }
@@ -1755,26 +1922,72 @@ export async function runDoctor({
   stderr = process.stderr,
   cfRunner,
   fetchImpl = globalThis.fetch,
+  registryFetchImpl,
+  updateCheckTimeoutMs = defaultUpdateCheckTimeoutMs,
+  registryUrl = defaultRegistryLatestUrl,
+  noUpdateCheck = false,
+  version,
+  standardScripts,
+  gitignoreLines,
   nodeVersion = process.versions.node,
   requiredNodeRange,
+  recommendedNodeRange = defaultRecommendedNodeRange,
   targetSchemaVersion = currentDoSchemaVersion,
 } = {}) {
+  const meta = version === undefined || requiredNodeRange === undefined ? await readLocalPackageMeta() : null;
+  const resolvedVersion = version ?? meta?.version ?? null;
+  const resolvedNodeRange = requiredNodeRange ?? meta?.nodeRange ?? ">=24";
+  const resolvedRegistryFetch = registryFetchImpl !== undefined
+    ? registryFetchImpl
+    : fetchImpl === globalThis.fetch && !cfRunner
+      ? globalThis.fetch
+      : null;
+
   const cf = createCfClient({ cwd, env, runner: cfRunner });
-  const report = await inspectPreflight({
-    cwd,
-    env,
-    domainOption: domain,
-    cf,
-    interactive: false,
-    allowLogin: false,
-    prompter: null,
-    stdout,
-    lang,
-    fetchImpl,
-    nodeVersion,
-    requiredNodeRange,
-    targetSchemaVersion,
-  });
+  const updateCheckPromise = resolvedRegistryFetch
+    ? checkLatestRssSpoolVersion({
+        currentVersion: resolvedVersion,
+        env,
+        disabled: Boolean(noUpdateCheck),
+        fetchImpl: resolvedRegistryFetch,
+        timeoutMs: updateCheckTimeoutMs,
+        registryUrl,
+      })
+    : Promise.resolve({ status: "skipped", reason: "disabled_fetch" });
+
+  const [report, updateResult] = await Promise.all([
+    inspectPreflight({
+      cwd,
+      env,
+      domainOption: domain,
+      cf,
+      interactive: false,
+      allowLogin: false,
+      prompter: null,
+      stdout,
+      lang,
+      fetchImpl,
+      nodeVersion,
+      requiredNodeRange: resolvedNodeRange,
+      recommendedNodeRange,
+      targetSchemaVersion,
+      version: resolvedVersion,
+      standardScripts,
+      gitignoreLines,
+    }),
+    updateCheckPromise,
+  ]);
+
+  if (updateResult.status === "update_available") {
+    const key = updateResult.updateType === "major" ? "warn_update_available_major" : "warn_update_available";
+    report.warnings.push(cliText(lang, key, {
+      current: resolvedVersion,
+      latest: updateResult.latest,
+    }));
+  } else if (updateResult.status === "unavailable") {
+    report.unverified.push(cliText(lang, "doctor_unverified_update_check"));
+  }
+
   printPreflightReport(report, stdout, stderr, lang);
   return report.ok ? 0 : 1;
 }

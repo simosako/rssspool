@@ -1,10 +1,15 @@
 # RssSpool ロードマップ
 
-現在地：RssSpool `v1.2.0`（npm: `rssspool@1.2.0`、Git タグ `v1.2.0`、GitHub Release）を公開し、**Step 23（更新・非推奨の気づき導線とサポート方針）**（[add-update-awareness-and-support-policy](../openspec/changes/add-update-awareness-and-support-policy/proposal.md)）を設計・提案中。
+現在地：RssSpool `v1.2.0`（npm: `rssspool@1.2.0`、Git タグ `v1.2.0`、GitHub Release）を公開し、**Step 23（更新・非推奨の気づき導線とサポート方針）**（[add-update-awareness-and-support-policy](../openspec/changes/add-update-awareness-and-support-policy/proposal.md)）を実装・ローカル検証完了（レビュー待ち）。
 
-## Step 23 — 更新・非推奨の気づき導線とサポート方針（提案中）
+## Step 23 — 更新・非推奨の気づき導線とサポート方針（実装・検証完了、レビュー待ち）
 
-[add-update-awareness-and-support-policy](../openspec/changes/add-update-awareness-and-support-policy/proposal.md) および [ADR 0011](decisions/0011-update-awareness-and-support-policy.md) に基づき、`doctor` でのローカル／クラウド差分・足場ズレ・非致命な npm 最新版チェック・最小 Node.js ライン使用時警告の導線と、英日のサポート対象バージョン・互換性ポリシーの明文化を計画している。
+[add-update-awareness-and-support-policy](../openspec/changes/add-update-awareness-and-support-policy/proposal.md) および [ADR 0011](decisions/0011-update-awareness-and-support-policy.md) に基づき、新規外部依存なし・配布物 19 ファイル構成を維持したまま、`doctor` の気づき導線と英日のサポート・互換性方針を実装・検証した。
+
+- `src/cloudflare.js` に安定版 semver 比較（`compareSemver`・`getSemverUpdateType`）と `recommendedNodeRange = ">=24"` による `checkNodeVersionCompatibility` の最小対応ライン警告（`atMinimumWarning`）を追加した。
+- `doctor` に読み取り専用のプロジェクト足場ズレ検知（`planProjectScaffoldSync` 再利用）、クラウド実状態との差分警告（旧版 Worker・版差分・`compatibility_date` 差分・不可逆 DO SQLite スキーマ移行予告）、最小 Node.js ライン警告、および非致命・抑止可能な npm 最新版チェック（`checkLatestRssSpoolVersion`：3 秒タイムアウト、`redirect: "manual"`、`registryFetchImpl` 分離、`CI`・`RSSSPOOL_NO_UPDATE_CHECK`・`NO_UPDATE_NOTIFIER`・`--no-update-check` 抑止、未認証・`cf` 未導入時でもローカル結果表示）を英日メッセージ付きで追加した。`preview`・`deploy`・`sync`・`upgrade` は npm レジストリへ自動問い合わせしない。
+- [SECURITY.md](../SECURITY.md) / [SECURITY_ja.md](../SECURITY_ja.md) に Supported Versions 表（最新マイナー `1.2.x` のみ）を追加し、[サポート・互換性方針](support.md)（[日本語](support_ja.md)）を新設、`README.md`（GitHub `blob/main` URL）・`README_ja.md`・`docs/operations.md` / `docs/operations_ja.md`（相対リンクおよび `--no-update-check` / 環境変数説明）から相互リンクした。
+- **検証結果**: `npm test` 111 件、`npm run test:workers` 83 件（ベンチマーク 2 件＋Workers 81 件）、`npm run pagination:verify` 1 件、`npm pack --dry-run`（19 ファイル構成・96.4 kB）、`/tmp` クリーン環境での tarball 導入・英日 `doctor --help`・`doctor --no-update-check` 動作確認、公開文書リンク・アンカー整合チェック（24 ファイル・204 リンク）、`OPENSPEC_TELEMETRY=0 openspec validate --all --strict`（7 件）、`git diff --check` がすべて通過。実 npm レジストリへのライブ問い合わせ表示は未確認（モック検証済み）。
 
 ## Step 22 — GitHub Actions 運用オプション（完了・v1.2.0 公開済み）
 

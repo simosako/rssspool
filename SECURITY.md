@@ -2,6 +2,17 @@
 
 [日本語訳](SECURITY_ja.md)
 
+## Supported versions
+
+Only the latest minor release line receives bug fixes and security updates. Older minor lines are not backported; upgrade to the latest release using `npm install rssspool@latest && npx rssspool upgrade`.
+
+| Version | Supported |
+| --- | --- |
+| `1.2.x` (latest minor) | Yes |
+| `< 1.2` | No (upgrade recommended) |
+
+For versioning guarantees, compatibility rules, database migration policy, runtime requirements, and deprecation notice rules, see the [Support and Compatibility Policy](docs/support.md).
+
 ## Reporting a vulnerability (private)
 
 Do **not** report security vulnerabilities in public issues or pull requests.

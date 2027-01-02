@@ -74,6 +74,7 @@ npm run preview
 ## サポート・方針・開発
 
 - [RssSpool で公開する前に（免責事項）](DISCLAIMER_ja.md)（[English](DISCLAIMER.md)）
+- [サポート・互換性方針](docs/support_ja.md)（[English](docs/support.md)）
 - [セキュリティ方針と非公開報告](SECURITY_ja.md)（[English](SECURITY.md)）
 - [変更履歴](CHANGELOG_ja.md)（[English](CHANGELOG.md)）
 - [貢献ガイド・ローカル開発手順](CONTRIBUTING_ja.md)（[English](CONTRIBUTING.md)）

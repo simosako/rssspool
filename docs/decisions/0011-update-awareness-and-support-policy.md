@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed — Step 23（`add-update-awareness-and-support-policy`）で検討・提案中。
+Implemented (pending review) — Step 23（`add-update-awareness-and-support-policy`）の実装とローカル検証を完了（レビュー待ち）。
 
 ## Context
 
@@ -50,4 +50,14 @@ Step 21（[ADR 0009](0009-upgrade-and-schema-migration.md)）で `rssspool upgra
 
 ## Verification
 
-- 未実施（実装・テスト完了後に結果を追記する）。
+- 2027-01-02 ローカル検証（Linux x86_64、Node.js v24.24.0）:
+  - `npm test`: 111 件成功（0 件失敗）
+  - `npm run test:workers`: 83 件成功（`benchmark/recovery.workers.js` 2 件、`workers/new-features.workers.js` 13 件、`workers/site.workers.js` 68 件）
+  - `npm run pagination:verify`: 1 件成功（合成 5,000 件・1 件表示の初回・中断・再開・解除・GC）
+  - `npm pack --dry-run`: 19 ファイル構成（96.4 kB、unpacked 428.1 kB）、新規外部依存ゼロ・不要ファイル非混入
+  - `/tmp` クリーン環境への tarball 導入: 英日 `doctor --help` で `--no-update-check`・`RSSSPOOL_NO_UPDATE_CHECK=1`・`NO_UPDATE_NOTIFIER=1` を確認、`init` 直後の `doctor --no-update-check --lang ja` でローカル Node.js 判定と `cf` 未導入案内を確認（検証後 `/tmp` 一時ディレクトリを削除）
+  - 公開文書リンク・アンカー整合チェック: 24 ファイル・204 リンク、エラー 0 件
+  - `OPENSPEC_TELEMETRY=0 openspec validate --all --strict`: 7 件成功（0 件失敗）
+  - `git diff --check`: 異常なし
+  - ソースコード新規コメント検査: 0 件
+- 未確認: 公開済み npm レジストリ（`https://registry.npmjs.org/rssspool/latest`）に対する実通信による更新通知表示、および将来の `recommendedNodeRange` 引き上げ時の実環境表示（単体・モックテストでは検証済み）。

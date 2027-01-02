@@ -374,22 +374,55 @@ async function handlePreviewCommand(rest, { cwd, stdout, stderr, lang }) {
 
 async function handleDoctorCommand(
   rest,
-  { cwd, env, stdin, stdout, stderr, lang, cfRunner, fetchImpl, nodeVersion, requiredNodeRange, targetSchemaVersion }
+  {
+    cwd,
+    env,
+    stdin,
+    stdout,
+    stderr,
+    lang,
+    cfRunner,
+    fetchImpl,
+    registryFetchImpl,
+    updateCheckTimeoutMs,
+    registryUrl,
+    nodeVersion,
+    requiredNodeRange,
+    recommendedNodeRange,
+    targetSchemaVersion,
+  }
 ) {
-  const parsed = parseSubcommand(rest, { domain: { type: "string" } }, "help_doctor", { lang, stdout, stderr });
+  const parsed = parseSubcommand(
+    rest,
+    {
+      domain: { type: "string" },
+      "no-update-check": { type: "boolean" },
+    },
+    "help_doctor",
+    { lang, stdout, stderr }
+  );
   if (parsed.done) return parsed.code;
+  const version = await readPackageVersion();
   return runDoctor({
     cwd,
     env,
     domain: parsed.values.domain,
+    noUpdateCheck: Boolean(parsed.values["no-update-check"]),
+    version,
+    standardScripts: standardProjectScripts,
+    gitignoreLines: projectGitignoreLines,
     lang,
     stdin,
     stdout,
     stderr,
     cfRunner,
     fetchImpl,
+    ...(registryFetchImpl !== undefined ? { registryFetchImpl } : {}),
+    ...(updateCheckTimeoutMs !== undefined ? { updateCheckTimeoutMs } : {}),
+    ...(registryUrl !== undefined ? { registryUrl } : {}),
     ...(nodeVersion !== undefined ? { nodeVersion } : {}),
     ...(requiredNodeRange !== undefined ? { requiredNodeRange } : {}),
+    ...(recommendedNodeRange !== undefined ? { recommendedNodeRange } : {}),
     ...(targetSchemaVersion !== undefined ? { targetSchemaVersion } : {}),
   });
 }
@@ -544,12 +577,16 @@ export async function runCli(
     stderr = process.stderr,
     cfRunner,
     fetchImpl,
+    registryFetchImpl,
+    updateCheckTimeoutMs,
+    registryUrl,
     readinessTimeoutMs,
     readinessIntervalMs,
     sleepImpl,
     nowImpl,
     nodeVersion,
     requiredNodeRange,
+    recommendedNodeRange,
     targetSchemaVersion,
     npmRunner,
   } = {}
@@ -610,12 +647,16 @@ export async function runCli(
         lang,
         cfRunner,
         fetchImpl,
+        registryFetchImpl,
+        updateCheckTimeoutMs,
+        registryUrl,
         readinessTimeoutMs,
         readinessIntervalMs,
         sleepImpl,
         nowImpl,
         nodeVersion,
         requiredNodeRange,
+        recommendedNodeRange,
         targetSchemaVersion,
         npmRunner,
       });

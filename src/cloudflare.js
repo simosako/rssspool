@@ -9,6 +9,7 @@ const execFileAsync = promisify(execFile);
 export const pinnedCfVersion = "1.4.0";
 export const recommendedCfRange = "~1.4.0";
 export const supportedCfConstraint = Object.freeze({ major: 1, minor: 4, minPatch: 0 });
+export const recommendedNodeRange = ">=24";
 
 const semverPattern = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 
@@ -23,6 +24,46 @@ export function parseSemver(value) {
     return null;
   }
   return { major, minor, patch, prerelease: match[4] ?? null };
+}
+
+export function compareSemver(a, b) {
+  const parsedA = parseSemver(a);
+  const parsedB = parseSemver(b);
+  if (!parsedA || !parsedB || parsedA.prerelease !== null || parsedB.prerelease !== null) {
+    return null;
+  }
+  if (parsedA.major !== parsedB.major) return parsedA.major > parsedB.major ? 1 : -1;
+  if (parsedA.minor !== parsedB.minor) return parsedA.minor > parsedB.minor ? 1 : -1;
+  if (parsedA.patch !== parsedB.patch) return parsedA.patch > parsedB.patch ? 1 : -1;
+  return 0;
+}
+
+export function getSemverUpdateType(currentVersion, latestVersion) {
+  const parsedCurrent = parseSemver(currentVersion);
+  const parsedLatest = parseSemver(latestVersion);
+  if (!parsedCurrent || !parsedLatest || parsedCurrent.prerelease !== null || parsedLatest.prerelease !== null) {
+    return null;
+  }
+  const cmp = compareSemver(latestVersion, currentVersion);
+  if (cmp === null || cmp <= 0) return null;
+  if (parsedLatest.major > parsedCurrent.major) return "major";
+  if (parsedLatest.minor > parsedCurrent.minor) return "minor";
+  return "patch";
+}
+
+function satisfiesMinNodeRange(parsed, range) {
+  const rangeMatch = typeof range === "string"
+    ? range.trim().match(/^>=\s*v?(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?(?:\.(0|[1-9]\d*))?$/)
+    : null;
+  if (!rangeMatch) return null;
+  const reqMajor = Number(rangeMatch[1]);
+  const reqMinor = rangeMatch[2] !== undefined ? Number(rangeMatch[2]) : 0;
+  const reqPatch = rangeMatch[3] !== undefined ? Number(rangeMatch[3]) : 0;
+  return (
+    parsed.major > reqMajor ||
+    (parsed.major === reqMajor && parsed.minor > reqMinor) ||
+    (parsed.major === reqMajor && parsed.minor === reqMinor && parsed.patch >= reqPatch)
+  );
 }
 
 export function checkCfVersionCompatibility(version) {
@@ -47,25 +88,40 @@ export function checkCfVersionCompatibility(version) {
   };
 }
 
-export function checkNodeVersionCompatibility(nodeVersion = process.versions.node, requiredRange = ">=24") {
+export function checkNodeVersionCompatibility(
+  nodeVersion = process.versions.node,
+  requiredRange = ">=24",
+  { recommendedRange = recommendedNodeRange } = {}
+) {
   const parsed = parseSemver(nodeVersion);
-  const rangeMatch = typeof requiredRange === "string"
-    ? requiredRange.trim().match(/^>=\s*v?(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?(?:\.(0|[1-9]\d*))?$/)
-    : null;
-  if (!parsed || !rangeMatch) {
-    return { ok: false, current: String(nodeVersion ?? "unknown"), required: String(requiredRange ?? ">=24") };
+  const reqString = String(requiredRange ?? ">=24").trim();
+  const recString = String(recommendedRange ?? recommendedNodeRange).trim();
+  if (!parsed) {
+    return {
+      ok: false,
+      current: String(nodeVersion ?? "unknown"),
+      required: reqString,
+      recommended: recString,
+      atMinimumWarning: false,
+    };
   }
-  const reqMajor = Number(rangeMatch[1]);
-  const reqMinor = rangeMatch[2] !== undefined ? Number(rangeMatch[2]) : 0;
-  const reqPatch = rangeMatch[3] !== undefined ? Number(rangeMatch[3]) : 0;
-  const ok =
-    parsed.major > reqMajor ||
-    (parsed.major === reqMajor && parsed.minor > reqMinor) ||
-    (parsed.major === reqMajor && parsed.minor === reqMinor && parsed.patch >= reqPatch);
+  const ok = satisfiesMinNodeRange(parsed, reqString);
+  if (ok === null) {
+    return {
+      ok: false,
+      current: String(nodeVersion ?? "unknown"),
+      required: reqString,
+      recommended: recString,
+      atMinimumWarning: false,
+    };
+  }
+  const meetsRecommended = satisfiesMinNodeRange(parsed, recString);
   return {
     ok,
     current: `${parsed.major}.${parsed.minor}.${parsed.patch}`,
-    required: requiredRange.trim(),
+    required: reqString,
+    recommended: recString,
+    atMinimumWarning: ok && meetsRecommended === false,
   };
 }
 
