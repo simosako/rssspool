@@ -365,3 +365,23 @@ test("生成パスが他の回のディレクトリと衝突する組合せを�
     (error) => error instanceof AppError && error.code === "naming_dir_conflict"
   );
 });
+
+test("テンプレートの予約プレースホルダ文字・サロゲートペア境界・転送件数上限を安全に処理する", () => {
+  assert.throws(
+    () => validateEpisodeUrlPattern("/\uE000/{id}.html"),
+    (error) => error instanceof AppError && error.code === "config_invalid_episode_url_pattern"
+  );
+  const longUnicodeTitle = "𠮟".repeat(85);
+  const slug = slugifyTitle(longUnicodeTitle);
+  assert.equal(Array.from(slug).length, 80);
+  assert.equal(slug.isWellFormed(), true);
+
+  const tooManyRules = Array.from({ length: 10001 }, (_, index) => ({
+    from: `/old-${index}.html`,
+    to: "/ep1.html",
+  }));
+  assert.throws(
+    () => validateRedirects(tooManyRules, new Set(["index.html", "style.css", "ep1.html"])),
+    (error) => error instanceof AppError && error.code === "config_redirects_limit"
+  );
+});

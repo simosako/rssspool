@@ -3,26 +3,13 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import { validateRssUrl } from "./generate.js";
+import { loadSiteInputs, validateRssUrl } from "./generate.js";
 import { AppError } from "./i18n.js";
-import { parseRedirectsText, validateRedirects } from "./naming.js";
-import { appearance } from "./site.js";
 
 export const workerCompatibilityDate = "2026-12-28";
 export const workerCronSchedule = "*/15 * * * *";
 export const durableObjectClassName = "Publisher";
 export const durableObjectInstanceName = "show";
-
-async function readRequiredFile(filePath, label) {
-  try {
-    return await readFile(filePath, "utf8");
-  } catch (error) {
-    if (error.code === "ENOENT") {
-      throw new AppError("generate_file_not_found", { label });
-    }
-    throw error;
-  }
-}
 
 export async function readProjectFeedUrl(cwd = process.cwd()) {
   const filePath = join(cwd, "rssspool.feed.json");
@@ -55,35 +42,12 @@ export async function readProjectFeedUrl(cwd = process.cwd()) {
   return validateRssUrl(parsed.rssUrl);
 }
 
-async function readOptionalFile(filePath) {
-  try {
-    return await readFile(filePath, "utf8");
-  } catch (error) {
-    if (error.code === "ENOENT") return "";
-    throw error;
-  }
-}
-
 export async function loadValidatedProjectInputs(cwd = process.cwd()) {
-  const [feedUrl, configRaw, customCss, baseCss, redirectsText] = await Promise.all([
+  const [feedUrl, inputs] = await Promise.all([
     readProjectFeedUrl(cwd),
-    readRequiredFile(join(cwd, "rssspool.json"), "rssspool.json"),
-    readRequiredFile(join(cwd, "custom.css"), "custom.css"),
-    readFile(new URL("./style.css", import.meta.url), "utf8"),
-    readOptionalFile(join(cwd, "redirects.txt")),
+    loadSiteInputs(cwd),
   ]);
-  let rawConfig;
-  try {
-    rawConfig = JSON.parse(configRaw);
-  } catch {
-    throw new AppError("generate_invalid_json", { label: "rssspool.json" });
-  }
-  if (!rawConfig || typeof rawConfig !== "object" || Array.isArray(rawConfig)) {
-    throw new AppError("config_not_object");
-  }
-  const theme = appearance(rawConfig, baseCss, customCss);
-  validateRedirects(parseRedirectsText(redirectsText), new Set());
-  return { feedUrl, rawConfig, customCss, baseCss, redirectsText, theme };
+  return { feedUrl, ...inputs };
 }
 
 export async function buildWorkerBundle({
@@ -192,7 +156,7 @@ export async function buildWorkerBundle({
 
     return { buildDir, outputRoot, bundleDir, workerConfig, buildId, cleanup };
   } catch (error) {
-    await cleanup();
+    await cleanup().catch(() => {});
     throw error;
   }
 }

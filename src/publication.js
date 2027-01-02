@@ -1,5 +1,5 @@
 import { resolveSiteLanguage } from "./i18n.js";
-import { isReservedEpisodePath, isValidEpisodePath, listPath, listPathPattern, redirectsEqual } from "./naming.js";
+import { isReservedEpisodePath, isValidEpisodePath, listPath, listPathPattern, redirectsEqual, sha256Hex } from "./naming.js";
 import { defaultPodcastLabel, episodeSocialImage, paginate, visibleEpisodes } from "./site.js";
 
 export const htmlFormat = 4;
@@ -75,8 +75,10 @@ export function buildManifest(version, fileOwners, redirects = {}) {
   }
   const manifest = { format: 2, version, versions, files };
   if (Object.keys(redirects).length) {
-    if (!validateManifestRedirects(redirects)) throw new Error("Invalid manifest redirects");
-    manifest.redirects = redirects;
+    const validated = validateManifestRedirects(redirects);
+    if (!validated) throw new Error("Invalid manifest redirects");
+    const sorted = Object.entries(validated).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    manifest.redirects = Object.fromEntries(sorted);
   }
   return manifest;
 }
@@ -112,33 +114,12 @@ export function resolveManifestKey(manifest, path) {
   return `${owner}/${path}`;
 }
 
-export function resolveManifestPath(raw, expectedVersion, path) {
-  if (typeof raw !== "string" || !raw || !isPublicPath(path)) return null;
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return null;
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-  if (parsed.format !== 2 || parsed.version !== expectedVersion || !isVersionId(parsed.version)) return null;
-  if (!Array.isArray(parsed.versions) || !parsed.files || typeof parsed.files !== "object" || Array.isArray(parsed.files)) {
-    return null;
-  }
-  return resolveManifestKey(parsed, path);
-}
-
 export function manifestKeys(manifest) {
   const keys = [`${manifest.version}/manifest.json`];
   for (const [path, index] of Object.entries(manifest.files)) {
     keys.push(`${manifest.versions[index]}/${path}`);
   }
   return keys;
-}
-
-async function sha256Hex(value) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 export function indexFingerprint(format, info, episodes, theme, html = htmlFormat) {

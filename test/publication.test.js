@@ -835,3 +835,13 @@ test("R2 書き込み再試行は 200・500・1000 ms で最大 3 回試し、�
     assert.deepEqual(retries, waits.map((_, i) => ({ operation: "r2_put", retries: i + 1, code: 10001 })));
   }
 });
+
+test("buildManifest は redirects のキーを昇順で正規化して保存する", () => {
+  const manifest = buildManifest(
+    v1,
+    [["index.html", v1], ["style.css", v1], ["ep1.html", v1]],
+    { "/z-old.html": "/ep1.html", "/a-old.html": "/", "/m-old.html": "/ep1.html" }
+  );
+  assert.deepEqual(Object.keys(manifest.redirects), ["/a-old.html", "/m-old.html", "/z-old.html"]);
+  assert.deepEqual(parseManifest(JSON.stringify(manifest), v1).redirects, manifest.redirects);
+});

@@ -47,7 +47,7 @@
   "scripts": {
     "generate": "node src/generate.js",
     "dev": "wrangler dev --local --config benchmark/wrangler.feasibility.jsonc",
-    "test": "node --test",
+    "test": "node --test \"test/*.test.js\" \"benchmark/*.test.js\"",
     "measure:fixture": "node benchmark/measure-fixture.js",
     "measure:dev": "wrangler dev --local --config benchmark/wrangler.measurement.jsonc",
     "publication:dev": "wrangler dev --local --config benchmark/wrangler.publication.jsonc",

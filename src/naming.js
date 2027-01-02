@@ -13,12 +13,12 @@ export function listPath(page) {
 
 const episodeUrlVariablePattern = /\{([a-z]+)\}/g;
 const episodeSegmentPattern = /^[\p{L}\p{N}._-]+$/u;
-const episodePathComponentPattern = /^[\p{L}\p{N}._/-]+$/u;
 const unsafeRedirectPathPattern = /[\p{Cc}\\%?#\s]/u;
 const maxSlugLength = 80;
 const maxEpisodeNumberLength = 15;
 const maxSegmentBytes = 255;
 const maxPathBytes = 1024;
+const maxRedirects = 10000;
 const pathPlaceholder = "\uE000";
 const reservedEpisodePaths = new Set([
   ".rssspool",
@@ -134,21 +134,20 @@ export function normalizeEpisodeNumber(value) {
 
 export function slugifyTitle(title) {
   if (typeof title !== "string") return null;
-  const slug = title.normalize("NFKC").toLowerCase()
+  const cleaned = title.normalize("NFKC").toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, maxSlugLength)
-    .replace(/-+$/g, "");
+    .replace(/^-+|-+$/g, "");
+  const slug = Array.from(cleaned).slice(0, maxSlugLength).join("").replace(/-+$/g, "");
   return slug || null;
 }
 
 export async function identifierKey(id) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(id));
+  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(id));
   return Array.from(new Uint8Array(digest, 0, 16), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-async function sha256Hex(value) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+export async function sha256Hex(value) {
+  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(value));
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
@@ -195,7 +194,7 @@ function validatePatternShape(pattern) {
   if (typeof pattern !== "string" || pattern.length < 8 || !pattern.startsWith("/") || !pattern.endsWith(".html")) {
     throw new AppError("config_invalid_episode_url_pattern", { field: "episodeUrlPattern" });
   }
-  if (/[\p{Cc}\\%?#\s]/u.test(pattern)) {
+  if (/[\p{Cc}\\%?#\s]/u.test(pattern) || pattern.includes(pathPlaceholder)) {
     throw new AppError("config_invalid_episode_url_pattern", { field: "episodeUrlPattern" });
   }
   const names = [...patternVariables(pattern)];
@@ -378,7 +377,7 @@ function validateRedirectPath(value, { allowRoot }) {
   if (unsafeRedirectPathPattern.test(value)) return false;
   return value.slice(1).split("/").every((segment) => {
     if (!segment || segment === "." || segment === ".." || byteLength(segment) > maxSegmentBytes) return false;
-    return episodePathComponentPattern.test(segment);
+    return episodeSegmentPattern.test(segment);
   });
 }
 
@@ -415,6 +414,9 @@ function isManagedRedirectPath(relative) {
 }
 
 export function validateRedirects(rules, generatedPaths) {
+  if (rules.length > maxRedirects) {
+    throw new AppError("config_redirects_limit", { max: maxRedirects });
+  }
   const generated = generatedPaths instanceof Set ? generatedPaths : new Set(generatedPaths);
   const sources = new Set();
   for (const { from, to } of rules) {
@@ -434,6 +436,10 @@ export function validateRedirects(rules, generatedPaths) {
   for (const { from, to } of rules) {
     if (sources.has(to)) throw new AppError("config_redirects_chain", { path: from });
   }
+}
+
+export function generatedRedirectPaths(episodes) {
+  return ["index.html", "style.css", ...episodes.map(({ path }) => path)];
 }
 
 export function redirectsEqual(a, b) {

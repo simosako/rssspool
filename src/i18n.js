@@ -249,6 +249,7 @@ export const cliMessages = {
     config_redirects_admin_path: "redirects.txt: {path} is a reserved management path.",
     config_redirects_page_conflict: "redirects.txt: {path} collides with a generated page.",
     config_redirects_target: "redirects.txt: redirect target {path} must be \"/\" or a public .html page.",
+    config_redirects_limit: "redirects.txt: exceeds the maximum of {max} redirect rules.",
     naming_invalid_path: "Generated episode path is invalid: {path}",
     naming_reserved_path: "Generated episode path uses a reserved name: {path}",
     naming_path_conflict: "Episode paths still collide after applying the short identifier suffix: {path}",
@@ -308,7 +309,6 @@ export const cliMessages = {
     check_domain_mismatch: "Target domain mismatch: project is recorded for \"{recorded}\", but \"{requested}\" was requested.",
     check_domain_mismatch_rem: "Use the recorded domain \"{recorded}\" or initialize a separate project directory for \"{requested}\".",
     check_publish_token_rem: "Set RSSSPOOL_PUBLISH_TOKEN to a dedicated random secret separate from CLOUDFLARE_API_TOKEN.",
-    check_hygiene_secret_key: "rssspool.json contains a suspicious key \"{key}\". Never store secrets in rssspool.json.",
 
     auth_required: "Cloudflare authentication is required before deploying.",
     auth_login_prompt: "Open Cloudflare browser authentication (cf auth login)? [y/N]: ",
@@ -675,6 +675,7 @@ export const cliMessages = {
     config_redirects_admin_path: "redirects.txt: {path} は予約された管理用パスです。",
     config_redirects_page_conflict: "redirects.txt: {path} は生成ページと衝突しています。",
     config_redirects_target: "redirects.txt: 転送先 {path} は \"/\" または公開 .html ページで指定してください。",
+    config_redirects_limit: "redirects.txt: 転送ルールの上限（{max} 件）を超えています。",
     naming_invalid_path: "生成された各回のパスが不正です: {path}",
     naming_reserved_path: "生成された各回のパスが予約名です: {path}",
     naming_path_conflict: "短縮 ID の接尾辞を付けても各回のパスが重複しています: {path}",
@@ -734,7 +735,6 @@ export const cliMessages = {
     check_domain_mismatch: "公開先ドメインが一致しません: 記録は \"{recorded}\" ですが、\"{requested}\" が指定されました。",
     check_domain_mismatch_rem: "記録済みの \"{recorded}\" を使うか、\"{requested}\" 用に別のプロジェクトを作成してください。",
     check_publish_token_rem: "CLOUDFLARE_API_TOKEN とは別の専用シークレットを RSSSPOOL_PUBLISH_TOKEN に設定してください。",
-    check_hygiene_secret_key: "rssspool.json に秘密情報の可能性があるキー \"{key}\" が含まれています。rssspool.json に秘密を保存しないでください。",
 
     auth_required: "公開前に Cloudflare の認証が必要です。",
     auth_login_prompt: "ブラウザで Cloudflare に認証しますか（cf auth login）？ [y/N]: ",

@@ -1,9 +1,16 @@
 import { decodeHTMLAttribute } from "entities";
 import { Parser } from "htmlparser2";
 
+export function hasAuthorityAt(value) {
+  const start = value.indexOf("://") + 3;
+  const rest = value.slice(start);
+  const end = rest.search(/[/?#]/);
+  return (end === -1 ? rest : rest.slice(0, end)).includes("@");
+}
+
 function linkUrl(value) {
   if (typeof value !== "string" || !/^https?:\/\/[^/?#]/i.test(value) ||
-      /[\s\\<>"\p{Cc}]/u.test(value) || !URL.canParse(value)) return null;
+      /[\s\\<>"\p{Cc}]/u.test(value) || hasAuthorityAt(value) || !URL.canParse(value)) return null;
   const url = new URL(value);
   return url.username || url.password ? null : value;
 }
@@ -72,13 +79,16 @@ function trimUrl(candidate) {
 }
 
 export function* descriptionParts({ description, links = [] }) {
+  const text = typeof description === "string" ? description : "";
   let offset = 0;
-  for (const link of links) {
-    yield* plainParts(description.slice(offset, link.start));
-    yield { text: description.slice(link.start, link.end), href: linkUrl(link.href) };
+  for (const link of Array.isArray(links) ? links : []) {
+    if (!Number.isInteger(link?.start) || !Number.isInteger(link?.end) ||
+        link.start < offset || link.end <= link.start || link.end > text.length) continue;
+    yield* plainParts(text.slice(offset, link.start));
+    yield { text: text.slice(link.start, link.end), href: linkUrl(link.href) };
     offset = link.end;
   }
-  yield* plainParts(description.slice(offset));
+  yield* plainParts(text.slice(offset));
 }
 
 function* plainParts(value) {
