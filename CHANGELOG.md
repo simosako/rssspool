@@ -2,6 +2,24 @@
 
 [日本語訳](CHANGELOG_ja.md)
 
+## [1.1.0] - 2027-01-02
+
+### Added
+
+- **`rssspool upgrade` command and project scaffold sync (Step 21):** Adds `rssspool upgrade` (`npm run upgrade`) with `--domain`, `--yes`, `--dry-run`, `--allow-schema-upgrade`, `--rotate-publish-token`, and `--skip-deploy`. Checks Node.js requirements (`>=24`), atomically and non-destructively updates `package.json` (`dependencies.cf` range and missing standard scripts while preserving custom fields/scripts) and `.gitignore`, verifies local `cf`, and runs a safe cloud redeploy.
+- **Compatible `cf` version range management:** Switches project `cf` dependency from exact `1.4.0` to patch range `~1.4.0` (`1.4.x` compatible) using lightweight zero-dependency semver checks in `doctor`, `deploy`, and `upgrade`.
+- **Live cloud runtime & schema self-reporting:** Extends authenticated `GET /publish` to return `rssspoolVersion`, `compatibilityDate`, `doSchemaVersion`, `targetSchemaVersion`, `r2Format`, and `schemaCompatible` alongside `workerBuildId` and `publisherBuildId`. The CLI always queries live cloud status without caching versions in `.rssspool-state/deploy.json`, with backward-compatible fallback (`doSchemaVersion = 1`) for existing `v1.0.0` Workers.
+- **Forward-only Durable Object SQLite schema migrations and downgrade protection:** Manages schema versions in a single-row `schema_version` table via `ctx.blockConcurrencyWhile()` and per-step `storage.transactionSync()` transactions (`0 -> 1` normalization for `v1.0.0` data and `v1 -> v2 -> ...` step upgrades). Rejects downgrades (`schema_version > targetSchemaVersion`) without writing to SQLite (HTTP 426 + `schema_downgrade_rejected` log) while keeping R2 static site serving online. Adds a pre-upload schema upgrade confirmation gate (`--allow-schema-upgrade`; `--yes` alone intentionally stops on irreversible migrations) and unconditional pre-upload downgrade rejection.
+
+### Fixed
+
+- **Security and reliability hardening:** Rejects empty/malformed URL credentials (`https://@host`, `https:host`, backslashes, control characters), non-string XML, and invalid description link spans; adds a 90-second timeout to `POST /publish`; cancels unconsumed HTTP/R2 response streams (including `HEAD`); limits `isNodeScript` header reads to 256 bytes with guaranteed FD closure; enforces a 10,000-rule limit on `redirects.txt` with early 422/CLI rejection; prevents surrogate-pair truncation in title slugs and out-of-range years in `<time>`; hardens `redactText`, `isPathInside`, `siteUrl` comparison, `hashesEqual`, and deterministic manifest redirect ordering.
+
+### Verified & unverified scope
+
+- **Verified:** Live Cloudflare upgrade from published `rssspool@1.0.0` to `v1.1.0` candidate (preserving archived episodes, custom `package.json` scripts, and 15-minute Cron), clean-environment tarball install, and local `workerd` tests for multi-step `v1 -> v2 -> v3` migrations, rollback/idempotent restart, and HTTP 426 downgrade protection.
+- **Still unverified:** Live Cloudflare execution of an actual `v1 -> v2` schema step (current schema version is `1`), macOS and Windows verification, real desktop OAuth browser login, strict minimum API token permissions, real-podcast DNS cutover, live X card rendering, and live Cloudflare Free measurements for heavily paginated or 5,000-episode sites.
+
 ## [1.0.0] - 2027-01-02
 
 ### Added
