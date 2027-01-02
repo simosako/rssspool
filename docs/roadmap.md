@@ -1,10 +1,10 @@
 # RssSpool ロードマップ
 
-現在地：RssSpool `v1.2.0`（npm: `rssspool@1.2.0`、Git タグ `v1.2.0`、GitHub Release）を公開し、**Step 23（更新・非推奨の気づき導線とサポート方針）**（[add-update-awareness-and-support-policy](../openspec/changes/add-update-awareness-and-support-policy/proposal.md)）を実装・ローカル検証完了（レビュー待ち）。
+現在地：RssSpool `v1.2.0`（npm: `rssspool@1.2.0`、Git タグ `v1.2.0`、GitHub Release）を公開し、**Step 23（更新・非推奨の気づき導線とサポート方針）**（[add-update-awareness-and-support-policy](../openspec/changes/archive/2027-01-02-add-update-awareness-and-support-policy/proposal.md)）の実装・全体レビュー・ローカル検証を完了した。
 
-## Step 23 — 更新・非推奨の気づき導線とサポート方針（実装・検証完了、レビュー待ち）
+## Step 23 — 更新・非推奨の気づき導線とサポート方針（完了）
 
-[add-update-awareness-and-support-policy](../openspec/changes/add-update-awareness-and-support-policy/proposal.md) および [ADR 0011](decisions/0011-update-awareness-and-support-policy.md) に基づき、新規外部依存なし・配布物 19 ファイル構成を維持したまま、`doctor` の気づき導線と英日のサポート・互換性方針を実装・検証した。
+[add-update-awareness-and-support-policy](../openspec/changes/archive/2027-01-02-add-update-awareness-and-support-policy/proposal.md) および [ADR 0011](decisions/0011-update-awareness-and-support-policy.md) に基づき、新規外部依存なし・配布物 19 ファイル構成を維持したまま、`doctor` の気づき導線と英日のサポート・互換性方針を実装・検証した。
 
 - `src/cloudflare.js` に安定版 semver 比較（`compareSemver`・`getSemverUpdateType`）と `recommendedNodeRange = ">=24"` による `checkNodeVersionCompatibility` の最小対応ライン警告（`atMinimumWarning`）を追加した。
 - `doctor` に読み取り専用のプロジェクト足場ズレ検知（`planProjectScaffoldSync` 再利用）、クラウド実状態との差分警告（旧版 Worker・版差分・`compatibility_date` 差分・不可逆 DO SQLite スキーマ移行予告）、最小 Node.js ライン警告、および非致命・抑止可能な npm 最新版チェック（`checkLatestRssSpoolVersion`：3 秒タイムアウト、`redirect: "manual"`、`registryFetchImpl` 分離、`CI`・`RSSSPOOL_NO_UPDATE_CHECK`・`NO_UPDATE_NOTIFIER`・`--no-update-check` 抑止、未認証・`cf` 未導入時でもローカル結果表示）を英日メッセージ付きで追加した。`preview`・`deploy`・`sync`・`upgrade` は npm レジストリへ自動問い合わせしない。

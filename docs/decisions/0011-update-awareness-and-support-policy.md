@@ -2,7 +2,7 @@
 
 ## Status
 
-Implemented (pending review) — Step 23（`add-update-awareness-and-support-policy`）の実装とローカル検証を完了（レビュー待ち）。
+Accepted — Step 23（`add-update-awareness-and-support-policy`）で実装・コードおよび公開ドキュメントレビュー・ローカル検証を完了。
 
 ## Context
 
@@ -50,8 +50,8 @@ Step 21（[ADR 0009](0009-upgrade-and-schema-migration.md)）で `rssspool upgra
 
 ## Verification
 
-- 2027-01-02 ローカル検証（Linux x86_64、Node.js v24.24.0）:
-  - `npm test`: 111 件成功（0 件失敗）
+- 2027-01-02 ローカル検証（Linux x86_64、Node.js v24.24.0、レビュー修正 `db9e084` 反映後）:
+  - `npm test`: 111 件成功（0 件失敗、`deploy` 実行中へ `doctor` 専用警告が混入しない回帰検証を含む）
   - `npm run test:workers`: 83 件成功（`benchmark/recovery.workers.js` 2 件、`workers/new-features.workers.js` 13 件、`workers/site.workers.js` 68 件）
   - `npm run pagination:verify`: 1 件成功（合成 5,000 件・1 件表示の初回・中断・再開・解除・GC）
   - `npm pack --dry-run`: 19 ファイル構成（96.4 kB、unpacked 428.1 kB）、新規外部依存ゼロ・不要ファイル非混入
