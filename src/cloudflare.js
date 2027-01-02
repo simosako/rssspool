@@ -460,16 +460,6 @@ export function createCfClient({ cwd = process.cwd(), env = process.env, runner 
       return extractResultList(parseJsonPayload(stdout, "durable-objects namespaces list"));
     },
 
-    async listWorkerSecrets(accountId, workerName) {
-      try {
-        const { stdout } = await execCf(["workers", "secrets", "list", "--worker", workerName, "-q"], { accountId });
-        return extractResultList(parseJsonPayload(stdout, "workers secrets list"));
-      } catch (error) {
-        if (classifyCfError(error) === "not_found") return [];
-        throw error;
-      }
-    },
-
     async deployPrebuilt({ buildDir, accountId, secretsFile, dryRun = false }) {
       const args = ["deploy", "--prebuilt", "--provision=false", "-q"];
       if (dryRun) args.push("--dry-run");

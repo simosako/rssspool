@@ -3,9 +3,10 @@ import { realpathSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { hasAuthorityAt } from "./description.js";
 import { fetchFeed } from "./feed.js";
 import { AppError } from "./i18n.js";
-import { assignEpisodePaths, parseRedirectsText, validateRedirects } from "./naming.js";
+import { assignEpisodePaths, generatedRedirectPaths, parseRedirectsText, validateRedirects } from "./naming.js";
 import { appearance, pages, visibleEpisodes } from "./site.js";
 export function validateRssUrl(value) {
   if (typeof value !== "string" || !value) {
@@ -14,10 +15,7 @@ export function validateRssUrl(value) {
   if (/[\s\\\p{Cc}]/u.test(value) || !/^https?:\/\/[^/?#]/i.test(value)) {
     throw new AppError("generate_invalid_rss_url");
   }
-  const afterScheme = value.slice(value.indexOf("://") + 3);
-  const authorityEnd = afterScheme.search(/[/?#]/);
-  const authority = authorityEnd === -1 ? afterScheme : afterScheme.slice(0, authorityEnd);
-  if (authority.includes("@")) {
+  if (hasAuthorityAt(value)) {
     throw new AppError("generate_rss_credentials");
   }
   if (!URL.canParse(value)) {
@@ -125,23 +123,28 @@ function buildCsv(show) {
   return `${[header, ...csvRows(show)].join("\n")}\n`;
 }
 
-export async function generateSite(url, { cwd = process.cwd() } = {}) {
-  const feedUrl = validateRssUrl(url);
-  const [json, base, custom, redirectsText] = await Promise.all([
+export async function loadSiteInputs(cwd = process.cwd()) {
+  const [configRaw, baseCss, customCss, redirectsText] = await Promise.all([
     readProjectFile(join(cwd, "rssspool.json"), "rssspool.json"),
     readFile(new URL("./style.css", import.meta.url), "utf8"),
     readProjectFile(join(cwd, "custom.css"), "custom.css"),
     readOptionalProjectFile(join(cwd, "redirects.txt")),
   ]);
-  let config;
+  let rawConfig;
   try {
-    config = JSON.parse(json);
+    rawConfig = JSON.parse(configRaw);
   } catch {
     throw new AppError("generate_invalid_json", { label: "rssspool.json" });
   }
-  const theme = appearance(config, base, custom);
+  const theme = appearance(rawConfig, baseCss, customCss);
   const redirectRules = parseRedirectsText(redirectsText);
   validateRedirects(redirectRules, new Set());
+  return { rawConfig, baseCss, customCss, redirectsText, redirectRules, theme };
+}
+
+export async function generateSite(url, { cwd = process.cwd() } = {}) {
+  const feedUrl = validateRssUrl(url);
+  const { theme, redirectRules } = await loadSiteInputs(cwd);
   const distDir = join(cwd, "dist");
   await inspectOutputDirectory(distDir);
   const csvDir = join(cwd, ".rssspool");
@@ -149,7 +152,7 @@ export async function generateSite(url, { cwd = process.cwd() } = {}) {
   const csvPath = join(csvDir, "episodes.csv");
   const show = await fetchFeed(feedUrl);
   await assignEpisodePaths(show.episodes, theme.episodeUrlPattern);
-  validateRedirects(redirectRules, ["index.html", "style.css", ...show.episodes.map(({ path }) => path)]);
+  validateRedirects(redirectRules, generatedRedirectPaths(show.episodes));
   const csvContent = buildCsv(show);
   const work = await mkdtemp(join(cwd, ".rssspool-"));
   const next = join(work, "site");

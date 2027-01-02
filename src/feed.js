@@ -1,4 +1,4 @@
-import { episodeDescription } from "./description.js";
+import { episodeDescription, hasAuthorityAt } from "./description.js";
 import { AppError, isTimeoutError, safeErrorCode } from "./i18n.js";
 import { assignEpisodePaths, identifierKey, normalizeEpisodeNumber, parseBuildDate } from "./naming.js";
 import { XMLParser, XMLValidator } from "fast-xml-parser";
@@ -12,13 +12,6 @@ const parser = new XMLParser({
 function text(value) {
   const content = typeof value === "string" ? value : value?.["#text"];
   return typeof content === "string" ? content.trim() : "";
-}
-
-function hasAuthorityAt(value) {
-  const start = value.indexOf("://") + 3;
-  const rest = value.slice(start);
-  const end = rest.search(/[/?#]/);
-  return (end === -1 ? rest : rest.slice(0, end)).includes("@");
 }
 
 function mediaUrl(value) {

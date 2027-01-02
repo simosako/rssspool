@@ -5,6 +5,7 @@ import {
   assignEpisodePaths,
   decodeSitePath,
   encodeEpisodePath,
+  generatedRedirectPaths,
   legacyEpisodePathPattern,
   parseRedirectsText,
   validateRedirects,
@@ -184,11 +185,43 @@ export function createPublisher({ config, custom, css, redirects = "", buildId =
       return changed;
     }
 
+    #persistPlanning(changedEpisodes, allocation) {
+      const sql = this.ctx.storage.sql;
+      for (const [id, value] of changedEpisodes) {
+        sql.exec("INSERT OR REPLACE INTO episodes VALUES (?, ?)", id, value);
+      }
+      if (allocation.changed) this.#applyAssignments(allocation);
+    }
+
+    async #replanFromArchive(show, saved, styleHash, theme, redirectRules, force, { updateStyle = true, clearPending = true, markPending = false } = {}) {
+      const storage = this.ctx.storage;
+      const sql = storage.sql;
+      const allocation = await assignEpisodePaths(show.episodes, theme.episodeUrlPattern, this.#loadPreviousAssignments());
+      const changedEpisodes = this.#changedEpisodeValues(show.episodes, saved);
+      const planned = await this.#planFromShow(show, theme, redirectRules, force, allocation);
+      if (planned.noop) {
+        storage.transactionSync(() => {
+          this.#persistPlanning(changedEpisodes, allocation);
+          sql.exec("DELETE FROM versions WHERE role = 'staging'");
+          sql.exec("DELETE FROM publication");
+          if (updateStyle) sql.exec("INSERT OR REPLACE INTO published_style VALUES (1, ?)", styleHash);
+          if (clearPending) sql.exec("UPDATE feed SET pending = 0 WHERE id = 1");
+        });
+        return null;
+      }
+      const job = storage.transactionSync(() => {
+        this.#persistPlanning(changedEpisodes, allocation);
+        if (markPending) sql.exec("UPDATE feed SET pending = 1 WHERE id = 1");
+        return this.#startFromPlan(planned.plan, styleHash, planned.baseVersion, planned.version);
+      });
+      return { job, show };
+    }
+
     async #planFromShow(show, theme, redirectRules, force, allocation) {
       const version = crypto.randomUUID();
       const { baseVersion, publishedFiles, publishedRedirects } = this.#loadPublishedBaseline();
       const { episodes: _, ...info } = show;
-      validateRedirects(redirectRules, ["index.html", "style.css", ...show.episodes.map(({ path }) => path)]);
+      validateRedirects(redirectRules, generatedRedirectPaths(show.episodes));
       const redirects = Object.fromEntries(redirectRules.map(({ from, to }) => [from, to]));
       const plan = await planPublication({
         version,
@@ -251,31 +284,11 @@ export function createPublisher({ config, custom, css, redirects = "", buildId =
       const history = archive.order.map(id => JSON.parse(saved.get(id)));
       if (!accepted) {
         const show = { ...archive.info, episodes: history };
-        const allocation = await assignEpisodePaths(show.episodes, theme.episodeUrlPattern, this.#loadPreviousAssignments());
-        const renamedValues = this.#changedEpisodeValues(show.episodes, saved);
-        const planned = await this.#planFromShow(show, theme, redirectRules, force && !stale, allocation);
-        const persistPlanning = () => {
-          for (const [id, value] of renamedValues) {
-            sql.exec("INSERT OR REPLACE INTO episodes VALUES (?, ?)", id, value);
-          }
-          if (allocation.changed) this.#applyAssignments(allocation);
-        };
-        if (planned.noop) {
-          storage.transactionSync(() => {
-            persistPlanning();
-            sql.exec("DELETE FROM versions WHERE role = 'staging'");
-            sql.exec("DELETE FROM publication");
-            if (styleChanged) sql.exec("INSERT OR REPLACE INTO published_style VALUES (1, ?)", styleHash);
-            if (previous?.pending) sql.exec("UPDATE feed SET pending = 0 WHERE id = 1");
-          });
-          return null;
-        }
-        const job = storage.transactionSync(() => {
-          persistPlanning();
-          sql.exec("UPDATE feed SET pending = 1 WHERE id = 1");
-          return this.#startFromPlan(planned.plan, styleHash, planned.baseVersion, planned.version);
+        return this.#replanFromArchive(show, saved, styleHash, theme, redirectRules, force && !stale, {
+          updateStyle: styleChanged,
+          clearPending: Boolean(previous?.pending),
+          markPending: true,
         });
-        return { job, show };
       }
 
       const { episodes, ...info } = accepted.show;
@@ -303,10 +316,7 @@ export function createPublisher({ config, custom, css, redirects = "", buildId =
 
       const planned = await this.#planFromShow(show, theme, redirectRules, force, allocation);
       return storage.transactionSync(() => {
-        for (const [id, value] of changedEpisodes) {
-          sql.exec("INSERT OR REPLACE INTO episodes VALUES (?, ?)", id, value);
-        }
-        if (allocation.changed) this.#applyAssignments(allocation);
+        this.#persistPlanning(changedEpisodes, allocation);
         if (planned.noop) {
           sql.exec("DELETE FROM versions WHERE role = 'staging'");
           sql.exec("DELETE FROM publication");
@@ -512,7 +522,7 @@ export function createPublisher({ config, custom, css, redirects = "", buildId =
           redirectRules = parseRedirectsText(this.redirects ?? "");
         } catch (error) {
           const field = error.code === "config_unknown_key" ? "unknown"
-            : error.code?.startsWith("config_redirects") || error.code?.startsWith("config_invalid_redirects") ? "redirects.txt"
+            : error.code?.startsWith("config_redirects") ? "redirects.txt"
               : error.params?.field ?? error.message;
           logPublication("invalid_site_settings", job, "settings", { field });
           return 422;
@@ -538,29 +548,9 @@ export function createPublisher({ config, custom, css, redirects = "", buildId =
         } else if (job.format !== this.format || !hashesEqual(job.hash, hash)) {
           show = this.#loadArchive();
           const savedData = new Map(sql.exec("SELECT id, data FROM episodes").toArray().map(row => [row.id, row.data]));
-          const allocation = await assignEpisodePaths(show.episodes, theme.episodeUrlPattern, this.#loadPreviousAssignments());
-          const changedEpisodes = this.#changedEpisodeValues(show.episodes, savedData);
-          const planned = await this.#planFromShow(show, theme, redirectRules, trigger === "manual", allocation);
-          const persistPlanning = () => {
-            for (const [id, value] of changedEpisodes) {
-              sql.exec("INSERT OR REPLACE INTO episodes VALUES (?, ?)", id, value);
-            }
-            if (allocation.changed) this.#applyAssignments(allocation);
-          };
-          if (planned.noop) {
-            storage.transactionSync(() => {
-              persistPlanning();
-              sql.exec("DELETE FROM versions WHERE role = 'staging'");
-              sql.exec("DELETE FROM publication");
-              sql.exec("INSERT OR REPLACE INTO published_style VALUES (1, ?)", hash);
-              sql.exec("UPDATE feed SET pending = 0 WHERE id = 1");
-            });
-            return 204;
-          }
-          job = storage.transactionSync(() => {
-            persistPlanning();
-            return this.#startFromPlan(planned.plan, hash, planned.baseVersion, planned.version);
-          });
+          const replanned = await this.#replanFromArchive(show, savedData, hash, theme, redirectRules, trigger === "manual");
+          if (!replanned) return 204;
+          ({ show, job } = replanned);
         }
         if (previous && previous.version !== job.version) {
           logPublication("publication_restarted", job, job.phase, {

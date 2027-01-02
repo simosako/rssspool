@@ -309,7 +309,6 @@ export const cliMessages = {
     check_domain_mismatch: "Target domain mismatch: project is recorded for \"{recorded}\", but \"{requested}\" was requested.",
     check_domain_mismatch_rem: "Use the recorded domain \"{recorded}\" or initialize a separate project directory for \"{requested}\".",
     check_publish_token_rem: "Set RSSSPOOL_PUBLISH_TOKEN to a dedicated random secret separate from CLOUDFLARE_API_TOKEN.",
-    check_hygiene_secret_key: "rssspool.json contains a suspicious key \"{key}\". Never store secrets in rssspool.json.",
 
     auth_required: "Cloudflare authentication is required before deploying.",
     auth_login_prompt: "Open Cloudflare browser authentication (cf auth login)? [y/N]: ",
@@ -736,7 +735,6 @@ export const cliMessages = {
     check_domain_mismatch: "公開先ドメインが一致しません: 記録は \"{recorded}\" ですが、\"{requested}\" が指定されました。",
     check_domain_mismatch_rem: "記録済みの \"{recorded}\" を使うか、\"{requested}\" 用に別のプロジェクトを作成してください。",
     check_publish_token_rem: "CLOUDFLARE_API_TOKEN とは別の専用シークレットを RSSSPOOL_PUBLISH_TOKEN に設定してください。",
-    check_hygiene_secret_key: "rssspool.json に秘密情報の可能性があるキー \"{key}\" が含まれています。rssspool.json に秘密を保存しないでください。",
 
     auth_required: "公開前に Cloudflare の認証が必要です。",
     auth_login_prompt: "ブラウザで Cloudflare に認証しますか（cf auth login）？ [y/N]: ",

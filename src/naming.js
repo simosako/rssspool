@@ -13,7 +13,6 @@ export function listPath(page) {
 
 const episodeUrlVariablePattern = /\{([a-z]+)\}/g;
 const episodeSegmentPattern = /^[\p{L}\p{N}._-]+$/u;
-const episodePathComponentPattern = /^[\p{L}\p{N}._/-]+$/u;
 const unsafeRedirectPathPattern = /[\p{Cc}\\%?#\s]/u;
 const maxSlugLength = 80;
 const maxEpisodeNumberLength = 15;
@@ -143,12 +142,12 @@ export function slugifyTitle(title) {
 }
 
 export async function identifierKey(id) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(id));
+  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(id));
   return Array.from(new Uint8Array(digest, 0, 16), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-async function sha256Hex(value) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+export async function sha256Hex(value) {
+  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(value));
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
@@ -378,7 +377,7 @@ function validateRedirectPath(value, { allowRoot }) {
   if (unsafeRedirectPathPattern.test(value)) return false;
   return value.slice(1).split("/").every((segment) => {
     if (!segment || segment === "." || segment === ".." || byteLength(segment) > maxSegmentBytes) return false;
-    return episodePathComponentPattern.test(segment);
+    return episodeSegmentPattern.test(segment);
   });
 }
 
@@ -437,6 +436,10 @@ export function validateRedirects(rules, generatedPaths) {
   for (const { from, to } of rules) {
     if (sources.has(to)) throw new AppError("config_redirects_chain", { path: from });
   }
+}
+
+export function generatedRedirectPaths(episodes) {
+  return ["index.html", "style.css", ...episodes.map(({ path }) => path)];
 }
 
 export function redirectsEqual(a, b) {

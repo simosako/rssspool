@@ -36,7 +36,6 @@ const defaultPublishTimeoutMs = 90_000;
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ipv4Pattern = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 const hostnameLabelPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-const secretKeyPattern = /(?:token|secret|password|apikey|api_key|authorization)/i;
 
 const pricingUrls = [
   "https://developers.cloudflare.com/workers/platform/pricing/",
@@ -466,16 +465,6 @@ function createPrompter(stdin, stdout, lang = defaultLanguage) {
   };
 }
 
-function checkProjectHygiene(rawConfig, lang) {
-  const warnings = [];
-  for (const key of Object.keys(rawConfig ?? {})) {
-    if (secretKeyPattern.test(key)) {
-      warnings.push(cliText(lang, "check_hygiene_secret_key", { key }));
-    }
-  }
-  return warnings;
-}
-
 async function verifyTargetResources({
   cf,
   accountId,
@@ -797,7 +786,6 @@ async function inspectPreflight({
   try {
     projectInputs = await loadValidatedProjectInputs(cwd);
     checks.push({ name: "project-config", ok: true, detail: cliText(lang, "check_config_ok") });
-    warnings.push(...checkProjectHygiene(projectInputs.rawConfig, lang));
   } catch (error) {
     const message = errorDetail(error, lang, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN]);
     checks.push({ name: "project-config", ok: false, detail: message });

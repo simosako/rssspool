@@ -1,7 +1,7 @@
 import { decodeHTMLAttribute } from "entities";
 import { Parser } from "htmlparser2";
 
-function hasAuthorityAt(value) {
+export function hasAuthorityAt(value) {
   const start = value.indexOf("://") + 3;
   const rest = value.slice(start);
   const end = rest.search(/[/?#]/);
