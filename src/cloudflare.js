@@ -40,7 +40,7 @@ export function redactText(text, extraSecrets = []) {
   for (const secret of orderedSecrets) {
     output = output.split(secret).join("[REDACTED]");
   }
-  output = output.replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s]*@)/gi, "$1[REDACTED]@");
+  output = output.replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s?#]*@)/gi, "$1[REDACTED]@");
   output = output.replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1[REDACTED]");
   output = output.replace(/(CLOUDFLARE_API_TOKEN\s*=\s*)(\S+)/gi, "$1[REDACTED]");
   output = output.replace(/(RSSSPOOL_PUBLISH_TOKEN\s*=\s*)(\S+)/gi, "$1[REDACTED]");

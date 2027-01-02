@@ -2342,12 +2342,12 @@ test("deploy は転送の連鎖や循環、重複、管理用パスをクラウ�
 
 test("redactText・resolveLocalCf・正規化済み siteUrl 比較・publish タイムアウトとストリーム解放を検証する", { timeout: 5000 }, async (t) => {
   const redacted = redactText(
-    "https://user:p@ss@example.com/feed.xml https://example.com/@show/feed.xml secret123456-longer secret123456",
+    "https://user:p@ss@example.com/feed.xml https://example.com/@show/feed.xml https://example.com?contact=a@b.com https://user:pass@example.com?contact=a@b.com secret123456-longer secret123456",
     ["secret123456", "secret123456-longer"]
   );
   assert.equal(
     redacted,
-    "https://[REDACTED]@example.com/feed.xml https://example.com/@show/feed.xml [REDACTED] [REDACTED]"
+    "https://[REDACTED]@example.com/feed.xml https://example.com/@show/feed.xml https://example.com?contact=a@b.com https://[REDACTED]@example.com?contact=a@b.com [REDACTED] [REDACTED]"
   );
 
   const { root, projectDir, secretDir } = await setupProject(t, {
