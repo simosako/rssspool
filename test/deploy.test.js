@@ -3004,6 +3004,8 @@ test("rssspool upgrade は Node 要件検査・足場非破壊同期・dry-run �
     assert.equal(code, 0, err.text());
     assert.match(out.text(), /dependencies\.cf 1\.4\.0 -> ~1\.4\.0/);
     assert.match(out.text(), /add scripts upgrade/);
+    assert.match(out.text(), /add allowScripts \(esbuild, workerd\)/);
+    assert.match(out.text(), /add overrides \(miniflare > ws@>=8\.0\.0 <=8\.23\.3\)/);
     assert.match(out.text(), /No local files or Cloudflare resources were modified/);
     assert.equal(await readFile(join(projectDir, "package.json"), "utf8"), legacyPackageJson);
     assert.equal(await readFile(join(projectDir, ".gitignore"), "utf8"), legacyGitignore);
@@ -3034,6 +3036,16 @@ test("rssspool upgrade は Node 要件検査・足場非破壊同期・dry-run �
     assert.equal(updatedPkg.scripts.preview, "rssspool preview --lang ja");
     assert.equal(updatedPkg.scripts.customCheck, "echo custom");
     assert.equal(updatedPkg.scripts.upgrade, "rssspool upgrade");
+    assert.deepEqual(updatedPkg.allowScripts, {
+      esbuild: false,
+      workerd: false,
+    });
+    assert.deepEqual(updatedPkg.overrides, {
+      miniflare: {
+        "ws@>=8.0.0 <=8.23.3": "^8.23.4",
+      },
+    });
+    assert.match(out.text(), /Run "npm install" to apply the updated package\.json overrides/);
 
     const updatedIgnore = await readFile(join(projectDir, ".gitignore"), "utf8");
     assert.match(updatedIgnore, /^# user notes\nmy-scratch\/\n/);
@@ -3284,6 +3296,8 @@ test("doctor はファイルやクラウドを変更せず足場ズレ・クラ�
     assert.equal(code, 0, err.text());
     assert.match(out.text(), /cf 1\.4\.0 -> ~1\.4\.0/);
     assert.match(out.text(), /scripts: upgrade/);
+    assert.match(out.text(), /allowScripts: esbuild, workerd/);
+    assert.match(out.text(), /overrides: miniflare > ws@>=8\.0\.0 <=8\.23\.3/);
     assert.match(out.text(), /\.gitignore:/);
     assert.match(out.text(), /npm run upgrade/);
     assert.match(out.text(), /below the recommended version \(>=26\)/);
@@ -3706,5 +3720,133 @@ test("checkLatestRssSpoolVersion と doctor は非致命・抑止可能な更新
     });
     assert.equal(deployCode, 0);
     assert.equal(registryCalls, 0);
+  }
+});
+
+test("upgrade と doctor は既存の allowScripts・overrides・不正型フィールドを尊重し、未設定分のみ非破壊同期する", async (t) => {
+  const { projectDir, secretDir } = await setupProject(t);
+  const env = {
+    CLOUDFLARE_API_TOKEN: "cf_token_npm_defaults_test_1234567890",
+    CLOUDFLARE_ACCOUNT_ID: "acc-1",
+    RSSSPOOL_SECRET_DIR: secretDir,
+    LANG: "en_US.UTF-8",
+  };
+  const mock = createMockCloudflare();
+
+  {
+    const pkg = JSON.parse(await readFile(join(projectDir, "package.json"), "utf8"));
+    pkg.allowScripts = { "esbuild@0.28.2": true, customPkg: true };
+    delete pkg.overrides;
+    await writeFile(join(projectDir, "package.json"), `${JSON.stringify(pkg, null, 2)}\n`, "utf8");
+
+    const doctorOut = createCapture();
+    const doctorErr = createCapture();
+    const doctorCode = await runCli(["doctor", "--domain", "podcast.example.com", "--no-update-check"], {
+      cwd: projectDir,
+      env,
+      stdout: doctorOut.stream,
+      stderr: doctorErr.stream,
+      cfRunner: mock.runner,
+    });
+    assert.equal(doctorCode, 0, doctorErr.text());
+    assert.match(doctorOut.text(), /allowScripts: workerd/);
+    assert.doesNotMatch(doctorOut.text(), /allowScripts:.*esbuild/);
+    assert.match(doctorOut.text(), /overrides: miniflare > ws@>=8\.0\.0 <=8\.23\.3/);
+
+    const upgradeOut = createCapture();
+    const upgradeErr = createCapture();
+    const upgradeCode = await runCli(["upgrade", "--skip-deploy", "--lang", "ja"], {
+      cwd: projectDir,
+      env,
+      stdout: upgradeOut.stream,
+      stderr: upgradeErr.stream,
+      cfRunner: mock.runner,
+    });
+    assert.equal(upgradeCode, 0, upgradeErr.text());
+    assert.match(upgradeOut.text(), /allowScripts を追加 \(workerd\)/);
+    assert.match(upgradeOut.text(), /overrides を追加 \(miniflare > ws@>=8\.0\.0 <=8\.23\.3\)/);
+    assert.match(upgradeOut.text(), /node_modules と package-lock\.json へ反映するには "npm install"/);
+
+    const updatedPkg = JSON.parse(await readFile(join(projectDir, "package.json"), "utf8"));
+    assert.deepEqual(updatedPkg.allowScripts, {
+      "esbuild@0.28.2": true,
+      customPkg: true,
+      workerd: false,
+    });
+    assert.deepEqual(updatedPkg.overrides, {
+      miniflare: {
+        "ws@>=8.0.0 <=8.23.3": "^8.23.4",
+      },
+    });
+  }
+
+  {
+    const pkg = JSON.parse(await readFile(join(projectDir, "package.json"), "utf8"));
+    pkg.allowScripts = { esbuild: true, "workerd@1.20261217.1": true };
+    pkg.overrides = { ws: "^8.23.4" };
+    const before = `${JSON.stringify(pkg, null, 2)}\n`;
+    await writeFile(join(projectDir, "package.json"), before, "utf8");
+
+    const upgradeOut = createCapture();
+    const upgradeErr = createCapture();
+    const upgradeCode = await runCli(["upgrade", "--skip-deploy"], {
+      cwd: projectDir,
+      env,
+      stdout: upgradeOut.stream,
+      stderr: upgradeErr.stream,
+      cfRunner: mock.runner,
+    });
+    assert.equal(upgradeCode, 0, upgradeErr.text());
+    assert.match(upgradeOut.text(), /already up to date/);
+    assert.doesNotMatch(upgradeOut.text(), /Run "npm install" to apply/);
+    assert.equal(await readFile(join(projectDir, "package.json"), "utf8"), before);
+  }
+
+  {
+    const pkg = JSON.parse(await readFile(join(projectDir, "package.json"), "utf8"));
+    pkg.allowScripts = ["not-an-object"];
+    pkg.overrides = { miniflare: "5.20261217.1" };
+    const before = `${JSON.stringify(pkg, null, 2)}\n`;
+    await writeFile(join(projectDir, "package.json"), before, "utf8");
+
+    const upgradeOut = createCapture();
+    const upgradeErr = createCapture();
+    const upgradeCode = await runCli(["upgrade", "--skip-deploy"], {
+      cwd: projectDir,
+      env,
+      stdout: upgradeOut.stream,
+      stderr: upgradeErr.stream,
+      cfRunner: mock.runner,
+    });
+    assert.equal(upgradeCode, 0, upgradeErr.text());
+    assert.equal(await readFile(join(projectDir, "package.json"), "utf8"), before);
+  }
+
+  {
+    const pkg = JSON.parse(await readFile(join(projectDir, "package.json"), "utf8"));
+    delete pkg.overrides;
+    await writeFile(join(projectDir, "package.json"), `${JSON.stringify(pkg, null, 2)}\n`, "utf8");
+
+    let installedVersion = "1.5.0";
+    const compatMock = createMockCloudflare({
+      rawOverrides: {
+        "--version": () => ({ code: 0, stdout: `${installedVersion}\n`, stderr: "" }),
+      },
+    });
+    const tty = createTtyPair([]);
+    const err = createCapture();
+    const code = await runCli(["upgrade", "--skip-deploy", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdin: tty.stdin,
+      stdout: tty.stdout,
+      stderr: err.stream,
+      cfRunner: compatMock.runner,
+      npmRunner: async () => {
+        installedVersion = "1.4.2";
+      },
+    });
+    assert.equal(code, 0, err.text());
+    assert.doesNotMatch(tty.text(), /Run "npm install" to apply the updated package\.json overrides/);
   }
 });

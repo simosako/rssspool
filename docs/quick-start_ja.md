@@ -32,7 +32,7 @@ npm install
 npm run preview
 ```
 
-必要なツールはすべてこのフォルダ内へ自動で入るため、`cf` や Wrangler を別途インストールする必要はありません。
+必要なツールはすべてこのフォルダ内へ自動で入るため、`cf` や Wrangler を別途インストールする必要はありません。生成される `package.json` には安全な `allowScripts` とスコープ限定の `overrides` も含まれます（`npm audit fix --force` は `cf` を非互換な旧版へ下げるため実行しないでください）。
 
 ### 3. `dist/index.html` をブラウザで開く
 

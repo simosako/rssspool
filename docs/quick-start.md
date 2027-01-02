@@ -32,7 +32,7 @@ npm install
 npm run preview
 ```
 
-All required tools are installed inside this folder automatically — you do not need to install `cf` or Wrangler globally.
+All required tools are installed inside this folder automatically — you do not need to install `cf` or Wrangler globally. The generated `package.json` also includes safe `allowScripts` and scoped `overrides` defaults; avoid running `npm audit fix --force` (which can downgrade `cf` to an incompatible version).
 
 ### 3. Open `dist/index.html`
 

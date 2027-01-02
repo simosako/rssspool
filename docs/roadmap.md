@@ -1,6 +1,15 @@
 # RssSpool ロードマップ
 
-現在地：RssSpool `v1.3.0` リリース準備中（Step 23 まで完了・アーカイブ済み）。
+現在地：RssSpool `v1.3.0` 公開済み。Step 24（番組プロジェクトの安全な npm 既定設定：`allowScripts`・`overrides`）まで完了・アーカイブ済み。
+
+## Step 24 — 番組プロジェクトの安全な npm 既定設定（完了）
+
+[harden-project-npm-defaults](../openspec/changes/archive/2027-01-02-harden-project-npm-defaults/proposal.md) および [ADR 0007](decisions/0007-deployment-and-configuration.md#step-24--番組プロジェクトの安全な-npm-既定設定allowscriptsoverrides) に基づき、新規外部依存なし・配布物 19 ファイル構成を維持したまま、`init`・`upgrade`・`doctor` における `allowScripts` と `overrides` の安全な既定設定・非破壊同期・英日案内を実装した。
+
+- `src/commands.js` に標準の `allowScripts`（`{ "esbuild": false, "workerd": false }`）およびスコープ限定 `overrides`（`{ "miniflare": { "ws@>=8.0.0 <=8.23.3": "^8.23.4" } }`）を定義し、`initProject` の生成 `package.json` へ含めるようにした。
+- `src/deploy.js` の `planProjectScaffoldSync`・`inspectScaffoldDrift`・`runUpgrade` と `src/i18n.js` の英日辞書を拡張し、既存プロジェクト（v1.0〜v1.3）に対する不足検知・非破壊マージ（既存の `esbuild`/`workerd` 承認・`ws` override・非オブジェクト値の保護）・`--dry-run` 無変更・`overrides` 追記時の `npm install` 実行案内を実装した。
+- RssSpool 本体リポジトリの `package.json` も同等の `allowScripts` とスコープ限定 `overrides` へ統一し、`docs/operations.md` / `docs/operations_ja.md` と `docs/quick-start.md` / `docs/quick-start_ja.md` に `npm audit fix --force` を実行しない注意と `npm run upgrade` + `npm install` の対処を追記した。
+- **検証結果**: `npm test` 112 件、`npm run test:workers` 83 件（ベンチマーク 2 件＋Workers 81 件）、`npm run pagination:verify` 1 件、`npm pack --dry-run`（19 ファイル構成・97.4 kB、ソース新規コメント 0 件）、リポジトリ本体での `npm install-scripts ls`（未レビュー 0 件）・`npm audit`（0 件）、リポジトリ外 `/tmp` クリーン環境での tarball 導入（`init` → `npm install --strict-allow-scripts` 警告 0 件 → `npm audit` 0 件 → `npm run preview` → `npm run deploy -- --dry-run`、旧形式 `package.json` への `doctor` / `upgrade --dry-run` / `upgrade --skip-deploy`）、`OPENSPEC_TELEMETRY=0 openspec validate --all --strict`、`git diff --check` がすべて通過。macOS / Windows 実機での `allowScripts: false` 動作は未実測。
 
 ## Step 23 — 更新・非推奨の気づき導線とサポート方針（完了・v1.3.0 リリース対象）
 
