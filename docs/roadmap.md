@@ -1,12 +1,10 @@
 # RssSpool ロードマップ
 
-現在地：Step 19.5 のアーカイブとマージを完了し、Step 20（`publish-v1-release`）を提案中。v1.0 公開判断と npm / tag / GitHub Release は Step 20 で実施する。
+現在地：RssSpool v1.0.0 を npm（`rssspool@1.0.0`）、Git タグ（`v1.0.0`）、GitHub Release として正式公開し、live の npm レジストリからのクリーン環境導入検証を完了した。
 
-## v1.0 公開までの残作業
+## Step 20 — v1.0.0 正式公開（完了）
 
-| Step | Change | 完了の目安 |
-|---|---|---|
-| 20（提案中） | [`publish-v1-release`](../openspec/changes/publish-v1-release/proposal.md) | 残るリスク、配布内容、権限を確認し、公開判断後に npm、タグ、GitHub Release を公開して導入を確認する |
+[publish-v1-release](../openspec/changes/archive/2027-01-02-publish-v1-release/proposal.md) に沿って、公開向けパッケージ設定と英日公開文書の最終整備（[PR #15](https://github.com/simosako/rssspool/pull/15)）、GitHub Private Vulnerability Reporting の有効化、Go/No-Go 承認を経た `rssspool@1.0.0` の npm 公開、注釈付きタグ `v1.0.0`、GitHub Release 公開、および live npm レジストリからのクリーン環境導入検証を完了した。詳細は[リリース記録](step20-release-record.md)を参照。
 
 [v1.0 の導入方針](decisions/0007-deployment-and-configuration.md)では、利用者による `cf` や Wrangler の個別導入・直接操作を不要とする。Step 16 で新規環境での SQLite 付き DO の作成と再デプロイを検証した。v1.0 未満の開発版からの移行は公開条件に含めない。
 
