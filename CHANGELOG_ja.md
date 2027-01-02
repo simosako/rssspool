@@ -2,6 +2,24 @@
 
 [English (Original)](CHANGELOG.md)
 
+## [1.1.0] - 2027-01-02
+
+### 追加機能
+
+- **`rssspool upgrade` コマンドとプロジェクト足場の同期（Step 21）:** `rssspool upgrade`（`npm run upgrade`、`--domain`・`--yes`・`--dry-run`・`--allow-schema-upgrade`・`--rotate-publish-token`・`--skip-deploy`）を追加。Node.js 要件（`>=24`）を確認し、利用者の独自項目・独自スクリプトを保ったまま `package.json`（推奨 `cf` レンジと欠落した標準スクリプト）と `.gitignore` を原子的に同期し、ローカル `cf` 検証後にクラウドへ安全に再デプロイします。
+- **対応レンジによる `cf` バージョン管理:** 番組プロジェクトの `cf` 指定を単一固定（`1.4.0`）からパッチ追従レンジ（`~1.4.0`、`1.4.x` 互換）へ変更し、新規外部依存なしの軽量 semver 判定を `doctor`・`deploy`・`upgrade` へ組み込みました。
+- **認証付き `GET /publish` によるクラウド実状態の自己申告:** `workerBuildId`・`publisherBuildId` に加え、`rssspoolVersion`・`compatibilityDate`・`doSchemaVersion`・`targetSchemaVersion`・`r2Format`・`schemaCompatible` を返却。CLI は `.rssspool-state/deploy.json` に版をキャッシュせず毎回クラウドから正本を取得し、`v1.0.0` 旧版 Worker にも後方互換（`doSchemaVersion = 1` 扱い）で対応します。
+- **DO SQLite の順方向スキーマ移行とダウングレード保護:** 専用 1 行テーブル `schema_version` を `ctx.blockConcurrencyWhile()` とステップごとの `storage.transactionSync()` で管理し、`v1.0.0` 既存データの `0 → 1` 正規化と `v1 → v2 → ...` の段階移行を実現。逆マイグレーションは提供せず、誤ダウングレード時は SQLite へ一切書き込まず拒否（HTTP 426＋`schema_downgrade_rejected` ログ）しつつ R2 静的配信を継続します。アップロード前に不可逆移行確認ゲート（`--allow-schema-upgrade`、非対話時は `--yes` のみ不許可）とダウングレード事前拒否を行います。
+
+### 修正・堅牢化
+
+- **セキュリティ・信頼性の強化:** 空認証 URL（`https://@host`）・スラッシュ欠落 URL・非文字列 XML・不正リンク範囲の拒否、`POST /publish` の 90 秒タイムアウト、未消費 HTTP/R2 応答ストリーム（`HEAD` 含む）の確実な解放、`isNodeScript` の先頭 256 バイト読込と FD クローズ、`redirects.txt` 上限 10,000 件の早期 422/CLI 拒否、サロゲートペア分断・範囲外年の防止、`redactText`・`isPathInside`・正規化済み `siteUrl` 比較・`hashesEqual`・マニフェスト転送の決定論的ソートを反映しました。
+
+### 検証済み範囲と未検証範囲
+
+- **検証済み:** npm 公開済み `rssspool@1.0.0` から `v1.1.0` 候補への Cloudflare 実機アップグレード疎通（過去回・独自スクリプト・15 分 Cron 維持と全撤去）、クリーン環境 tarball 導入、および実 `workerd` での `v1 → v2 → v3` 多段移行・途中失敗ロールバック・再起動冪等性・HTTP 426 ダウングレード保護。
+- **未検証:** 実際の `v1 → v2` スキーマ移行の Cloudflare 実機実行（現行スキーマ版は `1`）、macOS・Windows での動作確認、実デスクトップでの OAuth ブラウザログイン、最小 API トークン権限の特定、実番組の DNS 切替、実 X 上のカード表示、大規模ページ分割や 5,000 件規模での Cloudflare Free 実機計測。
+
 ## [1.0.0] - 2027-01-02
 
 ### 追加機能
