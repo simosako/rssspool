@@ -27,6 +27,7 @@
     "rssspool": "src/cli.js"
   },
   "files": [
+    "src/ci.js",
     "src/cli.js",
     "src/cloudflare.js",
     "src/commands.js",

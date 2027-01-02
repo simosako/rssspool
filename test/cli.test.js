@@ -546,6 +546,7 @@ test("npm pack の配布ファイルは必要最小限に限定され、ライ�
     "README.md",
     "THIRD_PARTY_NOTICES.md",
     "package.json",
+    "src/ci.js",
     "src/cli.js",
     "src/cloudflare.js",
     "src/commands.js",
@@ -618,6 +619,7 @@ test("CLI の操作言語はサイトから独立し、優先順位・前後指�
     ["deploy", /公開計画を承認/, /Confirm deployment plan/],
     ["sync", /手動更新を要求/, /manual publication/],
     ["upgrade", /非破壊同期/, /non-destructively sync/],
+    ["ci", /GitHub Actions ワークフロー/, /GitHub Actions workflow/],
   ]) {
     const jaRes = await runSubprocess([cmd, "--help", "--lang", "ja"], cwd);
     const enRes = await runSubprocess([cmd, "--help", "--lang", "en"], cwd);
@@ -626,6 +628,52 @@ test("CLI の操作言語はサイトから独立し、優先順位・前後指�
     assert.match(jaRes.stdout, jaPattern);
     assert.match(enRes.stdout, enPattern);
   }
+
+  for (const args of [
+    ["help", "ci"],
+    ["help", "ci", "init"],
+    ["ci", "init", "--help"],
+  ]) {
+    const jaRes = await runSubprocess([...args, "--lang", "ja"], cwd);
+    const enRes = await runSubprocess([...args, "--lang", "en"], cwd);
+    assert.equal(jaRes.code, 0);
+    assert.equal(enRes.code, 0);
+    assert.match(jaRes.stdout, /--force/);
+    assert.match(enRes.stdout, /--dry-run/);
+  }
+  const ciMissingSub = await runSubprocess(["ci", "--lang", "en"], cwd);
+  assert.equal(ciMissingSub.code, 1);
+  assert.match(ciMissingSub.stderr, /rssspool ci <subcommand>/);
+  const ciUnknownSub = await runSubprocess(["ci", "unknown", "--lang", "ja"], cwd);
+  assert.equal(ciUnknownSub.code, 1);
+  assert.match(ciUnknownSub.stderr, /不明なコマンド/);
+
+  const invalidCi = await runSubprocess(["init", "bad-ci", "--rss", feedUrl, "--ci", "gitlab", "--lang", "ja"], cwd);
+  assert.notEqual(invalidCi.code, 0);
+  assert.match(invalidCi.stderr, /github/);
+  assert.ok(!(await readdir(cwd)).includes("bad-ci"));
+
+  const initWithCi = await runSubprocess(["init", "ci-show", "--rss", feedUrl, "--ci", "github", "--lang", "ja"], cwd);
+  assert.equal(initWithCi.code, 0, initWithCi.stderr);
+  assert.match(initWithCi.stdout, /空のプレースホルダー/);
+  assert.match(initWithCi.stdout, /CLOUDFLARE_API_TOKEN/);
+  assert.match(initWithCi.stdout, /RSSSPOOL_PUBLISH_TOKEN/);
+  const ciShowDir = join(cwd, "ci-show");
+  const ciShowWorkflow = await readFile(join(ciShowDir, ".github", "workflows", "rssspool.yml"), "utf8");
+  assert.match(ciShowWorkflow, /RSSSPOOL_DOMAIN: ""/);
+  assert.match(ciShowWorkflow, /CLOUDFLARE_ACCOUNT_ID: ""/);
+  assert.match(await readFile(join(ciShowDir, ".github", "dependabot.yml"), "utf8"), /rssspool-runtime/);
+  assert.match(await readFile(join(ciShowDir, ".gitignore"), "utf8"), /!\/\.rssspool-state\/deploy\.json/);
+
+  const ciConflict = await runSubprocess(["ci", "init", "--lang", "en"], ciShowDir);
+  assert.equal(ciConflict.code, 1);
+  assert.match(ciConflict.stderr, /--force/);
+  const ciForce = await runSubprocess(["ci", "init", "--force", "--lang", "en"], ciShowDir);
+  assert.equal(ciForce.code, 0, ciForce.stderr);
+  assert.match(ciForce.stdout, /Generated GitHub Actions configuration/);
+  const ciDry = await runSubprocess(["ci", "init", "--dry-run", "--lang", "ja"], ciShowDir);
+  assert.equal(ciDry.code, 0, ciDry.stderr);
+  assert.match(ciDry.stdout, /ファイルは作成・変更されていません/);
 
   for (const args of [
     ["--lang", "fr", "init", "should-not-exist", "--rss", feedUrl],

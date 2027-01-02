@@ -10,12 +10,13 @@ Verified against `rssspool --help` and each subcommand's `--help` (both English 
 
 | Command | Purpose |
 | --- | --- |
-| `rssspool init <directory> [--rss <url>]` | Create a standalone podcast site project with local preview and Cloudflare deploy scripts |
+| `rssspool init <directory> [--rss <url>] [--ci github]` | Create a standalone podcast site project with local preview and Cloudflare deploy scripts (optionally generating GitHub Actions files) |
 | `rssspool preview [--rss <url>]` | Generate a local static site in `dist/` using `rssspool.json`, `custom.css`, and `rssspool.feed.json` (`--rss` overrides temporarily) |
 | `rssspool doctor [--domain <hostname>]` | Run read-only diagnostics on Node.js, local config, local `cf` CLI (`~1.4.0`), Cloudflare auth, zone, R2, resource conflicts, and live cloud runtime/schema status (never starts login) |
 | `rssspool deploy [--domain <hostname>] [--yes] [--dry-run] [--allow-schema-upgrade] [--rotate-publish-token]` | Build and deploy the Worker to Cloudflare using the project-local `cf` CLI |
 | `rssspool sync [--domain <hostname>]` | Request authenticated manual publication on the deployed site without redeploying |
 | `rssspool upgrade [--domain <hostname>] [--yes] [--dry-run] [--allow-schema-upgrade] [--rotate-publish-token] [--skip-deploy]` | Check Node.js requirements, non-destructively sync `package.json` and `.gitignore`, and safely upgrade an existing Cloudflare deployment |
+| `rssspool ci init [--force] [--dry-run]` | Generate a private-repository GitHub Actions workflow, Dependabot config, and `.gitignore` rules tracking only `.rssspool-state/deploy.json` |
 
 Global options:
 
@@ -170,6 +171,8 @@ Check Cloudflare Worker logs for structured events: `scheduled_publication_faile
 - **Moving to another machine or losing local files:** Back up `rssspool.feed.json`, `rssspool.json`, `custom.css`, `.rssspool-state/deploy.json`, and the secret/target JSON files securely. RssSpool will **not** adopt existing cloud resources without a complete `deploy.json`. If only the secret file is lost while `deploy.json` is intact, either supply `RSSSPOOL_PUBLISH_TOKEN` with `--domain` or rotate the token after verifying ownership.
 
 ## Non-interactive / CI deployment (API token)
+
+If you want a ready-made private-repository GitHub Actions and Dependabot setup (requiring only 2 Secrets: `CLOUDFLARE_API_TOKEN` and `RSSSPOOL_PUBLISH_TOKEN`), run `npx rssspool ci init` after your first local deploy and follow the [GitHub Actions guide](github-actions.md).
 
 For automated or headless environments, set `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` from your secret manager and pass `--domain` and `--yes`:
 

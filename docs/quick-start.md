@@ -2,35 +2,27 @@
 
 [日本語訳](quick-start_ja.md)
 
-This guide is split into two parts:
+This guide walks you through two steps:
 
-- **Part 1 — Try locally:** Requires only Node.js 24, npm, and a public RSS 2.0 URL. No Cloudflare account needed.
-- **Part 2 — Publish on Cloudflare:** Connects a custom subdomain and deploys automated updates into your Cloudflare account.
+- **Part 1 — Try locally:** Preview your podcast site on your computer with no Cloudflare account.
+- **Part 2 — Publish on Cloudflare:** Put your site live on your own subdomain with automatic 15-minute updates.
 
 ## Part 1: Try locally (no Cloudflare account required)
 
-### Prerequisites
+### What you need
 
-- Node.js 24 or later and npm.
-- A public `http://` or `https://` podcast RSS 2.0 feed URL you have permission to use (without embedded credentials).
+- **Node.js 24 or later** (includes npm).
+- A public `http://` or `https://` podcast RSS 2.0 URL that you have permission to publish.
 
-### 1. Initialize a podcast project
+### 1. Create a project for your show
 
-Run `init` to create a standalone directory for your show. You can also pass `--lang ja` or `--lang en` to choose the CLI language (see [Configuration](configuration.md#languages)).
+Run `init` with your podcast RSS URL (add `--lang ja` or `--lang en` if you want to switch the CLI language):
 
 ```sh
 npx rssspool init my-podcast --rss 'https://example.com/feed.xml'
 ```
 
-If you omit `--rss` in an interactive terminal, RssSpool prompts you for the feed URL. The command creates:
-
-- `package.json` with scripts (`preview`, `doctor`, `deploy`, `sync`, `upgrade`) and dependencies (`rssspool` and `cf` at `~1.4.0`).
-- `rssspool.feed.json` storing `{ "rssUrl": "..." }`.
-- `rssspool.json` initialized to `{}`.
-- `custom.css` initialized empty.
-- `.gitignore` excluding `node_modules/`, `/dist/`, `/.rssspool/`, `/.rssspool-*/`, `.wrangler/`, `.cloudflare/`, `/.dev.vars*`, and `/.env*`.
-
-RssSpool does not write your terminal language into `rssspool.json`.
+If you leave out `--rss`, the CLI prompts you for the URL. This creates a folder containing your show settings (`rssspool.feed.json`, `rssspool.json`, `custom.css`) and project scripts.
 
 ### 2. Install dependencies and build a preview
 
@@ -40,76 +32,69 @@ npm install
 npm run preview
 ```
 
-No global `cf` or Wrangler installation is required. `npm install` places a compatible `cf` CLI (`~1.4.0`) inside this project's `node_modules` directory.
+All required tools are installed inside this folder automatically — you do not need to install `cf` or Wrangler globally.
 
-### 3. Inspect `dist/index.html`
+### 3. Open `dist/index.html`
 
-Open the generated `dist/index.html` file in your browser (the CLI prints its `file://` URL). Check:
+Open the generated `dist/index.html` file in your browser (the CLI prints a clickable `file://` URL) and check:
 
-- Show cover, title, author, description, and episode list.
-- Episode detail pages, show-note links, and `<audio>` playback.
-- Pagination links (`dist/page-2.html`, etc.) if you set `episodesPerPage` in `rssspool.json`.
+- Your show cover, title, description, and episode list.
+- An episode page, show-note links, and audio playback.
 
-Notes on local previews:
+Good to know about local previews:
 
-- Cover artwork and audio are loaded from the original host, so an internet connection is required when browsing.
-- Each run of `npm run preview` replaces the entire `dist/` directory with the current RSS contents. Do not place hand-edited files in `dist/`.
-- If fetching, parsing, or validation fails, the previous `dist/` output is preserved.
-- Local previews do **not** retain episodes that were already removed from the RSS feed.
-- `dist/` is only for local checks and is not uploaded to Cloudflare.
+- Artwork and audio stream directly from your podcast host, so you need an internet connection while previewing.
+- Running `npm run preview` refreshes the whole `dist/` folder from your current RSS feed (do not hand-edit files inside `dist/`). If anything fails, your previous preview stays intact.
+- `dist/` is only for local viewing and is never uploaded to Cloudflare.
 
-If you want to customize the title, label, accent color, pagination, language, or CSS before deploying, see [Configuration](configuration.md).
+Want to customize the title, accent color, pagination, URLs, language, or CSS before going live? See [Configuration](configuration.md).
 
 ## Part 2: Publish on Cloudflare
 
-### Prerequisites
-
-Before deploying, prepare and review the following:
+### Before you start
 
 1. Read [Before you publish with RssSpool](../DISCLAIMER.md) and the [Costs guide](costs.md).
-2. A Cloudflare account with an active domain zone.
-3. An **unused** subdomain under that zone (for example, `podcast.example.com`) with no existing DNS records or Worker attached.
-4. **Enable R2 Object Storage manually** in the Cloudflare Dashboard for your account. RssSpool never enables R2, changes plans, or modifies billing automatically.
+2. Prepare a Cloudflare account with an active domain and an **unused** subdomain (for example, `podcast.example.com`).
+3. **Enable R2 Object Storage manually** in the Cloudflare Dashboard for your account. RssSpool never turns on paid features or changes your billing plan automatically.
 
-### 1. Run read-only diagnostics (`doctor`)
+### 1. Deploy your site
 
-Check your Node.js version, local config, the project-local `cf` CLI (`~1.4.0`), Cloudflare prerequisites, and (for already-deployed sites with a local publish token) the live cloud runtime version and Durable Object schema version via authenticated `GET /publish`:
-
-```sh
-npm run doctor -- --domain podcast.example.com
-```
-
-**Important:** `npm run doctor` is strictly read-only. If you are not authenticated yet, **`doctor` does NOT start a browser login**; it reports that authentication is missing and exits with a non-zero status. It also lists what read-only checks cannot verify (write permissions, remaining Free tier quota, and live HTTPS/TLS reachability).
-
-### 2. Optional: run a local dry-run build
-
-Verify your configuration, build the Worker bundle, and run `cf` dry-run checks without writing to Cloudflare:
-
-```sh
-npm run deploy -- --dry-run --domain podcast.example.com
-```
-
-### 3. Deploy to Cloudflare
-
-Start the interactive deployment:
+Run the interactive deploy command with your chosen subdomain:
 
 ```sh
 npm run deploy -- --domain podcast.example.com
 ```
 
-If you are not signed in yet, the interactive CLI asks whether to run browser authentication (`cf auth login`). After authentication, it:
+RssSpool guides you step by step:
 
-1. Lets you select the Cloudflare account (if you have multiple) and verifies the zone, R2 availability, and absence of DNS/Worker/R2/Durable Object conflicts.
-2. Prints the full deployment plan (account, custom domain, private R2 bucket, Worker with `workers.dev` and preview URLs disabled, SQLite-backed `Publisher` Durable Object, Cron `*/15 * * * *`, and `PUBLISH_TOKEN` secret action) along with a cost and billing notice.
-3. Asks for explicit confirmation (`[y/N]`) before creating or modifying any cloud resources.
-4. Generates a dedicated random `PUBLISH_TOKEN`, stores it in your user-private secret store outside the project directory, creates the private R2 bucket, deploys the Worker, and records resource identifiers in `.rssspool-state/deploy.json`.
-5. Waits for the new Worker and Publisher Durable Object build to propagate via authenticated `GET /publish`, then triggers publication via `POST /publish`.
+1. **Sign in:** If you are not signed in to Cloudflare yet, it asks to open your browser to log in.
+2. **Choose account & check conflicts:** If you have multiple Cloudflare accounts, pick one. RssSpool checks that your domain zone is ready, R2 is enabled, and no existing DNS record or resource would be overwritten.
+3. **Review and confirm:** It prints the exact deployment target and a cost notice, then asks for your confirmation (`[y/N]`) before creating anything.
+4. **Build and publish:** Once confirmed, RssSpool sets up your Cloudflare site, saves ownership identifiers in `.rssspool-state/deploy.json` (and stores the sync secret safely outside your project folder), and publishes your first version.
 
-### 4. Verify the published site
+### 2. Verify your live site
 
-- If the CLI prints **Publication complete** (HTTP 200), open `https://podcast.example.com/`.
-- If the CLI prints **Publication accepted and running in the background** (HTTP 202), split publication is continuing via Durable Object Alarms (typically for feeds with more than 20 episodes or pages). Note the printed correlation ID and confirm completion in Cloudflare Worker logs (`publication_completed`) and by opening `https://podcast.example.com/`.
-- Check the home page, `/style.css`, an episode page, show-note links, and audio playback. If `episodesPerPage` is set, also test the **Last** pagination link.
-- If the initial TLS certificate takes a little longer to propagate, wait a few minutes and run `npm run sync`.
+- When the CLI reports **Publication complete**, open `https://podcast.example.com/`.
+- If your show has many episodes (typically more than 20), the CLI reports **Publication accepted and running in the background** with a Correlation ID. Wait briefly, then open `https://podcast.example.com/` (or check Cloudflare Worker logs for `publication_completed`).
+- Check the home page, an episode page, show-note links, and audio playback.
+- If the initial HTTPS certificate takes a few minutes to activate, wait briefly and run `npm run sync`.
 
-For day-to-day updates, manual sync, troubleshooting, secret protection, and manual removal, continue to [Operations](operations.md).
+### Optional checks before deploying
+
+If you want to inspect your setup without changing anything on Cloudflare:
+
+- **Read-only diagnostics (`doctor`):** Checks your Node.js version, config files, and Cloudflare prerequisites. If you are not logged in yet, `doctor` reports that and exits **without** starting a browser login.
+  ```sh
+  npm run doctor -- --domain podcast.example.com
+  ```
+- **Local dry-run build:** Verifies your config and builds the Worker bundle locally without touching Cloudflare.
+  ```sh
+  npm run deploy -- --dry-run --domain podcast.example.com
+  ```
+
+## Next steps
+
+- **Customize appearance & URLs:** [Configuration](configuration.md)
+- **Automate future edits & upgrades via GitHub (optional):** Run `npx rssspool ci init` after your first deploy and follow the [GitHub Actions guide](github-actions.md)
+- **Move from an existing podcast website:** [Migration guide](migration.md)
+- **Routine updates, troubleshooting, and removal:** [Operations](operations.md)
