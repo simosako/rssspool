@@ -3,6 +3,8 @@ import { isReservedEpisodePath, isValidEpisodePath, listPath, listPathPattern, r
 import { defaultPodcastLabel, episodeSocialImage, paginate, visibleEpisodes } from "./site.js";
 
 export const htmlFormat = 4;
+export const currentDoSchemaVersion = 1;
+export const currentR2Format = 2;
 
 const versionIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 

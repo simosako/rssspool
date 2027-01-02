@@ -12,9 +12,10 @@
 | --- | --- |
 | `rssspool init <directory> [--rss <url>]` | ローカル確認と Cloudflare 公開スクリプトを含む独立した番組サイトプロジェクトを作成 |
 | `rssspool preview [--rss <url>]` | `rssspool.json`、`custom.css`、`rssspool.feed.json` を使って `dist/` に静的サイトを生成（`--rss` で一時上書き） |
-| `rssspool doctor [--domain <hostname>]` | ローカル設定、ローカル `cf` CLI、Cloudflare 認証、ゾーン、R2、既存リソース衝突を読み取り専用で診断（ログインは開始しない） |
-| `rssspool deploy [--domain <hostname>] [--yes] [--dry-run] [--rotate-publish-token]` | プロジェクト内の `cf` CLI を使ってビルドし、Cloudflare へ公開 |
+| `rssspool doctor [--domain <hostname>]` | Node.js 要件、ローカル設定、ローカル `cf` CLI（`~1.4.0`）、Cloudflare 認証、ゾーン、R2、既存リソース衝突、および公開済み環境のクラウド稼働版・スキーマ版を読み取り専用で診断（ログインは開始しない） |
+| `rssspool deploy [--domain <hostname>] [--yes] [--dry-run] [--allow-schema-upgrade] [--rotate-publish-token]` | プロジェクト内の `cf` CLI を使ってビルドし、Cloudflare へ公開 |
 | `rssspool sync [--domain <hostname>]` | 再デプロイせずに、公開済みサイトへ認証付きの手動更新を要求 |
+| `rssspool upgrade [--domain <hostname>] [--yes] [--dry-run] [--allow-schema-upgrade] [--rotate-publish-token] [--skip-deploy]` | Node.js 要件検査、`package.json` と `.gitignore` の非破壊同期、および公開済み Cloudflare 環境の安全なアップグレードを実行 |
 
 共通オプション:
 
@@ -22,7 +23,7 @@
 - `-h`、`--help` — ヘルプを表示（`rssspool help <command>` も可）。
 - `-v`、`--version` — パッケージのバージョンを表示。
 
-初期化済みの番組プロジェクト内では npm スクリプト経由で実行します（例: `npm run preview`、`npm run doctor -- --domain podcast.example.com`、`npm run deploy -- --domain podcast.example.com`、`npm run sync`）。
+初期化済みの番組プロジェクト内では npm スクリプト経由で実行します（例: `npm run preview`、`npm run doctor -- --domain podcast.example.com`、`npm run deploy -- --domain podcast.example.com`、`npm run sync`、`npm run upgrade`）。
 
 ## 通常運用
 
@@ -72,15 +73,31 @@ npm run sync
 npm run sync -- --domain podcast.example.com
 ```
 
-### RssSpool 本体の更新
+### RssSpool 本体のアップグレード（`rssspool upgrade`）
 
 `rssspool.feed.json`、`rssspool.json`、`custom.css`、`redirects.txt`（使用時）、`.rssspool-state/deploy.json` を残したまま番組プロジェクト内で更新します。
 
 ```sh
-npm install rssspool@<新しいバージョン>
-npm run preview
-npm run deploy
+npm install rssspool@latest
+npx rssspool upgrade --dry-run
+npx rssspool upgrade
 ```
+
+一度 `package.json` に `upgrade` スクリプトが同期された後は、`npm run upgrade -- --dry-run` および `npm run upgrade` で実行できます。
+
+`rssspool upgrade` の処理内容:
+
+1. **Node.js 要件検査:** 実行中の Node.js が `engines.node`（例: `>=24`）を満たすか確認します。
+2. **プロジェクト足場の非破壊同期:** `package.json` の `dependencies.cf` を推奨レンジ（`~1.4.0`、`1.4.x` 互換）へ更新し、不足している標準 `scripts`（`preview` / `doctor` / `deploy` / `sync` / `upgrade`）と `.gitignore` の不足行だけを追記します。利用者の独自フィールド、独自スクリプト、独自 `.gitignore` 行は変更しません。`--dry-run` ではファイルもクラウドも一切書き換えずに変更予定を確認できます。
+3. **ローカル `cf` 互換確認:** `node_modules/cf` が `~1.4.0` の範囲内にあるか確認します（PATH 上のグローバル `cf` は使用しません）。欠落またはレンジ外の場合、対話実行では `npm install` の実行を確認し、非対話実行では手動での `npm install` を案内して停止します。
+4. **安全なクラウド再デプロイ:** `--skip-deploy` 指定時または未デプロイ時はローカル同期だけで完了し、初回公開には `npm run deploy` を使うよう案内します（`upgrade` が意図せず新規クラウド資源を作成することはありません）。公開済み環境では認証付き `GET /publish` でクラウド実状態を確認したうえで再デプロイを行います。
+
+#### スキーマ移行確認ゲートとダウングレード制約
+
+- **クラウド実状態の都度確認:** `doctor`・`deploy`・`upgrade` はローカルの `.rssspool-state/deploy.json` に `compatibilityDate` や `doSchemaVersion` をキャッシュせず、毎回認証付き `GET /publish` から稼働中の `rssspoolVersion`・`compatibilityDate`・Durable Object SQLite スキーマ版（`doSchemaVersion`）を取得します。拡張項目を返さない v1.0.0 既存 Worker は `doSchemaVersion = 1` として後方互換に扱います。
+- **順方向のみのマイグレーション:** Durable Object SQLite は専用の `schema_version` テーブルでスキーマ版を管理し、`blockConcurrencyWhile` 内で `v1 → v2 → ...` を 1 ステップずつ原子的に適用します。**逆マイグレーション（ダウングレード）は提供していません。**
+- **不可逆スキーマ移行時のアップロード前確認:** スキーマ版が上がる更新（または目標版が v2 以上でクラウド実状態を確認できない場合）では、ロールバック不可である旨をアップロード前に表示します。対話実行では明示的な確認を求め、非対話実行では `--yes` に加えて `--allow-schema-upgrade` の明示指定が必要です（`--yes` のみでは実行しません）。
+- **ダウングレード拒否（フェイルクローズ・公開サイト継続）:** クラウドの DO スキーマ版がローカルの RssSpool より新しい場合、`--yes` や `--allow-schema-upgrade` があってもアップロード前に拒否します。万一 Worker 側で検知した場合も、DO は書き込み・公開処理をすべて拒否（HTTP 426、構造化ログ `schema_downgrade_rejected`）しつつ、R2 からの既存静的サイト配信（`GET`/`HEAD`）は継続します。
 
 破壊的変更や依存関係の注意事項がないか、事前に [CHANGELOG](../CHANGELOG_ja.md) を確認してください。
 
@@ -114,10 +131,13 @@ npm run deploy
 
 ## 障害対応
 
-Cloudflare ダッシュボードの Worker ログで `scheduled_publication_failed`、`publisher_rpc_failed`、`invalid_site_settings`、`publication_failed`、`publication_retry`、`gc_failed`、`gc_completed` を検索します。
+Cloudflare ダッシュボードの Worker ログで `scheduled_publication_failed`、`publisher_rpc_failed`、`invalid_site_settings`、`schema_downgrade_rejected`、`publication_failed`、`publication_retry`、`gc_failed`、`gc_completed` を検索します。
 
 | 症状 | 主な原因 | 確認先と復旧方法 |
 | --- | --- | --- |
+| Node.js 要件不足・ローカル `cf` レンジ外 | Node.js が `>=24` 未満、または `node_modules/cf` が `~1.4.0` の範囲外 | Node.js 24 以降へ更新するか、`npm install cf@~1.4.0`（または `npm run upgrade`）でローカル `cf` を更新します。PATH 上のグローバル `cf` は使用されません。 |
+| ダウングレード拒否 / HTTP 426 / `schema_downgrade_rejected` | クラウドの Durable Object SQLite スキーマがローカルまたはデプロイ済み RssSpool より新しい | 逆マイグレーションは非提供です。既存の公開サイトは R2 から配信され続けます。`npm install rssspool@latest` で新しい RssSpool へ更新し、`npm run upgrade` を実行してください。 |
+| 非対話実行がスキーマ移行ゲートで停止 | 新版 RssSpool で不可逆な DO SQLite スキーマ移行が発生する（またはクラウド実状態を確認できなかった） | 変更履歴を確認のうえ不可逆移行を許容する場合のみ、`--yes` に加えて `--allow-schema-upgrade` を明示指定して再実行してください。 |
 | 未認証・認証切れ | OAuth プロファイルまたは `CLOUDFLARE_API_TOKEN` の不足・期限切れ | 対話端末で `npm run deploy` を実行して `cf auth login` するか、`CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` を更新します（`doctor` はログインを開始しません）。 |
 | 権限不足（403 / forbidden） | アカウントまたはゾーン権限の不足 | OAuth で再認証するか、下記の API トークン権限目安を確認します。 |
 | 対象衝突（`worker_conflict`、`dns_conflict`、`r2_conflict`、`do_conflict`、信頼記録不一致） | 既存 Worker・独自ドメイン・DNS・R2（`creation_date` 不一致や公開設定有効）・非 SQLite DO・`.rssspool-state/deploy.json` の改変 | ダッシュボードで既存リソースを確認します。RssSpool は未検証の既存リソースを上書き・引き継ぎません。未使用サブドメインを選ぶ、R2 の `r2.dev`/独自ドメインを無効化する、初回中断の残骸を手動削除するなどで解消します。 |
@@ -155,6 +175,8 @@ Cloudflare ダッシュボードの Worker ログで `scheduled_publication_fail
 CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... \
   npm run deploy -- --domain podcast.example.com --yes
 ```
+
+既存の公開環境で不可逆な Durable Object SQLite スキーマ移行が必要な場合、`--yes` のみでは安全のためアップロード前に停止します。変更履歴を確認したうえで実行する場合のみ、`deploy` / `upgrade` ともに `--yes` に加えて `--allow-schema-upgrade` を明示指定してください。
 
 API トークン権限の目安（対象アカウント・対象ゾーンのみ）:
 

@@ -64,6 +64,7 @@ test("CLI --help と --version を認証なしで表示し、不正なコマン�
     assert.match(result.stdout, /\bdoctor\b/);
     assert.match(result.stdout, /\bdeploy\b/);
     assert.match(result.stdout, /\bsync\b/);
+    assert.match(result.stdout, /\bupgrade\b/);
     assert.equal(result.stderr, "");
   }
 
@@ -73,6 +74,7 @@ test("CLI --help と --version を認証なしで表示し、不正なコマン�
     ["doctor", /Usage: rssspool doctor/],
     ["deploy", /Usage: rssspool deploy/],
     ["sync", /Usage: rssspool sync/],
+    ["upgrade", /Usage: rssspool upgrade/],
   ]) {
     for (const args of [[cmd, "--help"], ["help", cmd]]) {
       const result = await runSubprocess(args, cwd);
@@ -184,9 +186,10 @@ test("rssspool init は非対話・対話の両方で独立プロジェクトを
     doctor: "rssspool doctor",
     deploy: "rssspool deploy",
     sync: "rssspool sync",
+    upgrade: "rssspool upgrade",
   });
   assert.deepEqual(createdPkg.dependencies, {
-    cf: "1.4.0",
+    cf: "~1.4.0",
     rssspool: packageJson.version,
   });
   assert.ok(!JSON.stringify(createdPkg.scripts).includes("example.com"));
@@ -614,6 +617,7 @@ test("CLI の操作言語はサイトから独立し、優先順位・前後指�
     ["doctor", /読み取り専用で診断/, /read-only diagnostics/],
     ["deploy", /公開計画を承認/, /Confirm deployment plan/],
     ["sync", /手動更新を要求/, /manual publication/],
+    ["upgrade", /非破壊同期/, /non-destructively sync/],
   ]) {
     const jaRes = await runSubprocess([cmd, "--help", "--lang", "ja"], cwd);
     const enRes = await runSubprocess([cmd, "--help", "--lang", "en"], cwd);

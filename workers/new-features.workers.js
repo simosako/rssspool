@@ -5,6 +5,7 @@ import { parseCurrent } from "../src/publication.js";
 import { parseFeed } from "../src/feed.js";
 import { appearance, pages } from "../src/site.js";
 import baseCss from "../src/style.css";
+import { createPublisher, createWorker } from "../src/worker-core.js";
 import worker from "../src/worker.js";
 
 const bindings = { ...env, PUBLISH_TOKEN: "local-test" };
@@ -407,4 +408,231 @@ it("HEAD 応答は本文なしでヘッダを返し、上限超えの redirects.
   expect(await stub.publish(false)).toBe(422);
   expect(await statuses("/ep8.html")).toEqual([200, 200]);
   log.mockRestore();
+});
+
+it("v1.0.0 既存の schema_version 未存在データを無損失で 1 へ正規化し、認証付き GET /publish だけ実行状態を返す", async () => {
+  vi.spyOn(AbortSignal, "timeout").mockImplementation(() => new AbortController().signal);
+  const stub = bindings.PUBLISHER.getByName("show");
+  const xml = numberedFeed([
+    numberedItem("ep-a", { episode: 1 }),
+    numberedItem("ep-b", { episode: 2 }),
+  ]);
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(xml));
+  expect((await publish()).status).toBe(200);
+
+  await query(stub, "DROP TABLE schema_version");
+  expect(
+    await query(stub, "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_version'")
+  ).toEqual([]);
+  await evictDurableObject(stub);
+
+  const unauthRes = await worker.fetch(new Request(`${origin}/publish`, { method: "GET" }), bindings);
+  expect(unauthRes.status).toBe(404);
+  expect(await unauthRes.text()).not.toContain("doSchemaVersion");
+
+  const wrongRes = await worker.fetch(new Request(`${origin}/publish`, {
+    method: "GET",
+    headers: { authorization: "Bearer wrong-token" },
+  }), bindings);
+  expect(wrongRes.status).toBe(401);
+  expect(await wrongRes.text()).not.toContain("doSchemaVersion");
+
+  const authRes = await worker.fetch(new Request(`${origin}/publish`, {
+    method: "GET",
+    headers: { authorization: "Bearer local-test" },
+  }), bindings);
+  expect(authRes.status).toBe(200);
+  expect(await authRes.json()).toEqual({
+    workerBuildId: null,
+    publisherBuildId: null,
+    rssspoolVersion: null,
+    compatibilityDate: null,
+    doSchemaVersion: 1,
+    targetSchemaVersion: 1,
+    r2Format: 2,
+    schemaCompatible: true,
+  });
+
+  expect((await query(stub, "SELECT version FROM schema_version WHERE id = 1"))[0].version).toBe(1);
+  expect((await query(stub, "SELECT id, path FROM episode_paths ORDER BY id")).map((row) => [row.id, row.path])).toEqual([
+    ["ep-a", "ep1.html"],
+    ["ep-b", "ep2.html"],
+  ]);
+  expect((await publish()).status).toBe(200);
+  expect(await statuses("/ep1.html")).toEqual([200, 200]);
+
+  const legacyWorker = createWorker({ buildId: "new-build", rssspoolVersion: "1.1.0", compatibilityDate: "2026-12-28" });
+  const legacyRes = await legacyWorker.fetch(new Request(`${origin}/publish`, {
+    method: "GET",
+    headers: { authorization: "Bearer local-test" },
+  }), {
+    ...bindings,
+    PUBLISHER: {
+      getByName: () => ({
+        getStatus() {
+          throw new Error("not implemented");
+        },
+        getBuildId() {
+          return "legacy-build";
+        },
+      }),
+    },
+  });
+  expect(legacyRes.status).toBe(200);
+  expect(await legacyRes.json()).toEqual({
+    workerBuildId: "new-build",
+    publisherBuildId: "legacy-build",
+  });
+});
+
+it("v1 → v2 → v3 の多段順方向マイグレーションは途中失敗でロールバックし、再起動後に残りステップから冪等に完了する", async () => {
+  const stub = bindings.PUBLISHER.getByName("show");
+  const xml = numberedFeed([numberedItem("ep-1", { episode: 1 })]);
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(xml));
+  expect((await publish()).status).toBe(200);
+
+  await runInDurableObject(stub, async (_, state) => {
+    expect(state.storage.sql.exec("SELECT version FROM schema_version WHERE id = 1").one().version).toBe(1);
+    const executed = [];
+    const FailingV3Publisher = createPublisher({
+      config: {},
+      custom: "",
+      css: baseCss,
+      buildId: "v3-build",
+      rssspoolVersion: "1.2.0",
+      compatibilityDate: "2026-12-28",
+      targetSchemaVersion: 3,
+      schemaMigrations: {
+        2(sql) {
+          executed.push(2);
+          sql.exec("CREATE TABLE schema_v2_notes (id TEXT PRIMARY KEY, note TEXT NOT NULL)");
+          sql.exec("INSERT INTO schema_v2_notes VALUES ('k1', 'migrated-v2')");
+        },
+        3(sql) {
+          executed.push(3);
+          sql.exec("CREATE TABLE schema_v3_marks (id TEXT PRIMARY KEY)");
+          sql.exec("INSERT INTO schema_v3_marks VALUES ('m1')");
+          throw new Error("step_3_failed");
+        },
+      },
+    });
+
+    let capturedError = null;
+    let failPromise = Promise.resolve();
+    const blockSpy = vi.spyOn(state, "blockConcurrencyWhile").mockImplementation((fn) => {
+      failPromise = Promise.resolve().then(fn).catch((error) => {
+        capturedError = error;
+      });
+      return failPromise;
+    });
+    new FailingV3Publisher(state, bindings);
+    await failPromise;
+    blockSpy.mockRestore();
+    expect(capturedError?.message).toBe("step_3_failed");
+    expect(executed).toEqual([2, 3]);
+    expect(state.storage.sql.exec("SELECT version FROM schema_version WHERE id = 1").one().version).toBe(2);
+    expect(state.storage.sql.exec("SELECT id, note FROM schema_v2_notes").toArray()).toEqual([
+      { id: "k1", note: "migrated-v2" },
+    ]);
+    expect(
+      state.storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_v3_marks'").toArray()
+    ).toEqual([]);
+
+    const resumed = [];
+    const FixedV3Publisher = createPublisher({
+      config: {},
+      custom: "",
+      css: baseCss,
+      buildId: "v3-build",
+      rssspoolVersion: "1.2.0",
+      compatibilityDate: "2026-12-28",
+      targetSchemaVersion: 3,
+      schemaMigrations: {
+        2() {
+          resumed.push(2);
+        },
+        3(sql) {
+          resumed.push(3);
+          sql.exec("CREATE TABLE schema_v3_marks (id TEXT PRIMARY KEY)");
+          sql.exec("INSERT INTO schema_v3_marks VALUES ('m1')");
+        },
+      },
+    });
+
+    let initPromise = Promise.resolve();
+    const okSpy = vi.spyOn(state, "blockConcurrencyWhile").mockImplementation((fn) => {
+      initPromise = Promise.resolve().then(fn);
+      return initPromise;
+    });
+    const instance1 = new FixedV3Publisher(state, bindings);
+    await initPromise;
+    expect(resumed).toEqual([3]);
+    expect(state.storage.sql.exec("SELECT version FROM schema_version WHERE id = 1").one().version).toBe(3);
+    expect(state.storage.sql.exec("SELECT id FROM schema_v3_marks").toArray()).toEqual([{ id: "m1" }]);
+    expect(instance1.getStatus()).toEqual({
+      buildId: "v3-build",
+      rssspoolVersion: "1.2.0",
+      compatibilityDate: "2026-12-28",
+      doSchemaVersion: 3,
+      targetSchemaVersion: 3,
+      r2Format: 2,
+      schemaCompatible: true,
+    });
+
+    resumed.length = 0;
+    const instance2 = new FixedV3Publisher(state, bindings);
+    await initPromise;
+    okSpy.mockRestore();
+    expect(resumed).toEqual([]);
+    expect(instance2.getStatus().doSchemaVersion).toBe(3);
+    expect(state.storage.sql.exec("SELECT id FROM episodes").toArray()).toEqual([{ id: "ep-1" }]);
+  });
+});
+
+it("誤ダウングレード時は書き込み・公開を全拒否して schema_downgrade_rejected を記録し、R2 の GET/HEAD 配信は継続する", async () => {
+  vi.spyOn(AbortSignal, "timeout").mockImplementation(() => new AbortController().signal);
+  const stub = bindings.PUBLISHER.getByName("show");
+  const xml = numberedFeed([numberedItem("ep-8", { episode: 8 })]);
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(xml));
+  expect((await publish()).status).toBe(200);
+  expect(await statuses("/")).toEqual([200, 200]);
+  expect(await statuses("/ep8.html")).toEqual([200, 200]);
+  const currentBefore = await (await env.SITE.get("current")).text();
+
+  await query(stub, "INSERT OR REPLACE INTO schema_version VALUES (1, ?)", 2);
+  await evictDurableObject(stub);
+
+  const errLog = vi.spyOn(console, "error").mockImplementation(() => {});
+  const putSpy = vi.spyOn(Object.getPrototypeOf(env.SITE), "put");
+
+  const statusRes = await worker.fetch(new Request(`${origin}/publish`, {
+    method: "GET",
+    headers: { authorization: "Bearer local-test" },
+  }), bindings);
+  expect(statusRes.status).toBe(200);
+  expect(await statusRes.json()).toEqual({
+    workerBuildId: null,
+    publisherBuildId: null,
+    rssspoolVersion: null,
+    compatibilityDate: null,
+    doSchemaVersion: 2,
+    targetSchemaVersion: 1,
+    r2Format: 2,
+    schemaCompatible: false,
+  });
+  expect(errLog).toHaveBeenCalledWith(expect.stringContaining("schema_downgrade_rejected"));
+
+  const pubRes = await publish();
+  expect(pubRes.status).toBe(426);
+  await expect(tick()).rejects.toThrow("scheduled_publication_failed");
+  await runInDurableObject(stub, (_, state) => state.storage.setAlarm(Date.now() + 1000));
+  expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+  expect(putSpy).not.toHaveBeenCalled();
+  expect(await (await env.SITE.get("current")).text()).toBe(currentBefore);
+  expect((await query(stub, "SELECT version FROM schema_version WHERE id = 1"))[0].version).toBe(2);
+  expect(await statuses("/")).toEqual([200, 200]);
+  expect(await statuses("/ep8.html")).toEqual([200, 200]);
+  expect(await (await get("/ep8.html")).text()).toContain("回ep-8");
+  errLog.mockRestore();
 });

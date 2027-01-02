@@ -12,9 +12,10 @@ Verified against `rssspool --help` and each subcommand's `--help` (both English 
 | --- | --- |
 | `rssspool init <directory> [--rss <url>]` | Create a standalone podcast site project with local preview and Cloudflare deploy scripts |
 | `rssspool preview [--rss <url>]` | Generate a local static site in `dist/` using `rssspool.json`, `custom.css`, and `rssspool.feed.json` (`--rss` overrides temporarily) |
-| `rssspool doctor [--domain <hostname>]` | Run read-only diagnostics on local config, local `cf` CLI, Cloudflare auth, zone, R2, and resource conflicts (never starts login) |
-| `rssspool deploy [--domain <hostname>] [--yes] [--dry-run] [--rotate-publish-token]` | Build and deploy the Worker to Cloudflare using the project-local `cf` CLI |
+| `rssspool doctor [--domain <hostname>]` | Run read-only diagnostics on Node.js, local config, local `cf` CLI (`~1.4.0`), Cloudflare auth, zone, R2, resource conflicts, and live cloud runtime/schema status (never starts login) |
+| `rssspool deploy [--domain <hostname>] [--yes] [--dry-run] [--allow-schema-upgrade] [--rotate-publish-token]` | Build and deploy the Worker to Cloudflare using the project-local `cf` CLI |
 | `rssspool sync [--domain <hostname>]` | Request authenticated manual publication on the deployed site without redeploying |
+| `rssspool upgrade [--domain <hostname>] [--yes] [--dry-run] [--allow-schema-upgrade] [--rotate-publish-token] [--skip-deploy]` | Check Node.js requirements, non-destructively sync `package.json` and `.gitignore`, and safely upgrade an existing Cloudflare deployment |
 
 Global options:
 
@@ -22,7 +23,7 @@ Global options:
 - `-h`, `--help` — show help (`rssspool help <command>` also works).
 - `-v`, `--version` — show package version.
 
-Inside an initialized project, run them via npm scripts (e.g., `npm run preview`, `npm run doctor -- --domain podcast.example.com`, `npm run deploy -- --domain podcast.example.com`, `npm run sync`).
+Inside an initialized project, run them via npm scripts (e.g., `npm run preview`, `npm run doctor -- --domain podcast.example.com`, `npm run deploy -- --domain podcast.example.com`, `npm run sync`, `npm run upgrade`).
 
 ## Routine operations
 
@@ -72,15 +73,31 @@ If you pass `RSSSPOOL_PUBLISH_TOKEN` in an environment without an out-of-project
 npm run sync -- --domain podcast.example.com
 ```
 
-### Updating RssSpool
+### Updating RssSpool (`rssspool upgrade`)
 
 Update inside your podcast project directory while keeping `rssspool.feed.json`, `rssspool.json`, `custom.css`, `redirects.txt` (if used), and `.rssspool-state/deploy.json`:
 
 ```sh
-npm install rssspool@<new-version>
-npm run preview
-npm run deploy
+npm install rssspool@latest
+npx rssspool upgrade --dry-run
+npx rssspool upgrade
 ```
+
+Once `package.json` has been synced with the `upgrade` script, you can run `npm run upgrade -- --dry-run` and `npm run upgrade` for future updates.
+
+What `rssspool upgrade` does:
+
+1. **Node.js requirement check:** Verifies that your Node.js version satisfies `engines.node` (for example, `>=24`).
+2. **Non-destructive project scaffold sync:** Updates `dependencies.cf` in `package.json` to the recommended patch-tracking range (`~1.4.0`, compatible with `1.4.x`), adds any missing standard `scripts` (`preview`, `doctor`, `deploy`, `sync`, `upgrade`), and appends missing entries to `.gitignore` — without overwriting custom `package.json` fields, custom scripts, or user `.gitignore` entries. Use `--dry-run` to preview all file and cloud changes with zero writes.
+3. **Local `cf` compatibility check:** Verifies that `node_modules/cf` satisfies `~1.4.0` (never falling back to a global `cf` on `PATH`). If missing or out of range, interactive runs offer to run `npm install`; non-interactive runs stop and ask you to run `npm install` first.
+4. **Safe cloud redeploy:** If `--skip-deploy` is passed or the project has not been deployed yet, `upgrade` stops cleanly after local sync and directs you to `npm run deploy` (it never creates new Cloudflare resources unexpectedly). For already-deployed sites, it queries authenticated `GET /publish` for the live cloud runtime state and runs the full pre-upload verification and redeploy workflow.
+
+#### Schema migration gate and downgrade protection
+
+- **Live cloud status as single source of truth:** `doctor`, `deploy`, and `upgrade` query authenticated `GET /publish` directly for the running `rssspoolVersion`, `compatibilityDate`, and Durable Object SQLite schema version (`doSchemaVersion`). RssSpool does not cache `compatibilityDate` or `doSchemaVersion` in `.rssspool-state/deploy.json`. Legacy v1.0.0 Workers (without extended status fields) are handled seamlessly as `doSchemaVersion = 1`.
+- **Forward-only schema migrations:** Durable Object SQLite tracks its schema version in a dedicated `schema_version` table and applies forward migrations (`v1 → v2 → ...`) atomically one step at a time inside `blockConcurrencyWhile`. **Reverse migrations are not supported.**
+- **Pre-upload confirmation for irreversible upgrades:** Whenever a deployment would increase `doSchemaVersion` (or when live status cannot be verified for a build targeting schema `v2+`), `deploy` and `upgrade` warn before uploading that the migration cannot be rolled back. Interactive runs ask for explicit confirmation; non-interactive runs require `--allow-schema-upgrade` in addition to `--yes` (`--yes` alone refuses to proceed).
+- **Downgrade rejection (fail-closed, site stays online):** If the cloud Durable Object schema is newer than the local RssSpool build, `deploy` and `upgrade` refuse to upload regardless of `--yes` or `--allow-schema-upgrade`. On the Worker side as well, a downgraded Durable Object rejects all write/publish operations (HTTP 426, structured log `schema_downgrade_rejected`) while R2 static site delivery (`GET`/`HEAD`) continues uninterrupted.
 
 Review [CHANGELOG](../CHANGELOG.md) before updating for any breaking changes or dependency notes.
 
@@ -116,10 +133,13 @@ Limits to remember:
 
 ## Troubleshooting
 
-Check Cloudflare Worker logs for structured events: `scheduled_publication_failed`, `publisher_rpc_failed`, `invalid_site_settings`, `publication_failed`, `publication_retry`, `gc_failed`, and `gc_completed`.
+Check Cloudflare Worker logs for structured events: `scheduled_publication_failed`, `publisher_rpc_failed`, `invalid_site_settings`, `schema_downgrade_rejected`, `publication_failed`, `publication_retry`, `gc_failed`, and `gc_completed`.
 
 | Symptom | Likely cause | What to check and how to recover |
 | --- | --- | --- |
+| Node.js version or local `cf` out of range | Node.js below `>=24`, or `node_modules/cf` outside `~1.4.0` | Upgrade Node.js to 24+, or update local `cf` with `npm install cf@~1.4.0` (or `npm run upgrade`). Global `cf` on `PATH` is never used. |
+| Downgrade rejected / HTTP 426 / `schema_downgrade_rejected` | Cloud Durable Object SQLite schema is newer than the local or deployed RssSpool build | Reverse migrations are not supported. Existing published pages remain online via R2. Upgrade RssSpool (`npm install rssspool@latest`) and run `npm run upgrade`. |
+| Non-interactive deploy stopped at schema upgrade gate | New RssSpool build requires an irreversible DO SQLite schema upgrade (or live status could not be verified) | Review the release notes, confirm you want to apply the irreversible migration, and re-run with `--allow-schema-upgrade` in addition to `--yes`. |
 | Unauthenticated / expired token | Missing or expired OAuth profile or `CLOUDFLARE_API_TOKEN` | Run `npm run deploy` interactively to re-authenticate via `cf auth login`, or refresh `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. Note `doctor` never starts login. |
 | Permission denied (403 / forbidden) | Missing account or zone API permission | Re-authenticate via OAuth or check the API token permission checklist below. |
 | Resource / target conflict (`worker_conflict`, `dns_conflict`, `r2_conflict`, `do_conflict`, `trusted-target` mismatch) | Existing Worker, custom domain, DNS record, R2 bucket (`creation_date` mismatch or public access enabled), non-SQLite DO, or tampered `.rssspool-state/deploy.json` | Inspect resources in the Cloudflare Dashboard. RssSpool refuses to adopt/overwrite unverified resources. Choose an unused subdomain, disable public `r2.dev`/custom domain on R2, or clean up a leftover failed first deploy manually. |
@@ -157,6 +177,8 @@ For automated or headless environments, set `CLOUDFLARE_API_TOKEN` and `CLOUDFLA
 CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... \
   npm run deploy -- --domain podcast.example.com --yes
 ```
+
+For existing deployments, `--yes` alone intentionally stops before uploading if an irreversible Durable Object SQLite schema upgrade is required. After reviewing the release notes, pass `--allow-schema-upgrade` explicitly alongside `--yes` (for either `deploy` or `upgrade`).
 
 Reference API token permissions (target account/zone only):
 

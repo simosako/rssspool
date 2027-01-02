@@ -290,6 +290,7 @@ it("旧形式の公開待ちを再起動後の 304 で作業に移行する", as
   await tick();
   const legacyVersion = parseCurrent(await (await env.SITE.get("current")).text()).version;
   await env.SITE.put("current", legacyVersion);
+  await query(stub, "DROP TABLE IF EXISTS schema_version");
   await query(stub, "DROP TABLE publication");
   await query(stub, "DELETE FROM versions");
   await query(stub, "DELETE FROM published_files");
@@ -805,6 +806,7 @@ it("旧形式の公開版と旧 publication テーブルから移行し、失敗
 
   await runInDurableObject(stub, (_, { storage }) => {
     const sql = storage.sql;
+    sql.exec("DROP TABLE IF EXISTS schema_version");
     sql.exec("DROP TABLE publication");
     sql.exec("DELETE FROM versions");
     sql.exec("DELETE FROM published_files");
@@ -2983,7 +2985,16 @@ it("通常閲覧では DO を呼ばず、GET /publish は認証付き読み取�
     bindings
   );
   expect(authStatus.status).toBe(200);
-  expect(await authStatus.json()).toEqual({ workerBuildId: null, publisherBuildId: null });
+  expect(await authStatus.json()).toEqual({
+    workerBuildId: null,
+    publisherBuildId: null,
+    rssspoolVersion: null,
+    compatibilityDate: null,
+    doSchemaVersion: 1,
+    targetSchemaVersion: 1,
+    r2Format: 2,
+    schemaCompatible: true,
+  });
 
   const mismatchPost = await worker.fetch(
     new Request(`${origin}/publish`, {

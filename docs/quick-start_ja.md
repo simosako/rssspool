@@ -24,11 +24,11 @@ npx rssspool init my-podcast --rss 'https://example.com/feed.xml'
 
 対話端末で `--rss` を省略すると入力を求められます。以下のファイルが作成されます。
 
-- `package.json`: `preview` / `doctor` / `deploy` / `sync` スクリプトと固定版依存（`rssspool`、`cf@1.4.0`）。
+- `package.json`: `preview` / `doctor` / `deploy` / `sync` / `upgrade` スクリプトと依存関係（`rssspool`、`cf` レンジ指定 `~1.4.0`）。
 - `rssspool.feed.json`: `{ "rssUrl": "..." }`。
 - `rssspool.json`: 初期値 `{}`。
 - `custom.css`: 空ファイル。
-- `.gitignore`: `node_modules/`、`/dist/`、`/.rssspool-*/`、`.wrangler/`、`.cloudflare/`、`/.dev.vars*`、`/.env*` を除外。
+- `.gitignore`: `node_modules/`、`/dist/`、`/.rssspool/`、`/.rssspool-*/`、`.wrangler/`、`.cloudflare/`、`/.dev.vars*`、`/.env*` を除外。
 
 `init` は端末の言語を `rssspool.json` に書き込みません。
 
@@ -40,7 +40,7 @@ npm install
 npm run preview
 ```
 
-グローバルの `cf` や Wrangler は不要です。`npm install` により固定版の `cf` が番組プロジェクトの `node_modules` に導入されます。
+グローバルの `cf` や Wrangler は不要です。`npm install` により対応レンジ（`~1.4.0`）の `cf` が番組プロジェクトの `node_modules` に導入されます。
 
 ### 3. `dist/index.html` を確認する
 
@@ -73,7 +73,7 @@ npm run preview
 
 ### 1. 読み取り専用診断（`doctor`）を実行する
 
-ローカル設定、プロジェクト内の `cf` CLI、Cloudflare 側の前提条件を診断します。
+Node.js 要件、ローカル設定、プロジェクト内の `cf` CLI（`~1.4.0`）、Cloudflare 側の前提条件、および既存公開済みでローカル公開用トークンがある場合は認証付き `GET /publish` によるクラウド稼働版・DO スキーマ版を診断します。
 
 ```sh
 npm run doctor -- --domain podcast.example.com

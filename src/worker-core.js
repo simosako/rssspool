@@ -11,6 +11,8 @@ import {
   validateRedirects,
 } from "./naming.js";
 import {
+  currentDoSchemaVersion,
+  currentR2Format,
   formatCurrent,
   htmlFormat,
   isOwnedKey,
@@ -27,6 +29,51 @@ import { appearance, episodePage, listPage, visibleEpisodes } from "./site.js";
 
 const batchSize = 20;
 const parserVersion = 5;
+export { currentDoSchemaVersion, currentR2Format };
+
+function readSchemaVersion(sql) {
+  const tableExists = sql.exec(
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_version'"
+  ).toArray().length > 0;
+  if (!tableExists) return 0;
+  const row = sql.exec("SELECT version FROM schema_version WHERE id = 1").toArray()[0];
+  const value = Number(row?.version ?? 0);
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new Error("invalid_schema_version");
+  }
+  return value;
+}
+
+function setSchemaVersion(sql, version) {
+  if (!Number.isSafeInteger(version) || version < 1) {
+    throw new Error("invalid_schema_version");
+  }
+  sql.exec("CREATE TABLE IF NOT EXISTS schema_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL)");
+  sql.exec("INSERT OR REPLACE INTO schema_version VALUES (1, ?)", version);
+}
+
+function initializeV1Schema(sql) {
+  sql.exec("CREATE TABLE IF NOT EXISTS episodes (id TEXT PRIMARY KEY, data TEXT NOT NULL)");
+  sql.exec("CREATE TABLE IF NOT EXISTS episode_paths (id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, fingerprint TEXT NOT NULL)");
+  sql.exec("CREATE TABLE IF NOT EXISTS feed (id INTEGER PRIMARY KEY, data TEXT NOT NULL, validators TEXT NOT NULL, pending INTEGER NOT NULL)");
+  sql.exec("CREATE TABLE IF NOT EXISTS published_style (id INTEGER PRIMARY KEY, hash BLOB NOT NULL)");
+  sql.exec("CREATE TABLE IF NOT EXISTS versions (version TEXT PRIMARY KEY, format INTEGER NOT NULL, role TEXT NOT NULL, manifest TEXT)");
+  sql.exec("CREATE TABLE IF NOT EXISTS published_files (path TEXT PRIMARY KEY, owner_version TEXT NOT NULL, fingerprint TEXT NOT NULL)");
+  sql.exec("CREATE TABLE IF NOT EXISTS owned_keys (key TEXT PRIMARY KEY, version TEXT NOT NULL)");
+  const columns = sql.exec("PRAGMA table_info(publication)").toArray().map(column => column.name);
+  if (columns.length && !columns.includes("plan")) {
+    sql.exec("DROP TABLE IF EXISTS legacy_publication");
+    sql.exec("ALTER TABLE publication RENAME TO legacy_publication");
+  }
+  sql.exec(`CREATE TABLE IF NOT EXISTS publication (
+    id INTEGER PRIMARY KEY, version TEXT NOT NULL, phase TEXT NOT NULL,
+    position INTEGER NOT NULL, total INTEGER NOT NULL, hash BLOB NOT NULL,
+    format INTEGER NOT NULL, url TEXT NOT NULL, base_version TEXT, plan TEXT NOT NULL)`);
+}
+
+export const defaultSchemaMigrations = Object.freeze({
+  1: initializeV1Schema,
+});
 
 function logPublication(event, job, stage, extra = {}) {
   const { version, position, total } = job ?? {};
@@ -41,38 +88,82 @@ function logGc(event, version, stage, extra = {}) {
   else console.log(message);
 }
 
-export function createPublisher({ config, custom, css, redirects = "", buildId = null }) {
+export function createPublisher({
+  config,
+  custom,
+  css,
+  redirects = "",
+  buildId = null,
+  rssspoolVersion = null,
+  compatibilityDate = null,
+  targetSchemaVersion = currentDoSchemaVersion,
+  schemaMigrations = defaultSchemaMigrations,
+}) {
+  if (!Number.isSafeInteger(targetSchemaVersion) || targetSchemaVersion < 1) {
+    throw new Error("invalid_target_schema_version");
+  }
+  const migrations = { ...defaultSchemaMigrations, ...schemaMigrations };
+
   return class Publisher extends DurableObject {
     publishing = false;
     config = config;
     custom = custom;
     redirects = redirects;
     buildId = buildId;
-    format = 2;
+    rssspoolVersion = rssspoolVersion;
+    compatibilityDate = compatibilityDate;
+    format = currentR2Format;
     htmlFormat = htmlFormat;
+    targetSchemaVersion = targetSchemaVersion;
     url = this.env.RSS_URL;
     gcBatchSize = 500;
     gcChunkSize = 100;
+    #schemaError = null;
 
     constructor(ctx, env) {
       super(ctx, env);
-      const sql = ctx.storage.sql;
-      sql.exec("CREATE TABLE IF NOT EXISTS episodes (id TEXT PRIMARY KEY, data TEXT NOT NULL)");
-      sql.exec("CREATE TABLE IF NOT EXISTS episode_paths (id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, fingerprint TEXT NOT NULL)");
-      sql.exec("CREATE TABLE IF NOT EXISTS feed (id INTEGER PRIMARY KEY, data TEXT NOT NULL, validators TEXT NOT NULL, pending INTEGER NOT NULL)");
-      sql.exec("CREATE TABLE IF NOT EXISTS published_style (id INTEGER PRIMARY KEY, hash BLOB NOT NULL)");
-      sql.exec("CREATE TABLE IF NOT EXISTS versions (version TEXT PRIMARY KEY, format INTEGER NOT NULL, role TEXT NOT NULL, manifest TEXT)");
-      sql.exec("CREATE TABLE IF NOT EXISTS published_files (path TEXT PRIMARY KEY, owner_version TEXT NOT NULL, fingerprint TEXT NOT NULL)");
-      sql.exec("CREATE TABLE IF NOT EXISTS owned_keys (key TEXT PRIMARY KEY, version TEXT NOT NULL)");
-      const columns = sql.exec("PRAGMA table_info(publication)").toArray().map(column => column.name);
-      if (columns.length && !columns.includes("plan")) {
-        sql.exec("DROP TABLE IF EXISTS legacy_publication");
-        sql.exec("ALTER TABLE publication RENAME TO legacy_publication");
+      ctx.blockConcurrencyWhile(async () => {
+        this.#initializeSchema();
+      });
+    }
+
+    #initializeSchema() {
+      const storage = this.ctx.storage;
+      const sql = storage.sql;
+      const current = readSchemaVersion(sql);
+      if (current > this.targetSchemaVersion) {
+        this.#schemaError = { current, target: this.targetSchemaVersion };
+        console.error(JSON.stringify({
+          event: "schema_downgrade_rejected",
+          currentSchemaVersion: current,
+          targetSchemaVersion: this.targetSchemaVersion,
+        }));
+        return;
       }
-      sql.exec(`CREATE TABLE IF NOT EXISTS publication (
-        id INTEGER PRIMARY KEY, version TEXT NOT NULL, phase TEXT NOT NULL,
-        position INTEGER NOT NULL, total INTEGER NOT NULL, hash BLOB NOT NULL,
-        format INTEGER NOT NULL, url TEXT NOT NULL, base_version TEXT, plan TEXT NOT NULL)`);
+      for (let next = current + 1; next <= this.targetSchemaVersion; next++) {
+        const step = migrations[next];
+        if (typeof step !== "function") {
+          throw new Error(`missing_schema_migration_${next}`);
+        }
+        storage.transactionSync(() => {
+          step(sql);
+          setSchemaVersion(sql, next);
+        });
+      }
+    }
+
+    #checkSchemaCompatible() {
+      const current = readSchemaVersion(this.ctx.storage.sql);
+      if (current > this.targetSchemaVersion) {
+        this.#schemaError = { current, target: this.targetSchemaVersion };
+        console.error(JSON.stringify({
+          event: "schema_downgrade_rejected",
+          currentSchemaVersion: current,
+          targetSchemaVersion: this.targetSchemaVersion,
+        }));
+        return false;
+      }
+      return this.#schemaError === null;
     }
 
     async #adoptLegacyVersion(version, role) {
@@ -440,12 +531,27 @@ export function createPublisher({ config, custom, css, redirects = "", buildId =
       return this.buildId;
     }
 
+    getStatus() {
+      const doSchemaVersion = readSchemaVersion(this.ctx.storage.sql);
+      return {
+        buildId: this.buildId,
+        rssspoolVersion: this.rssspoolVersion,
+        compatibilityDate: this.compatibilityDate,
+        doSchemaVersion,
+        targetSchemaVersion: this.targetSchemaVersion,
+        r2Format: this.format,
+        schemaCompatible: doSchemaVersion <= this.targetSchemaVersion && this.#schemaError === null,
+      };
+    }
+
     publish(force = true, options = {}) {
+      if (!this.#checkSchemaCompatible()) return 426;
       if (options?.expectedBuildId && this.buildId !== options.expectedBuildId) return 412;
       return this.#run(force ? "manual" : "cron");
     }
 
     async alarm() {
+      if (!this.#checkSchemaCompatible()) return;
       await this.#run("alarm");
     }
 
@@ -486,6 +592,7 @@ export function createPublisher({ config, custom, css, redirects = "", buildId =
     }
 
     async #run(trigger) {
+      if (!this.#checkSchemaCompatible()) return 426;
       if (this.publishing) return 409;
       this.publishing = true;
       try {
@@ -662,15 +769,39 @@ async function verifyPublishAuth(request, env) {
   return null;
 }
 
-export function createWorker({ buildId = null } = {}) {
+export function createWorker({
+  buildId = null,
+  rssspoolVersion = null,
+  compatibilityDate = null,
+} = {}) {
   async function publishStatus(request, env) {
     const authError = await verifyPublishAuth(request, env);
     if (authError) return authError;
     try {
-      const publisherBuildId = await env.PUBLISHER.getByName("show").getBuildId();
+      const stub = env.PUBLISHER.getByName("show");
+      let status = null;
+      try {
+        status = await stub.getStatus();
+      } catch {
+        const publisherBuildId = await stub.getBuildId();
+        return reply(
+          200,
+          JSON.stringify({ workerBuildId: buildId, publisherBuildId }),
+          { "content-type": "application/json; charset=utf-8" }
+        );
+      }
       return reply(
         200,
-        JSON.stringify({ workerBuildId: buildId, publisherBuildId }),
+        JSON.stringify({
+          workerBuildId: buildId,
+          publisherBuildId: status.buildId,
+          rssspoolVersion: status.rssspoolVersion ?? rssspoolVersion,
+          compatibilityDate: status.compatibilityDate ?? compatibilityDate,
+          doSchemaVersion: status.doSchemaVersion,
+          targetSchemaVersion: status.targetSchemaVersion,
+          r2Format: status.r2Format,
+          schemaCompatible: status.schemaCompatible,
+        }),
         { "content-type": "application/json; charset=utf-8" }
       );
     } catch {
@@ -692,6 +823,9 @@ export function createWorker({ buildId = null } = {}) {
         ? await stub.publish(true, { expectedBuildId })
         : await stub.publish();
       const buildHeaders = buildId ? { "x-rssspool-build-id": buildId } : {};
+      if (status === 426) {
+        return reply(426, "Durable Object のスキーマ版が Worker より新しいため公開を拒否しました。新しい版の RssSpool へアップグレードしてください。");
+      }
       if (status === 412) {
         return reply(412, "新しいビルドの反映待ちです。しばらく待ってから npm run sync を実行してください。");
       }

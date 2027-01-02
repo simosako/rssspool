@@ -1,15 +1,16 @@
 # RssSpool ロードマップ
 
-現在地：RssSpool v1.0.0 を npm（`rssspool@1.0.0`）、Git タグ（`v1.0.0`）、GitHub Release として正式公開し、v1.0.0 後のコード・テスト全体リファクタリング（[PR #17](https://github.com/simosako/rssspool/pull/17)）を完了した。現在は **Step 21（アップグレード基盤とスキーマ移行）** を [add-upgrade-workflow](../openspec/changes/add-upgrade-workflow/proposal.md) で提案中。
+現在地：RssSpool v1.0.0 を npm（`rssspool@1.0.0`）、Git タグ（`v1.0.0`）、GitHub Release として正式公開し、v1.0.0 後のコード・テスト全体リファクタリング（[PR #17](https://github.com/simosako/rssspool/pull/17)）を完了した。**Step 21（アップグレード基盤とスキーマ移行）**（[add-upgrade-workflow](../openspec/changes/add-upgrade-workflow/proposal.md)）の実装およびローカル・`workerd`・クリーン環境 tarball 検証を完了し、レビューおよび必要に応じた Cloudflare 実機検証待ち。
 
-## Step 21 — アップグレード基盤とスキーマ移行（提案中）
+## Step 21 — アップグレード基盤とスキーマ移行（実装・ローカル検証完了）
 
-[add-upgrade-workflow](../openspec/changes/add-upgrade-workflow/proposal.md) および [ADR 0009](decisions/0009-upgrade-and-schema-migration.md) に基づき、将来の Node.js・`cf`・Cloudflare Workers ランタイム更新や SQLite スキーマ変更に対して、利用者が既存の Cloudflare 環境を安全にアップグレードできる基盤を整備する。
+[add-upgrade-workflow](../openspec/changes/add-upgrade-workflow/proposal.md) および [ADR 0009](decisions/0009-upgrade-and-schema-migration.md) に基づき、将来の Node.js・`cf`・Cloudflare Workers ランタイム更新や SQLite スキーマ変更に対して、利用者が既存の Cloudflare 環境を安全にアップグレードできる基盤を実装・ローカル検証した。
 
-- `rssspool upgrade` コマンド（`npm run upgrade`）の追加と、番組プロジェクトの `package.json`（`cf` レンジ指定・`scripts`）・`.gitignore`・Node.js 要件の同期・検証
-- `cf` 依存の単一固定からレンジ管理（`~1.4.0` 相当）への移行と、`doctor` / `deploy` / `upgrade` での互換チェック
-- 認証付き `GET /publish` をクラウド実行状態の正本とし、Worker の版・互換日・目標スキーマ版・R2 形式版および DO SQLite の実 `PRAGMA user_version` を都度取得（ローカル `.rssspool-state/deploy.json` にはキャッシュしない）
-- DO SQLite の `PRAGMA user_version` による順方向ステップマイグレーション（`v1 → v2 → ...`）、不可逆なスキーマ変更時のアップロード前確認ゲート、および逆マイグレーション非提供・ダウングレード時のフェイルクローズ保護（R2 静的配信は維持）
+- `rssspool upgrade` コマンド（`npm run upgrade`、`--domain` / `--yes` / `--dry-run` / `--allow-schema-upgrade` / `--rotate-publish-token` / `--skip-deploy`）を追加し、Node.js 要件検査、`package.json`（`cf: "~1.4.0"`・不足標準 `scripts`）と `.gitignore` の非破壊同期、`--dry-run` 完全無変更、未デプロイ時の安全停止と `npm run deploy` 案内、英日 CLI メッセージと公開ガイド（`README` / `quick-start` / `operations`）を整備した。
+- `cf` 依存を単一固定（`1.4.0`）からパッチ追従レンジ（`~1.4.0`）へ移行し、外部依存なしの軽量 semver 比較で `1.4.x` を許容・レンジ外を事前拒否するようにした。
+- 認証付き `GET /publish`（および `Publisher.getStatus()`）が既存 `workerBuildId` / `publisherBuildId` に加えて `rssspoolVersion`・`compatibilityDate`・`doSchemaVersion`・`targetSchemaVersion`・`r2Format`・`schemaCompatible` を返すように拡張し、CLI は `.rssspool-state/deploy.json` にキャッシュせず毎回クラウドから正本を取得（v1.0.0 既存 Worker は `doSchemaVersion = 1` として後方互換解釈）するようにした。
+- 実 `workerd` 検証で Cloudflare DO SQLite が `PRAGMA user_version` を `Error: not authorized: SQLITE_AUTH` で禁止する制約を確認したため、専用 1 行テーブル `schema_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL)` による順方向ステップマイグレーション（`blockConcurrencyWhile`＋各ステップ `transactionSync`、v1.0.0 既存データの `0 → 1` 正規化）とダウングレード拒否（無書き込み・HTTP 426・構造化ログ `schema_downgrade_rejected`・R2 静的配信継続）、および CLI のアップロード前確認ゲート（`--allow-schema-upgrade`、`--yes` のみでは不許可、ダウングレード事前拒否）を実装した。
+- **検証結果**: `npm test` 104 件、`npm run test:workers` 83 件（ベンチマーク 2 件＋`new-features` 13 件＋`site` 68 件）、`npm run pagination:verify` 1 件、`npm pack --dry-run`（18 ファイル、新規外部依存なし）、リポジトリ外 `/tmp` クリーン環境での v1.0.0 形式プロジェクトに対する tarball 導入・`upgrade --dry-run`・足場同期・`doctor`・`deploy --dry-run`、`openspec validate --all --strict`、`git diff --check` がすべて通過。Cloudflare 実機での v1.0.0 → 新版アップグレード疎通は未実施。
 
 ## Step 20 — v1.0.0 正式公開（完了）
 

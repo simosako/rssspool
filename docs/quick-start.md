@@ -24,11 +24,11 @@ npx rssspool init my-podcast --rss 'https://example.com/feed.xml'
 
 If you omit `--rss` in an interactive terminal, RssSpool prompts you for the feed URL. The command creates:
 
-- `package.json` with scripts (`preview`, `doctor`, `deploy`, `sync`) and pinned dependencies (`rssspool` and `cf@1.4.0`).
+- `package.json` with scripts (`preview`, `doctor`, `deploy`, `sync`, `upgrade`) and dependencies (`rssspool` and `cf` at `~1.4.0`).
 - `rssspool.feed.json` storing `{ "rssUrl": "..." }`.
 - `rssspool.json` initialized to `{}`.
 - `custom.css` initialized empty.
-- `.gitignore` excluding `node_modules/`, `/dist/`, `/.rssspool-*/`, `.wrangler/`, `.cloudflare/`, `/.dev.vars*`, and `/.env*`.
+- `.gitignore` excluding `node_modules/`, `/dist/`, `/.rssspool/`, `/.rssspool-*/`, `.wrangler/`, `.cloudflare/`, `/.dev.vars*`, and `/.env*`.
 
 RssSpool does not write your terminal language into `rssspool.json`.
 
@@ -40,7 +40,7 @@ npm install
 npm run preview
 ```
 
-No global `cf` or Wrangler installation is required. `npm install` places the pinned `cf` CLI inside this project's `node_modules` directory.
+No global `cf` or Wrangler installation is required. `npm install` places a compatible `cf` CLI (`~1.4.0`) inside this project's `node_modules` directory.
 
 ### 3. Inspect `dist/index.html`
 
@@ -73,7 +73,7 @@ Before deploying, prepare and review the following:
 
 ### 1. Run read-only diagnostics (`doctor`)
 
-Check your local config, the project-local `cf` CLI, and Cloudflare prerequisites:
+Check your Node.js version, local config, the project-local `cf` CLI (`~1.4.0`), Cloudflare prerequisites, and (for already-deployed sites with a local publish token) the live cloud runtime version and Durable Object schema version via authenticated `GET /publish`:
 
 ```sh
 npm run doctor -- --domain podcast.example.com
