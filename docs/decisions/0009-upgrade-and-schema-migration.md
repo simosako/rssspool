@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted（ローカル検証完了） — Step 21（`add-upgrade-workflow`）で実装およびローカル・`workerd`・クリーン環境 tarball 検証を完了。Cloudflare 実機での v1.0.0 → 新版アップグレード疎通は後続確認対象。
+Accepted（実機疎通検証完了） — Step 21（`add-upgrade-workflow`）で実装、ローカル・`workerd`・クリーン環境 tarball 検証、および Cloudflare 実機での公開済み `rssspool@1.0.0` → Step 21 tarball アップグレード疎通検証を完了（[検証記録](../step21-verification.md)）。実際の `v1 → v2` スキーマ移行の実機検証は `v2` 未定義のためローカル `workerd` 検証のみ。
 
 ## Context
 
@@ -55,4 +55,5 @@ RssSpool v1.0.0 は設定と本体コードを分離し、`npm run deploy` ご�
 - ローカル単体・結合テスト: `npm test` 104 件通過（実 `workerd` バンドルでの認証付き `GET /publish`・`cf` レンジ判定・クラウド状態取得・スキーマ移行ゲート・`rssspool upgrade`・英日辞書整合を含む）。
 - Workers / DO SQLite 実動作検証: `npm run test:workers` 83 件通過（`schema_version` 未存在の v1.0.0 正規化、`v1 → v2 → v3` 多段移行と途中失敗ロールバック・再起動冪等性、誤ダウングレード時の無書き込み・HTTP 426・`schema_downgrade_rejected` ログおよび R2 静的配信継続を含む）、`npm run pagination:verify` 1 件通過。
 - 配布物・クリーン環境検証: `npm pack --dry-run`（18 ファイル構成、新規外部依存なし）およびリポジトリ外の `/tmp` クリーン環境で v1.0.0 形式プロジェクトに対する `upgrade --dry-run`・足場同期・`doctor`・`deploy --dry-run` を確認。
-- 未検証範囲: Cloudflare 実機アカウント上の v1.0.0 デプロイ済み環境から新版へのアップグレード疎通。
+- Cloudflare 実機検証: 公開済み `rssspool@1.0.0`（npm レジストリ版）から Step 21 tarball（`a4c760a`）へのアップグレード疎通を実施し、v1.0.0 からの後方互換 `GET /publish` 読み取り、`upgrade --dry-run` 無変更、`upgrade --yes` 後の `cf: "~1.4.0"`・独自スクリプト保持・拡張 `GET /publish`（`doSchemaVersion: 1` / `targetSchemaVersion: 1` / `r2Format: 2` / `schemaCompatible: true`）・`.rssspool-state/deploy.json` 非キャッシュ・過去回保持・`npm run sync`・Cron 維持・完全撤去を確認した（[検証記録](../step21-verification.md)）。
+- 未検証範囲: 現行スキーマ版が `1` のため、実際の `v1 → v2` スキーマ移行および HTTP 426 ダウングレード拒否はローカル `workerd` 検証のみ。macOS / Windows、OAuth 対話ログイン、レジストリ公開済み Step 21 以降パッケージ経由の直接更新は未検証。
