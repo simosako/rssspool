@@ -2,14 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Readable, Writable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { runCli } from "../src/commands.js";
 import { validateRssUrl } from "../src/generate.js";
+import { createCapture, createTtyInput, listedPaths, startTestServer } from "./helpers.js";
 
 const execFileAsync = promisify(execFile);
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -34,23 +33,6 @@ const sampleFeed = `<rss version="2.0"><channel>
     <enclosure url="https://example.org/ep-002.mp3"/>
   </item>
 </channel></rss>`;
-
-function createCapture() {
-  let text = "";
-  const stream = new Writable({
-    write(chunk, _, callback) {
-      text += chunk.toString();
-      callback();
-    },
-  });
-  return { stream, text: () => text };
-}
-
-function createTtyInput(lines) {
-  return Object.assign(Readable.from(lines), { isTTY: true });
-}
-
-const listedPaths = (html) => [...html.matchAll(/<li><a href="([^"]+)"/g)].map((match) => match[1]);
 
 async function runSubprocess(args, cwd, extraEnv = {}) {
   const env = {
@@ -322,14 +304,12 @@ test("rssspool preview は利用者の設定と CSS で生成し、失敗時は�
 
   let status = 200;
   let body = sampleFeed;
-  const server = createServer((_, response) => {
+  const { origin } = await startTestServer(t, (_, response) => {
     response.statusCode = status;
     response.end(body);
   });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => server.close());
 
-  const feedUrl = `http://127.0.0.1:${server.address().port}/feed.xml`;
+  const feedUrl = `${origin}/feed.xml`;
   const initResult = await runSubprocess(["init", "my-podcast", "--rss", feedUrl], cwd);
   assert.equal(initResult.code, 0, initResult.stderr);
 
@@ -470,11 +450,9 @@ test("preview はネストした命名規則と相対リンク、CSV 対応表�
   <item><guid>n-3</guid><title>Quotes, "quotes"
 and newline</title><enclosure url="https://example.org/10.mp3"/></item>
 </channel></rss>`;
-  const server = createServer((_, response) => response.end(body));
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => server.close());
+  const { origin } = await startTestServer(t, (_, response) => response.end(body));
   const projectDir = join(cwd, "nested");
-  await runSubprocess(["init", "nested", "--rss", `http://127.0.0.1:${server.address().port}/feed.xml`], cwd);
+  await runSubprocess(["init", "nested", "--rss", `${origin}/feed.xml`], cwd);
   await writeFile(join(projectDir, "rssspool.json"), JSON.stringify({ episodeUrlPattern: "/{year}/{month}/ep{episode}.html" }));
   const run = await runSubprocess(["preview"], projectDir);
   assert.equal(run.code, 0, run.stderr);
@@ -512,11 +490,9 @@ and newline</title><enclosure url="https://example.org/10.mp3"/></item>
 test("preview は管理外の .rssspool を上書きせず、不正な命名規則と転送を出力前に拒否する", async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), "rssspool-cli-guard-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));
-  const server = createServer((_, response) => response.end(sampleFeed));
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => server.close());
+  const { origin } = await startTestServer(t, (_, response) => response.end(sampleFeed));
   const projectDir = join(cwd, "guarded");
-  await runSubprocess(["init", "guarded", "--rss", `http://127.0.0.1:${server.address().port}/feed.xml`], cwd);
+  await runSubprocess(["init", "guarded", "--rss", `${origin}/feed.xml`], cwd);
 
   for (const [label, file, content, pattern] of [
     ["episodeUrlPattern", "rssspool.json", JSON.stringify({ episodeUrlPattern: "/../{id}.html" }), /episodeUrlPattern/],
@@ -607,13 +583,11 @@ test("CLI の操作言語はサイトから独立し、優先順位・前後指�
   const cwd = await mkdtemp(join(tmpdir(), "rssspool-cli-i18n-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));
 
-  const server = createServer((_, response) => {
+  const { origin } = await startTestServer(t, (_, response) => {
     response.statusCode = 200;
     response.end(sampleFeed);
   });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => server.close());
-  const feedUrl = `http://127.0.0.1:${server.address().port}/feed.xml`;
+  const feedUrl = `${origin}/feed.xml`;
 
   const jaHelpBefore = await runSubprocess(["--lang", "ja", "--help"], cwd, { LANG: "en_US.UTF-8" });
   assert.equal(jaHelpBefore.code, 0);

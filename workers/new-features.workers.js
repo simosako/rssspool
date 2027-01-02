@@ -386,3 +386,25 @@ it("エンコードされた区切りを含む要求は転送せず、CSS への
   await tick();
   expect(await statuses("/old/ep8.html")).toEqual([404, 404]);
 });
+
+it("HEAD 応答は本文なしでヘッダを返し、上限超えの redirects.txt は 422 で前回版を維持する", async () => {
+  const stub = bindings.PUBLISHER.getByName(crypto.randomUUID());
+  const xml = numberedFeed([numberedItem("one", { episode: 8 })]);
+  vi.spyOn(globalThis, "fetch")
+    .mockImplementationOnce(async () => new Response(xml, { headers: { ETag: '"v1"' } }))
+    .mockImplementation(async () => new Response(null, { status: 304 }));
+  await tick();
+
+  const headRes = await head("/ep8.html");
+  expect(headRes.status).toBe(200);
+  expect(headRes.headers.get("content-type")).toBe("text/html; charset=utf-8");
+  expect(headRes.headers.get("x-content-type-options")).toBe("nosniff");
+  expect(await headRes.text()).toBe("");
+
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  const tooMany = Array.from({ length: 10001 }, (_, i) => `/old-${i}.html -> /ep8.html`).join("\n");
+  await setRedirects(stub, tooMany);
+  expect(await stub.publish(false)).toBe(422);
+  expect(await statuses("/ep8.html")).toEqual([200, 200]);
+  log.mockRestore();
+});

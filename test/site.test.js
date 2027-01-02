@@ -2,14 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { Parser } from "htmlparser2";
+import { descriptionParts } from "../src/description.js";
 import { mergeEpisodes, parseFeed, parseFeedDocument, requestFeed } from "../src/feed.js";
 import { parseBuildDate } from "../src/naming.js";
 import { appearance, episodePage, listPath, listPathPattern, listPage, paginate, pages, visibleEpisodes } from "../src/site.js";
+import { listedPaths, startTestServer } from "./helpers.js";
 
 test("RSS の 304 は条件付き取得でのみ未変更として扱う", async (t) => {
   const url = "https://example.org/podcast.xml";
@@ -212,8 +213,6 @@ function syntheticShow(count) {
   };
 }
 
-const listedPaths = (html) => [...html.matchAll(/<li><a href="([^"]+)"/g)].map((match) => match[1]);
-
 test("公開回を指定件数で重複・欠落なく分割し、先頭は index.html・以降は page-N.html にする", () => {
   const ranges = (lists) => lists.flatMap(({ start, end }) => Array.from({ length: end - start }, (_, index) => start + index));
   for (const [total, perPage, expected] of [
@@ -390,14 +389,12 @@ test("CLI は再生成でき、取得・解析失敗時は前回の出力を保�
   const cwd = await mkdtemp(`${tmpdir()}/rssspool-`);
   t.after(() => rm(cwd, { recursive: true, force: true }));
   let body = feed;
-  const server = createServer((request, response) => {
+  const { origin } = await startTestServer(t, (request, response) => {
     response.statusCode = body ? 200 : 500;
     response.end(body);
   });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => server.close());
   const cli = fileURLToPath(new URL("../src/generate.js", import.meta.url));
-  const url = `http://127.0.0.1:${server.address().port}/`;
+  const url = `${origin}/`;
   const run = () => promisify(execFile)(process.execPath, [cli, url], { cwd });
   const output = `${cwd}/dist`;
   const read = (path) => readFile(`${output}/${path}`, "utf8");
@@ -486,14 +483,12 @@ test("hiddenEpisodes で先頭回と全回を除外し、残存ファイルを�
   const [first, second] = show.episodes;
   const cwd = await mkdtemp(`${tmpdir()}/rssspool-hidden-`);
   t.after(() => rm(cwd, { recursive: true, force: true }));
-  const server = createServer((_, response) => {
+  const { origin } = await startTestServer(t, (_, response) => {
     response.statusCode = 200;
     response.end(twoFeed);
   });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => server.close());
   const cli = fileURLToPath(new URL("../src/generate.js", import.meta.url));
-  const url = `http://127.0.0.1:${server.address().port}/`;
+  const url = `${origin}/`;
   const run = () => promisify(execFile)(process.execPath, [cli, url], { cwd });
   const output = `${cwd}/dist`;
   const settings = `${cwd}/rssspool.json`;
@@ -537,11 +532,9 @@ test("episodesPerPage でローカル生成を分割して相対リンクで移�
   const [a, b, c, d, e] = (await parseFeed(fiveFeed)).episodes;
   const cwd = await mkdtemp(`${tmpdir()}/rssspool-pages-`);
   t.after(() => rm(cwd, { recursive: true, force: true }));
-  const server = createServer((_, response) => response.end(fiveFeed));
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => server.close());
+  const { origin } = await startTestServer(t, (_, response) => response.end(fiveFeed));
   const cli = fileURLToPath(new URL("../src/generate.js", import.meta.url));
-  const run = () => promisify(execFile)(process.execPath, [cli, `http://127.0.0.1:${server.address().port}/`], { cwd });
+  const run = () => promisify(execFile)(process.execPath, [cli, `${origin}/`], { cwd });
   const output = `${cwd}/dist`;
   const settings = `${cwd}/rssspool.json`;
   const files = async () => (await readdir(output)).sort();
@@ -1089,4 +1082,90 @@ test("requestFeed はネットワーク障害・タイムアウト・本文読�
     },
   }));
   await assert.rejects(requestFeed(url), (error) => error.code === "feed_timeout");
+});
+
+test("URL 認証構文・不正な入力・応答ストリーム解放・範囲外の年を安全に扱う", async (t) => {
+  const html = await renderDescription(
+    '<a href="https://@example.com/a">空認証</a> <a href="https://:@example.com/b">空パス</a> ' +
+    '<a href="https://example.com/@show/notes">ハンドル</a> https://@example.com/plain https://example.com/@show'
+  );
+  assert.deepEqual(html.match(/<a href="https?:.*?<\/a>/g), [
+    '<a href="https://example.com/@show/notes">ハンドル</a>',
+    '<a href="https://example.com/@show">https://example.com/@show</a>',
+  ]);
+  assert.deepEqual(
+    [...descriptionParts({
+      description: "hello world",
+      links: [
+        { start: 6, end: 11, href: "https://example.org" },
+        { start: 0, end: 5, href: "https://out-of-order.example.org" },
+        { start: 0, end: 999, href: "https://overflow.example.org" },
+      ],
+    })],
+    [
+      { text: "hello " },
+      { text: "world", href: "https://example.org" },
+      { text: "" },
+    ]
+  );
+
+  for (const invalidXml of [null, undefined, 123, {}]) {
+    await assert.rejects(
+      () => parseFeedDocument(invalidXml),
+      (error) => error.code === "feed_invalid_xml"
+    );
+  }
+
+  const badMediaFeed = `<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+    <title>番組</title>
+    <itunes:image href="https://@img.example.com/cover.png"/>
+    <item>
+      <guid>g1</guid><title>回1</title>
+      <itunes:image href="https:img.example.com/ep.png"/>
+      <enclosure url="https://@audio.example.com/1.mp3"/>
+    </item>
+    <item>
+      <guid>g2</guid><title>回2</title>
+      <enclosure url="https://audio.example.com/a\\b.mp3"/>
+    </item>
+  </channel></rss>`;
+  const parsed = await parseFeed(badMediaFeed);
+  assert.equal(parsed.cover, undefined);
+  assert.equal(parsed.episodes[0].image, undefined);
+  assert.equal(parsed.episodes[0].audio, undefined);
+  assert.equal(parsed.episodes[1].audio, undefined);
+
+  for (const invalidUrl of ["https://@example.com/feed.xml", "https:example.com/feed.xml", "https://example.com/a b.xml"]) {
+    await assert.rejects(() => requestFeed(invalidUrl), (error) => error.code === "feed_invalid_url");
+  }
+
+  const cancelled = [];
+  t.mock.method(globalThis, "fetch", async () => ({
+    ok: false,
+    status: 500,
+    headers: new Headers(),
+    body: { cancel: async () => { cancelled.push(500); } },
+  }));
+  await assert.rejects(() => requestFeed("https://example.org/feed.xml"), (error) => error.code === "feed_http_error");
+  t.mock.restoreAll();
+  t.mock.method(globalThis, "fetch", async () => ({
+    ok: false,
+    status: 304,
+    headers: new Headers(),
+    body: { cancel: async () => { cancelled.push(304); } },
+  }));
+  assert.equal(await requestFeed("https://example.org/feed.xml", { etag: '"v1"' }), null);
+  assert.deepEqual(cancelled, [500, 304]);
+
+  const show = {
+    title: "番組",
+    description: "",
+    episodes: [
+      { id: "far", key: "0".repeat(32), path: "ep1.html", title: "遠い未来", description: "", date: "+010000-01-01T00:00:00Z" },
+      { id: "neg", key: "1".repeat(32), path: "ep2.html", title: "紀元前", description: "", date: "-000001-01-01T00:00:00Z" },
+    ],
+  };
+  for (const page of pages(show)) {
+    assert.doesNotMatch(page.content, /<time\b/);
+  }
 });

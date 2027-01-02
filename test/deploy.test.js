@@ -1,14 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Readable, Writable } from "node:stream";
 import { Miniflare } from "miniflare";
+import { redactText, resolveLocalCf } from "../src/cloudflare.js";
 import { runCli } from "../src/commands.js";
 import {
   deriveResourceNames,
+  executePublishRequest,
   readDeployState,
   readLocalPublishSecret,
   readTrustedTarget,
@@ -16,32 +16,7 @@ import {
   waitForBuildPropagation,
 } from "../src/deploy.js";
 import { buildWorkerBundle, loadValidatedProjectInputs } from "../src/worker-build.js";
-
-function createCapture() {
-  let text = "";
-  const stream = new Writable({
-    write(chunk, _, callback) {
-      text += chunk.toString();
-      callback();
-    },
-  });
-  return { stream, text: () => text };
-}
-
-function createTtyPair(answers) {
-  const stdin = Object.assign(Readable.from(answers.map((line) => `${line}\n`)), { isTTY: true });
-  let out = "";
-  const stdout = Object.assign(
-    new Writable({
-      write(chunk, _, callback) {
-        out += chunk.toString();
-        callback();
-      },
-    }),
-    { isTTY: true }
-  );
-  return { stdin, stdout, text: () => out };
-}
+import { createCapture, createTtyPair, startTestServer } from "./helpers.js";
 
 async function setupProject(t, { rss = "https://example.com/feed.xml", config = {}, css = "" } = {}) {
   const root = await mkdtemp(join(tmpdir(), "rssspool-deploy-test-"));
@@ -392,14 +367,12 @@ test("buildWorkerBundle は node_modules を書き換えずに設定と CSS を�
     </item>
   </channel></rss>`;
 
-  const server = createServer((_, res) => {
+  const { origin } = await startTestServer(t, (_, res) => {
     res.statusCode = 200;
     res.setHeader("content-type", "application/rss+xml; charset=utf-8");
     res.end(sampleXml);
   });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => server.close());
-  const feedUrl = `http://127.0.0.1:${server.address().port}/feed.xml`;
+  const feedUrl = `${origin}/feed.xml`;
 
   const { projectDir } = await setupProject(t, {
     rss: feedUrl,
@@ -2210,18 +2183,13 @@ test("deploy は伝播中の旧 Worker・旧 DO・旧シークレットに対し
 });
 
 test("反映確認中に応答が止まっても期限で通信を中止する", { timeout: 5000 }, async (t) => {
-  const server = createServer(() => {});
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => {
-    server.closeAllConnections();
-    server.close();
-  });
+  const { origin } = await startTestServer(t, () => {});
   const result = await waitForBuildPropagation({
     hostname: "podcast.example.com",
     token: "test-only",
     expectedBuildId: "new-build",
     timeoutMs: 100,
-    fetchImpl: (_, init) => fetch(`http://127.0.0.1:${server.address().port}/`, init),
+    fetchImpl: (_, init) => fetch(`${origin}/`, init),
     stdout: createCapture().stream,
     stderr: createCapture().stream,
   });
@@ -2370,4 +2338,85 @@ test("deploy は転送の連鎖や循環、重複、管理用パスをクラウ�
     assert.match(err.text(), /redirects.txt/);
     assert.ok(mock.state.calls.every(({ args }) => args[0] === "--version" || args[0] === "auth" && args[1] === "whoami"));
   }
+});
+
+test("redactText・resolveLocalCf・正規化済み siteUrl 比較・publish タイムアウトとストリーム解放を検証する", { timeout: 5000 }, async (t) => {
+  const redacted = redactText(
+    "https://user:p@ss@example.com/feed.xml https://example.com/@show/feed.xml secret123456-longer secret123456",
+    ["secret123456", "secret123456-longer"]
+  );
+  assert.equal(
+    redacted,
+    "https://[REDACTED]@example.com/feed.xml https://example.com/@show/feed.xml [REDACTED] [REDACTED]"
+  );
+
+  const { root, projectDir, secretDir } = await setupProject(t, {
+    config: { siteUrl: "https://PODCAST.EXAMPLE.COM/" },
+  });
+  const outsideBin = join(root, "outside-cf");
+  await writeFile(outsideBin, "#!/usr/bin/env node\nconsole.log('1.4.0');\n", { mode: 0o755 });
+  await mkdir(join(projectDir, "node_modules", ".bin"), { recursive: true });
+  await symlink(outsideBin, join(projectDir, "node_modules", ".bin", "cf"));
+  await assert.rejects(() => resolveLocalCf(projectDir), (error) => error.code === "cf_missing");
+
+  await rm(join(projectDir, "node_modules", ".bin", "cf"));
+  const cfPkgDir = join(projectDir, "node_modules", "cf");
+  await mkdir(join(cfPkgDir, "bin"), { recursive: true });
+  await writeFile(join(cfPkgDir, "package.json"), JSON.stringify({ name: "cf", version: "1.4.0", bin: { cf: "./bin/cf-bin" } }));
+  await writeFile(join(cfPkgDir, "bin", "cf-bin"), Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x00, 0x01]));
+  const resolvedBin = await resolveLocalCf(projectDir);
+  assert.equal(resolvedBin.useNode, false);
+  assert.equal(resolvedBin.version, "1.4.0");
+
+  const mock = createMockCloudflare();
+  const out = createCapture();
+  const err = createCapture();
+  const doctorCode = await runCli(["doctor", "--domain", "podcast.example.com"], {
+    cwd: projectDir,
+    env: { RSSSPOOL_SECRET_DIR: secretDir },
+    stdout: out.stream,
+    stderr: err.stream,
+    cfRunner: mock.runner,
+  });
+  assert.equal(doctorCode, 0, err.text());
+  assert.doesNotMatch(out.text(), /siteUrl/);
+
+  const { origin } = await startTestServer(t, () => {});
+  const timeoutResult = await executePublishRequest({
+    hostname: "podcast.example.com",
+    token: "publish-secret-token-123456",
+    timeoutMs: 100,
+    fetchImpl: (_, init) => fetch(`${origin}/`, init),
+    stdout: createCapture().stream,
+    stderr: createCapture().stream,
+  });
+  assert.equal(timeoutResult.ok, false);
+  assert.equal(timeoutResult.reason, "network_error");
+
+  const cancelled = [];
+  const statuses = [404, 401, 500, 403];
+  let idx = 0;
+  let clock = 0;
+  const pollRes = await waitForBuildPropagation({
+    hostname: "podcast.example.com",
+    token: "publish-secret-token-123456",
+    expectedBuildId: "build-1",
+    timeoutMs: 5_000,
+    intervalMs: 100,
+    nowImpl: () => clock,
+    sleepImpl: async (ms) => { clock += ms; },
+    fetchImpl: async () => {
+      const status = statuses[idx++];
+      return {
+        status,
+        type: "basic",
+        body: { cancel: async () => { cancelled.push(status); } },
+      };
+    },
+    stdout: createCapture().stream,
+    stderr: createCapture().stream,
+  });
+  assert.equal(pollRes.ok, false);
+  assert.equal(pollRes.reason, "auth_rejected");
+  assert.deepEqual(cancelled, [404, 401, 500, 403]);
 });
