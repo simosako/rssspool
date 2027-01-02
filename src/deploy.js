@@ -465,21 +465,8 @@ function createPrompter(stdin, stdout, lang = defaultLanguage) {
   };
 }
 
-async function verifyTargetResources({
-  cf,
-  accountId,
-  zoneId,
-  hostname,
-  workerName,
-  bucketName,
-  stateRecord,
-  r2Buckets,
-  checks,
-  issues,
-  warnings,
-  lang = defaultLanguage,
-}) {
-  const remote = {
+function emptyRemoteState() {
+  return {
     dnsRecords: [],
     worker: null,
     customDomain: null,
@@ -487,14 +474,43 @@ async function verifyTargetResources({
     doNamespaces: [],
     r2Public: false,
   };
+}
 
-  const isOwnedState = stateRecord.status === "valid" &&
-    stateRecord.state.accountId === accountId &&
-    stateRecord.state.zoneId === zoneId &&
-    stateRecord.state.hostname === hostname &&
-    stateRecord.state.workerName === workerName &&
-    stateRecord.state.bucketName === bucketName;
+function failedPreflight(base, overrides = {}) {
+  return {
+    ok: false,
+    checks: base.checks,
+    issues: base.issues,
+    warnings: base.warnings,
+    unverified: base.unverified,
+    projectInputs: base.projectInputs,
+    cfInfo: base.cfInfo,
+    stateRecord: base.stateRecord,
+    auth: null,
+    account: null,
+    zone: null,
+    hostname: base.requestedHostname ?? base.stateRecord.state?.hostname ?? null,
+    workerName: null,
+    bucketName: null,
+    remote: {},
+    envPublishToken: base.envPublishToken,
+    ...overrides,
+  };
+}
 
+async function verifyWorkerResource({
+  cf,
+  accountId,
+  zoneId,
+  hostname,
+  workerName,
+  stateRecord,
+  isOwnedState,
+  remote,
+  checks,
+  issues,
+  lang,
+}) {
   let verifiedOwnedWorker = null;
   let workerInspectionOk = false;
 
@@ -598,6 +614,22 @@ async function verifyTargetResources({
     });
   }
 
+  return { verifiedOwnedWorker, workerInspectionOk };
+}
+
+async function verifyDnsResource({
+  cf,
+  accountId,
+  zoneId,
+  hostname,
+  workerName,
+  verifiedOwnedWorker,
+  workerInspectionOk,
+  remote,
+  checks,
+  issues,
+  lang,
+}) {
   try {
     const records = await cf.listDnsRecords(zoneId, hostname, accountId);
     remote.dnsRecords = records;
@@ -646,83 +678,107 @@ async function verifyTargetResources({
       remediation: cliText(lang, "dns_rem"),
     });
   }
+}
 
-  if (r2Buckets !== null) {
-    try {
-      let existingBucket = r2Buckets.find((bucket) => bucket?.name === bucketName) ?? null;
-      if (!existingBucket) {
-        existingBucket = await cf.getR2Bucket(accountId, bucketName);
-      }
-      remote.bucket = existingBucket;
-      if (existingBucket) {
-        const hasImmutableR2Proof = isOwnedState &&
-          stateRecord.state.r2Created === true &&
-          isNonEmptyString(stateRecord.state.r2CreationDate) &&
-          isNonEmptyString(existingBucket.creation_date) &&
-          existingBucket.creation_date === stateRecord.state.r2CreationDate;
+async function verifyR2Resource({
+  cf,
+  accountId,
+  bucketName,
+  stateRecord,
+  isOwnedState,
+  r2Buckets,
+  remote,
+  checks,
+  issues,
+  lang,
+}) {
+  if (r2Buckets === null) return;
+  try {
+    let existingBucket = r2Buckets.find((bucket) => bucket?.name === bucketName) ?? null;
+    if (!existingBucket) {
+      existingBucket = await cf.getR2Bucket(accountId, bucketName);
+    }
+    remote.bucket = existingBucket;
+    if (existingBucket) {
+      const hasImmutableR2Proof = isOwnedState &&
+        stateRecord.state.r2Created === true &&
+        isNonEmptyString(stateRecord.state.r2CreationDate) &&
+        isNonEmptyString(existingBucket.creation_date) &&
+        existingBucket.creation_date === stateRecord.state.r2CreationDate;
 
-        if (!hasImmutableR2Proof) {
-          const message = cliText(lang, "r2_conflict", { bucketName });
-          checks.push({ name: "r2-conflict", ok: false, detail: message });
-          issues.push({
-            code: "target_conflict",
-            message,
-            remediation: cliText(lang, "r2_conflict_rem"),
-          });
-        } else {
-          try {
-            const [managed, customDomains] = await Promise.all([
-              cf.getR2ManagedDomain(accountId, bucketName),
-              cf.listR2CustomDomains(accountId, bucketName),
-            ]);
-            if (managed.enabled === true || customDomains.length > 0) {
-              remote.r2Public = true;
-              const message = cliText(lang, "r2_public", { bucketName });
-              checks.push({ name: "r2-privacy", ok: false, detail: message });
-              issues.push({
-                code: "r2_not_private",
-                message,
-                remediation: cliText(lang, "r2_public_rem"),
-              });
-            } else {
-              checks.push({ name: "r2-conflict", ok: true, detail: cliText(lang, "r2_verified_ok", { bucketName }) });
-            }
-          } catch (privacyError) {
-            const kind = classifyCfError(privacyError);
-            const message = kind === "forbidden"
-              ? cliText(lang, "r2_privacy_forbidden", { bucketName })
-              : cliText(lang, "r2_privacy_failed", { bucketName, detail: errorDetail(privacyError, lang) });
-            checks.push({ name: "r2-privacy", ok: false, detail: message });
-            issues.push({
-              code: kind === "forbidden" ? "forbidden" : "r2_privacy_unverified",
-              message,
-              remediation: cliText(lang, "r2_privacy_rem"),
-            });
-          }
-        }
-      } else if (isOwnedState && stateRecord.state.r2Created && stateRecord.state.workerDeployed) {
-        const message = cliText(lang, "r2_recorded_missing", { bucketName, accountId });
+      if (!hasImmutableR2Proof) {
+        const message = cliText(lang, "r2_conflict", { bucketName });
         checks.push({ name: "r2-conflict", ok: false, detail: message });
         issues.push({
           code: "target_conflict",
           message,
-          remediation: cliText(lang, "r2_recorded_missing_rem"),
+          remediation: cliText(lang, "r2_conflict_rem"),
         });
       } else {
-        checks.push({ name: "r2-conflict", ok: true, detail: cliText(lang, "r2_available_ok", { bucketName }) });
+        try {
+          const [managed, customDomains] = await Promise.all([
+            cf.getR2ManagedDomain(accountId, bucketName),
+            cf.listR2CustomDomains(accountId, bucketName),
+          ]);
+          if (managed.enabled === true || customDomains.length > 0) {
+            remote.r2Public = true;
+            const message = cliText(lang, "r2_public", { bucketName });
+            checks.push({ name: "r2-privacy", ok: false, detail: message });
+            issues.push({
+              code: "r2_not_private",
+              message,
+              remediation: cliText(lang, "r2_public_rem"),
+            });
+          } else {
+            checks.push({ name: "r2-conflict", ok: true, detail: cliText(lang, "r2_verified_ok", { bucketName }) });
+          }
+        } catch (privacyError) {
+          const kind = classifyCfError(privacyError);
+          const message = kind === "forbidden"
+            ? cliText(lang, "r2_privacy_forbidden", { bucketName })
+            : cliText(lang, "r2_privacy_failed", { bucketName, detail: errorDetail(privacyError, lang) });
+          checks.push({ name: "r2-privacy", ok: false, detail: message });
+          issues.push({
+            code: kind === "forbidden" ? "forbidden" : "r2_privacy_unverified",
+            message,
+            remediation: cliText(lang, "r2_privacy_rem"),
+          });
+        }
       }
-    } catch (error) {
-      const kind = classifyCfError(error);
-      const message = cliText(lang, "r2_inspect_failed", { bucketName, detail: errorDetail(error, lang) });
+    } else if (isOwnedState && stateRecord.state.r2Created && stateRecord.state.workerDeployed) {
+      const message = cliText(lang, "r2_recorded_missing", { bucketName, accountId });
       checks.push({ name: "r2-conflict", ok: false, detail: message });
       issues.push({
-        code: kind === "forbidden" ? "forbidden" : "r2_error",
+        code: "target_conflict",
         message,
-        remediation: cliText(lang, "r2_inspect_rem"),
+        remediation: cliText(lang, "r2_recorded_missing_rem"),
       });
+    } else {
+      checks.push({ name: "r2-conflict", ok: true, detail: cliText(lang, "r2_available_ok", { bucketName }) });
     }
+  } catch (error) {
+    const kind = classifyCfError(error);
+    const message = cliText(lang, "r2_inspect_failed", { bucketName, detail: errorDetail(error, lang) });
+    checks.push({ name: "r2-conflict", ok: false, detail: message });
+    issues.push({
+      code: kind === "forbidden" ? "forbidden" : "r2_error",
+      message,
+      remediation: cliText(lang, "r2_inspect_rem"),
+    });
   }
+}
 
+async function verifyDoResource({
+  cf,
+  accountId,
+  workerName,
+  verifiedOwnedWorker,
+  remote,
+  checks,
+  issues,
+  warnings,
+  lang,
+}) {
   try {
     const namespaces = await cf.listDurableObjectNamespaces(accountId);
     const matchedDo = namespaces.filter((ns) => ns?.script === workerName);
@@ -758,30 +814,47 @@ async function verifyTargetResources({
       warnings.push(cliText(lang, "do_warn_failed", { detail: errorDetail(error, lang) }));
     }
   }
+}
+
+async function verifyTargetResources({
+  cf,
+  accountId,
+  zoneId,
+  hostname,
+  workerName,
+  bucketName,
+  stateRecord,
+  r2Buckets,
+  checks,
+  issues,
+  warnings,
+  lang = defaultLanguage,
+}) {
+  const remote = emptyRemoteState();
+  const isOwnedState = stateRecord.status === "valid" &&
+    stateRecord.state.accountId === accountId &&
+    stateRecord.state.zoneId === zoneId &&
+    stateRecord.state.hostname === hostname &&
+    stateRecord.state.workerName === workerName &&
+    stateRecord.state.bucketName === bucketName;
+
+  const { verifiedOwnedWorker, workerInspectionOk } = await verifyWorkerResource({
+    cf, accountId, zoneId, hostname, workerName, stateRecord, isOwnedState, remote, checks, issues, lang,
+  });
+  await verifyDnsResource({
+    cf, accountId, zoneId, hostname, workerName, verifiedOwnedWorker, workerInspectionOk, remote, checks, issues, lang,
+  });
+  await verifyR2Resource({
+    cf, accountId, bucketName, stateRecord, isOwnedState, r2Buckets, remote, checks, issues, lang,
+  });
+  await verifyDoResource({
+    cf, accountId, workerName, verifiedOwnedWorker, remote, checks, issues, warnings, lang,
+  });
 
   return remote;
 }
 
-async function inspectPreflight({
-  cwd,
-  env,
-  domainOption,
-  cf,
-  interactive,
-  allowLogin,
-  prompter,
-  stdout,
-  lang = defaultLanguage,
-}) {
-  const checks = [];
-  const issues = [];
-  const warnings = [];
-  const unverified = [
-    cliText(lang, "doctor_unverified_write"),
-    cliText(lang, "doctor_unverified_quota"),
-    cliText(lang, "doctor_unverified_tls"),
-  ];
-
+async function inspectLocalPrerequisites({ cwd, env, domainOption, cf, checks, issues, lang }) {
   let projectInputs = null;
   try {
     projectInputs = await loadValidatedProjectInputs(cwd);
@@ -890,27 +963,10 @@ async function inspectPreflight({
     });
   }
 
-  if (!cfInfo) {
-    return {
-      ok: false,
-      checks,
-      issues,
-      warnings,
-      unverified,
-      projectInputs,
-      cfInfo,
-      stateRecord,
-      auth: null,
-      account: null,
-      zone: null,
-      hostname: requestedHostname ?? stateRecord.state?.hostname ?? null,
-      workerName: null,
-      bucketName: null,
-      remote: {},
-      envPublishToken,
-    };
-  }
+  return { projectInputs, cfInfo, stateRecord, requestedHostname, envPublishToken };
+}
 
+async function resolveAuthentication({ cf, env, interactive, allowLogin, prompter, stdout, checks, issues, lang }) {
   let whoami = null;
   const hasApiTokenEnv = Boolean(env.CLOUDFLARE_API_TOKEN);
   try {
@@ -962,29 +1018,28 @@ async function inspectPreflight({
         remediation: cliText(lang, "auth_missing_rem"),
       });
     }
-    return {
-      ok: false,
-      checks,
-      issues,
-      warnings,
-      unverified,
-      projectInputs,
-      cfInfo,
-      stateRecord,
-      auth: whoami,
-      account: null,
-      zone: null,
-      hostname: requestedHostname ?? stateRecord.state?.hostname ?? null,
-      workerName: null,
-      bucketName: null,
-      remote: {},
-      envPublishToken,
-    };
+    return { authenticated: false, whoami, hasApiTokenEnv };
   }
 
   const authSource = hasApiTokenEnv ? cliText(lang, "auth_source_token") : cliText(lang, "auth_source_oauth");
   checks.push({ name: "auth", ok: true, detail: cliText(lang, "auth_ok", { source: authSource }) });
+  return { authenticated: true, whoami, hasApiTokenEnv };
+}
 
+async function resolveAccount({
+  cf,
+  env,
+  whoami,
+  hasApiTokenEnv,
+  stateRecord,
+  interactive,
+  allowLogin,
+  prompter,
+  checks,
+  issues,
+  warnings,
+  lang,
+}) {
   let accounts = Array.isArray(whoami.accounts) ? whoami.accounts : [];
   let accountListError = null;
   if (!accounts.length) {
@@ -1008,24 +1063,7 @@ async function inspectPreflight({
       message,
       remediation: cliText(lang, "account_non_interactive_missing_rem"),
     });
-    return {
-      ok: false,
-      checks,
-      issues,
-      warnings,
-      unverified,
-      projectInputs,
-      cfInfo,
-      stateRecord,
-      auth: whoami,
-      account: null,
-      zone: null,
-      hostname: requestedHostname ?? stateRecord.state?.hostname ?? null,
-      workerName: null,
-      bucketName: null,
-      remote: {},
-      envPublishToken,
-    };
+    return null;
   }
 
   if (stateRecord.status === "valid" && envAccountId && envAccountId !== stateRecord.state.accountId) {
@@ -1041,14 +1079,15 @@ async function inspectPreflight({
     });
   }
 
-  let selectedAccount = null;
   const targetAccountId = envAccountId ?? stateRecord.state?.accountId ?? null;
   if (targetAccountId) {
     const matched = accounts.find((entry) => entry.id === targetAccountId);
     if (matched) {
-      selectedAccount = { id: matched.id, name: matched.name ?? matched.id };
-      checks.push({ name: "account", ok: true, detail: cliText(lang, "account_ok", selectedAccount) });
-    } else if (accounts.length > 0) {
+      const selected = { id: matched.id, name: matched.name ?? matched.id };
+      checks.push({ name: "account", ok: true, detail: cliText(lang, "account_ok", selected) });
+      return selected;
+    }
+    if (accounts.length > 0) {
       const message = cliText(lang, "account_not_found", { id: targetAccountId });
       checks.push({ name: "account", ok: false, detail: message });
       issues.push({
@@ -1056,72 +1095,62 @@ async function inspectPreflight({
         message,
         remediation: cliText(lang, "account_not_found_rem"),
       });
-    } else if (accountListError && classifyCfError(accountListError) === "forbidden") {
-      selectedAccount = { id: targetAccountId, name: stateRecord.state?.accountName ?? targetAccountId };
-      checks.push({ name: "account", ok: true, detail: cliText(lang, "account_ok_no_list", { id: selectedAccount.id }) });
+      return null;
+    }
+    const selected = { id: targetAccountId, name: stateRecord.state?.accountName ?? targetAccountId };
+    if (accountListError && classifyCfError(accountListError) === "forbidden") {
+      checks.push({ name: "account", ok: true, detail: cliText(lang, "account_ok_no_list", { id: selected.id }) });
       warnings.push(cliText(lang, "account_warn_no_list"));
     } else {
-      selectedAccount = { id: targetAccountId, name: stateRecord.state?.accountName ?? targetAccountId };
-      checks.push({ name: "account", ok: true, detail: cliText(lang, "account_ok_id", { id: selectedAccount.id }) });
+      checks.push({ name: "account", ok: true, detail: cliText(lang, "account_ok_id", { id: selected.id }) });
     }
-  } else if (accounts.length === 1) {
-    selectedAccount = { id: accounts[0].id, name: accounts[0].name ?? accounts[0].id };
-    checks.push({ name: "account", ok: true, detail: cliText(lang, "account_ok", selectedAccount) });
-  } else if (accounts.length > 1) {
+    return selected;
+  }
+
+  if (accounts.length === 1) {
+    const selected = { id: accounts[0].id, name: accounts[0].name ?? accounts[0].id };
+    checks.push({ name: "account", ok: true, detail: cliText(lang, "account_ok", selected) });
+    return selected;
+  }
+
+  if (accounts.length > 1) {
     if (interactive && allowLogin) {
       const chosen = await prompter.choose(
         cliText(lang, "account_choose"),
         accounts,
         (acc) => `${acc.name ?? acc.id} (${acc.id})`
       );
-      selectedAccount = { id: chosen.id, name: chosen.name ?? chosen.id };
-      checks.push({ name: "account", ok: true, detail: cliText(lang, "account_ok", selectedAccount) });
-    } else {
-      const message = cliText(lang, "account_ambiguous", { count: accounts.length });
-      checks.push({ name: "account", ok: false, detail: message });
-      issues.push({
-        code: "ambiguous_account",
-        message,
-        remediation: cliText(lang, "account_ambiguous_rem"),
-      });
+      const selected = { id: chosen.id, name: chosen.name ?? chosen.id };
+      checks.push({ name: "account", ok: true, detail: cliText(lang, "account_ok", selected) });
+      return selected;
     }
-  } else {
-    const message = accountListError
-      ? cliText(lang, "account_list_failed", { detail: errorDetail(accountListError, lang) })
-      : cliText(lang, "account_none");
+    const message = cliText(lang, "account_ambiguous", { count: accounts.length });
     checks.push({ name: "account", ok: false, detail: message });
     issues.push({
-      code: accountListError && classifyCfError(accountListError) === "forbidden" ? "forbidden" : "no_accounts",
+      code: "ambiguous_account",
       message,
-      remediation: cliText(lang, "account_none_rem"),
+      remediation: cliText(lang, "account_ambiguous_rem"),
     });
+    return null;
   }
 
-  if (!selectedAccount) {
-    return {
-      ok: false,
-      checks,
-      issues,
-      warnings,
-      unverified,
-      projectInputs,
-      cfInfo,
-      stateRecord,
-      auth: whoami,
-      account: null,
-      zone: null,
-      hostname: requestedHostname ?? stateRecord.state?.hostname ?? null,
-      workerName: null,
-      bucketName: null,
-      remote: {},
-      envPublishToken,
-    };
-  }
+  const message = accountListError
+    ? cliText(lang, "account_list_failed", { detail: errorDetail(accountListError, lang) })
+    : cliText(lang, "account_none");
+  checks.push({ name: "account", ok: false, detail: message });
+  issues.push({
+    code: accountListError && classifyCfError(accountListError) === "forbidden" ? "forbidden" : "no_accounts",
+    message,
+    remediation: cliText(lang, "account_none_rem"),
+  });
+  return null;
+}
 
+async function resolveZonesAndR2({ cf, accountId, checks, issues, lang }) {
   let zones = [];
   let activeZones = [];
   try {
-    zones = await cf.listZones(selectedAccount.id);
+    zones = await cf.listZones(accountId);
     activeZones = zones.filter((zone) => !zone.status || zone.status === "active");
     checks.push({ name: "zones", ok: true, detail: cliText(lang, "zones_ok", { count: activeZones.length }) });
   } catch (error) {
@@ -1139,7 +1168,7 @@ async function inspectPreflight({
 
   let r2Buckets = null;
   try {
-    r2Buckets = await cf.listR2Buckets(selectedAccount.id);
+    r2Buckets = await cf.listR2Buckets(accountId);
     checks.push({ name: "r2", ok: true, detail: cliText(lang, "r2_ok", { count: r2Buckets.length }) });
   } catch (error) {
     const kind = classifyCfError(error);
@@ -1170,6 +1199,25 @@ async function inspectPreflight({
     }
   }
 
+  return { zones, activeZones, r2Buckets };
+}
+
+async function resolveHostnameAndZone({
+  requestedHostname,
+  stateRecord,
+  selectedAccount,
+  zones,
+  activeZones,
+  projectInputs,
+  interactive,
+  allowLogin,
+  prompter,
+  checks,
+  issues,
+  warnings,
+  unverified,
+  lang,
+}) {
   let hostname = requestedHostname ?? stateRecord.state?.hostname ?? null;
   let matchedZone = null;
 
@@ -1241,21 +1289,102 @@ async function inspectPreflight({
     unverified.unshift(cliText(lang, "doctor_unverified_domain"));
   }
 
+  return { hostname, matchedZone };
+}
+
+async function inspectLocalPublishToken({ stateRecord, env, envPublishToken, checks, warnings, lang }) {
+  if (stateRecord.status !== "valid") return null;
+  const localPublishToken = await readLocalPublishSecret(stateRecord.state, env);
+  if (stateRecord.state.secretRegistered) {
+    if (envPublishToken || localPublishToken) {
+      checks.push({
+        name: "publish-token",
+        ok: true,
+        detail: envPublishToken
+          ? cliText(lang, "publish_token_env_ok")
+          : cliText(lang, "publish_token_store_ok"),
+      });
+    } else {
+      checks.push({
+        name: "publish-token",
+        ok: false,
+        detail: cliText(lang, "publish_token_missing_check"),
+      });
+      warnings.push(cliText(lang, "publish_token_missing_warn"));
+    }
+  }
+  return localPublishToken;
+}
+
+async function inspectPreflight({
+  cwd,
+  env,
+  domainOption,
+  cf,
+  interactive,
+  allowLogin,
+  prompter,
+  stdout,
+  lang = defaultLanguage,
+}) {
+  const checks = [];
+  const issues = [];
+  const warnings = [];
+  const unverified = [
+    cliText(lang, "doctor_unverified_write"),
+    cliText(lang, "doctor_unverified_quota"),
+    cliText(lang, "doctor_unverified_tls"),
+  ];
+
+  const prereq = await inspectLocalPrerequisites({ cwd, env, domainOption, cf, checks, issues, lang });
+  const base = { checks, issues, warnings, unverified, ...prereq };
+  if (!prereq.cfInfo) {
+    return failedPreflight(base);
+  }
+
+  const { authenticated, whoami, hasApiTokenEnv } = await resolveAuthentication({
+    cf, env, interactive, allowLogin, prompter, stdout, checks, issues, lang,
+  });
+  if (!authenticated) {
+    return failedPreflight(base, { auth: whoami });
+  }
+
+  const selectedAccount = await resolveAccount({
+    cf, env, whoami, hasApiTokenEnv, stateRecord: prereq.stateRecord, interactive, allowLogin, prompter, checks, issues, warnings, lang,
+  });
+  if (!selectedAccount) {
+    return failedPreflight(base, { auth: whoami });
+  }
+
+  const { zones, activeZones, r2Buckets } = await resolveZonesAndR2({
+    cf, accountId: selectedAccount.id, checks, issues, lang,
+  });
+
+  const { hostname, matchedZone } = await resolveHostnameAndZone({
+    requestedHostname: prereq.requestedHostname,
+    stateRecord: prereq.stateRecord,
+    selectedAccount,
+    zones,
+    activeZones,
+    projectInputs: prereq.projectInputs,
+    interactive,
+    allowLogin,
+    prompter,
+    checks,
+    issues,
+    warnings,
+    unverified,
+    lang,
+  });
+
   let workerName = null;
   let bucketName = null;
-  let remote = {
-    dnsRecords: [],
-    worker: null,
-    customDomain: null,
-    bucket: null,
-    doNamespaces: [],
-    r2Public: false,
-  };
+  let remote = emptyRemoteState();
 
-  if (hostname && matchedZone && stateRecord.status !== "incomplete") {
+  if (hostname && matchedZone && prereq.stateRecord.status !== "incomplete") {
     const derived = deriveResourceNames(hostname);
-    workerName = stateRecord.status === "valid" ? stateRecord.state.workerName : derived.workerName;
-    bucketName = stateRecord.status === "valid" ? stateRecord.state.bucketName : derived.bucketName;
+    workerName = prereq.stateRecord.status === "valid" ? prereq.stateRecord.state.workerName : derived.workerName;
+    bucketName = prereq.stateRecord.status === "valid" ? prereq.stateRecord.state.bucketName : derived.bucketName;
     remote = await verifyTargetResources({
       cf,
       accountId: selectedAccount.id,
@@ -1263,7 +1392,7 @@ async function inspectPreflight({
       hostname,
       workerName,
       bucketName,
-      stateRecord,
+      stateRecord: prereq.stateRecord,
       r2Buckets,
       checks,
       issues,
@@ -1272,28 +1401,14 @@ async function inspectPreflight({
     });
   }
 
-  let localPublishToken = null;
-  if (stateRecord.status === "valid") {
-    localPublishToken = await readLocalPublishSecret(stateRecord.state, env);
-    if (stateRecord.state.secretRegistered) {
-      if (envPublishToken || localPublishToken) {
-        checks.push({
-          name: "publish-token",
-          ok: true,
-          detail: envPublishToken
-            ? cliText(lang, "publish_token_env_ok")
-            : cliText(lang, "publish_token_store_ok"),
-        });
-      } else {
-        checks.push({
-          name: "publish-token",
-          ok: false,
-          detail: cliText(lang, "publish_token_missing_check"),
-        });
-        warnings.push(cliText(lang, "publish_token_missing_warn"));
-      }
-    }
-  }
+  const localPublishToken = await inspectLocalPublishToken({
+    stateRecord: prereq.stateRecord,
+    env,
+    envPublishToken: prereq.envPublishToken,
+    checks,
+    warnings,
+    lang,
+  });
 
   return {
     ok: issues.length === 0,
@@ -1301,9 +1416,9 @@ async function inspectPreflight({
     issues,
     warnings,
     unverified,
-    projectInputs,
-    cfInfo,
-    stateRecord,
+    projectInputs: prereq.projectInputs,
+    cfInfo: prereq.cfInfo,
+    stateRecord: prereq.stateRecord,
     auth: whoami,
     account: selectedAccount,
     zone: matchedZone,
@@ -1311,7 +1426,7 @@ async function inspectPreflight({
     workerName,
     bucketName,
     remote,
-    envPublishToken,
+    envPublishToken: prereq.envPublishToken,
     localPublishToken,
   };
 }
@@ -1707,6 +1822,60 @@ async function createTempSecretsFile(cwd, publishToken) {
   }
 }
 
+async function runDeployDryRun({ cwd, env, domain, version, lang, cf, stdout, stderr }) {
+  let projectInputs;
+  try {
+    projectInputs = await loadValidatedProjectInputs(cwd);
+  } catch (error) {
+    writeLine(stderr, errorDetail(error, lang, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN]));
+    return 1;
+  }
+  try {
+    await cf.checkInstalled();
+  } catch (error) {
+    writeLine(stderr, errorDetail(error, lang));
+    return 1;
+  }
+  const stateRecord = await readDeployState(cwd);
+  let hostname;
+  try {
+    hostname = domain ? validateHostname(domain) : stateRecord.state?.hostname ?? "podcast.example.com";
+  } catch (error) {
+    writeLine(stderr, formatCliError(error, lang, [], redactText));
+    return 1;
+  }
+  const names = stateRecord.status === "valid"
+    ? { workerName: stateRecord.state.workerName, bucketName: stateRecord.state.bucketName }
+    : deriveResourceNames(hostname);
+  const bundle = await buildWorkerBundle({
+    cwd,
+    workerName: names.workerName,
+    bucketName: names.bucketName,
+    hostname,
+    accountId: undefined,
+    feedUrl: projectInputs.feedUrl,
+    rawConfig: projectInputs.rawConfig,
+    customCss: projectInputs.customCss,
+    baseCss: projectInputs.baseCss,
+    redirectsText: projectInputs.redirectsText,
+    version,
+  });
+  try {
+    await cf.deployPrebuilt({ buildDir: bundle.buildDir, accountId: null, dryRun: true });
+    await cf.checkTriggersDryRun({ buildDir: bundle.buildDir, accountId: null });
+    writeLine(stdout, cliText(lang, "deploy_dry_run_ok", { hostname, workerName: names.workerName, bucketName: names.bucketName }));
+    writeLine(stdout, cliText(lang, "deploy_dry_run_noop"));
+    return 0;
+  } catch (error) {
+    writeLine(stderr, cliText(lang, "deploy_dry_run_failed", {
+      detail: errorDetail(error, lang, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN]),
+    }));
+    return 1;
+  } finally {
+    await bundle.cleanup().catch(() => {});
+  }
+}
+
 export async function runDeploy({
   cwd = process.cwd(),
   env = process.env,
@@ -1730,57 +1899,7 @@ export async function runDeploy({
   const interactive = Boolean(stdin?.isTTY && stdout?.isTTY && !env.CI);
 
   if (dryRun) {
-    let projectInputs;
-    try {
-      projectInputs = await loadValidatedProjectInputs(cwd);
-    } catch (error) {
-      writeLine(stderr, errorDetail(error, lang, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN]));
-      return 1;
-    }
-    try {
-      await cf.checkInstalled();
-    } catch (error) {
-      writeLine(stderr, errorDetail(error, lang));
-      return 1;
-    }
-    const stateRecord = await readDeployState(cwd);
-    let hostname;
-    try {
-      hostname = domain ? validateHostname(domain) : stateRecord.state?.hostname ?? "podcast.example.com";
-    } catch (error) {
-      writeLine(stderr, formatCliError(error, lang, [], redactText));
-      return 1;
-    }
-    const names = stateRecord.status === "valid"
-      ? { workerName: stateRecord.state.workerName, bucketName: stateRecord.state.bucketName }
-      : deriveResourceNames(hostname);
-    const bundle = await buildWorkerBundle({
-      cwd,
-      workerName: names.workerName,
-      bucketName: names.bucketName,
-      hostname,
-      accountId: undefined,
-      feedUrl: projectInputs.feedUrl,
-      rawConfig: projectInputs.rawConfig,
-      customCss: projectInputs.customCss,
-      baseCss: projectInputs.baseCss,
-      redirectsText: projectInputs.redirectsText,
-      version,
-    });
-    try {
-      await cf.deployPrebuilt({ buildDir: bundle.buildDir, accountId: null, dryRun: true });
-      await cf.checkTriggersDryRun({ buildDir: bundle.buildDir, accountId: null });
-      writeLine(stdout, cliText(lang, "deploy_dry_run_ok", { hostname, workerName: names.workerName, bucketName: names.bucketName }));
-      writeLine(stdout, cliText(lang, "deploy_dry_run_noop"));
-      return 0;
-    } catch (error) {
-      writeLine(stderr, cliText(lang, "deploy_dry_run_failed", {
-        detail: errorDetail(error, lang, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN]),
-      }));
-      return 1;
-    } finally {
-      await bundle.cleanup();
-    }
+    return runDeployDryRun({ cwd, env, domain, version, lang, cf, stdout, stderr });
   }
 
   const prompter = interactive ? createPrompter(stdin, stdout, lang) : null;

@@ -244,6 +244,126 @@ function parseCommandArgs(args, options) {
   }
 }
 
+function parseSubcommand(rest, options, helpKey, { lang, stdout, stderr, requireSinglePositional = false }) {
+  const help = cliText(lang, helpKey);
+  const { values, positionals } = parseCommandArgs(rest, {
+    ...options,
+    help: { type: "boolean", short: "h" },
+  });
+  if (values.help) {
+    writeLine(stdout, help);
+    return { done: true, code: 0 };
+  }
+  if (requireSinglePositional) {
+    if (!positionals.length) {
+      writeLine(stderr, `${cliText(lang, "cli_missing_directory")}\n\n${help}`);
+      return { done: true, code: 1 };
+    }
+    if (positionals.length > 1) {
+      writeLine(stderr, `${cliText(lang, "cli_too_many_arguments")}\n\n${help}`);
+      return { done: true, code: 1 };
+    }
+  } else if (positionals.length) {
+    writeLine(stderr, `${cliText(lang, "cli_unexpected_positional")}\n\n${help}`);
+    return { done: true, code: 1 };
+  }
+  return { done: false, values, positionals };
+}
+
+async function handleInitCommand(rest, { cwd, stdin, stdout, stderr, lang }) {
+  const parsed = parseSubcommand(rest, { rss: { type: "string" } }, "help_init", {
+    lang,
+    stdout,
+    stderr,
+    requireSinglePositional: true,
+  });
+  if (parsed.done) return parsed.code;
+  const result = await initProject(parsed.positionals[0], { rss: parsed.values.rss, cwd, stdin, stdout, lang });
+  const lines = [
+    cliText(lang, "init_created", { directory: result.directory }),
+    "",
+    cliText(lang, "init_next_steps"),
+  ];
+  if (result.targetDir !== resolve(cwd)) {
+    lines.push(`  cd ${formatShellArg(result.directory)}`);
+  }
+  lines.push("  npm install", "  npm run preview", "  npm run doctor", "  npm run deploy");
+  writeLine(stdout, lines.join("\n"));
+  return 0;
+}
+
+async function handlePreviewCommand(rest, { cwd, stdout, stderr, lang }) {
+  const parsed = parseSubcommand(rest, { rss: { type: "string" } }, "help_preview", { lang, stdout, stderr });
+  if (parsed.done) return parsed.code;
+  const result = await previewProject({ rss: parsed.values.rss, cwd });
+  const unit = cliText(lang, result.episodeCount === 1 ? "preview_unit_one" : "preview_unit_other");
+  writeLine(stdout, [
+    cliText(lang, "preview_generated", { title: result.title, count: result.episodeCount, unit }),
+    cliText(lang, "preview_output"),
+    cliText(lang, "preview_csv", { path: result.csvPath }),
+    cliText(lang, "preview_open", { url: pathToFileURL(resolve(result.outputPath)).href }),
+  ].join("\n"));
+  return 0;
+}
+
+async function handleDoctorCommand(rest, { cwd, env, stdin, stdout, stderr, lang, cfRunner }) {
+  const parsed = parseSubcommand(rest, { domain: { type: "string" } }, "help_doctor", { lang, stdout, stderr });
+  if (parsed.done) return parsed.code;
+  return runDoctor({ cwd, env, domain: parsed.values.domain, lang, stdin, stdout, stderr, cfRunner });
+}
+
+async function handleDeployCommand(
+  rest,
+  { cwd, env, stdin, stdout, stderr, lang, cfRunner, fetchImpl, readinessTimeoutMs, readinessIntervalMs, sleepImpl, nowImpl }
+) {
+  const parsed = parseSubcommand(
+    rest,
+    {
+      domain: { type: "string" },
+      yes: { type: "boolean" },
+      "dry-run": { type: "boolean" },
+      "rotate-publish-token": { type: "boolean" },
+    },
+    "help_deploy",
+    { lang, stdout, stderr }
+  );
+  if (parsed.done) return parsed.code;
+  const version = await readPackageVersion();
+  return runDeploy({
+    cwd,
+    env,
+    domain: parsed.values.domain,
+    yes: Boolean(parsed.values.yes),
+    dryRun: Boolean(parsed.values["dry-run"]),
+    rotatePublishToken: Boolean(parsed.values["rotate-publish-token"]),
+    version,
+    lang,
+    stdin,
+    stdout,
+    stderr,
+    cfRunner,
+    fetchImpl,
+    ...(readinessTimeoutMs !== undefined ? { readinessTimeoutMs } : {}),
+    ...(readinessIntervalMs !== undefined ? { readinessIntervalMs } : {}),
+    ...(sleepImpl !== undefined ? { sleepImpl } : {}),
+    ...(nowImpl !== undefined ? { nowImpl } : {}),
+  });
+}
+
+async function handleSyncCommand(rest, { cwd, env, stdout, stderr, lang, fetchImpl }) {
+  const parsed = parseSubcommand(rest, { domain: { type: "string" } }, "help_sync", { lang, stdout, stderr });
+  if (parsed.done) return parsed.code;
+  return runSync({ cwd, env, domain: parsed.values.domain, lang, stdout, stderr, fetchImpl });
+}
+
+const commandHandlers = {
+  init: handleInitCommand,
+  preview: handlePreviewCommand,
+  doctor: handleDoctorCommand,
+  deploy: handleDeployCommand,
+  sync: handleSyncCommand,
+};
+
 export async function runCli(
   argv,
   {
@@ -302,135 +422,21 @@ export async function runCli(
       writeLine(stdout, await readPackageVersion());
       return 0;
     }
-    if (command === "init") {
-      const initHelp = cliText(lang, "help_init");
-      const { values, positionals } = parseCommandArgs(rest, {
-        rss: { type: "string" },
-        help: { type: "boolean", short: "h" },
-      });
-      if (values.help) {
-        writeLine(stdout, initHelp);
-        return 0;
-      }
-      if (!positionals.length) {
-        writeLine(stderr, `${cliText(lang, "cli_missing_directory")}\n\n${initHelp}`);
-        return 1;
-      }
-      if (positionals.length > 1) {
-        writeLine(stderr, `${cliText(lang, "cli_too_many_arguments")}\n\n${initHelp}`);
-        return 1;
-      }
-      const result = await initProject(positionals[0], { rss: values.rss, cwd, stdin, stdout, lang });
-      const lines = [
-        cliText(lang, "init_created", { directory: result.directory }),
-        "",
-        cliText(lang, "init_next_steps"),
-      ];
-      if (result.targetDir !== resolve(cwd)) {
-        lines.push(`  cd ${formatShellArg(result.directory)}`);
-      }
-      lines.push(
-        "  npm install",
-        "  npm run preview",
-        "  npm run doctor",
-        "  npm run deploy"
-      );
-      writeLine(stdout, lines.join("\n"));
-      return 0;
-    }
-    if (command === "preview") {
-      const previewHelp = cliText(lang, "help_preview");
-      const { values, positionals } = parseCommandArgs(rest, {
-        rss: { type: "string" },
-        help: { type: "boolean", short: "h" },
-      });
-      if (values.help) {
-        writeLine(stdout, previewHelp);
-        return 0;
-      }
-      if (positionals.length) {
-        writeLine(stderr, `${cliText(lang, "cli_unexpected_positional")}\n\n${previewHelp}`);
-        return 1;
-      }
-      const result = await previewProject({ rss: values.rss, cwd });
-      const unit = cliText(lang, result.episodeCount === 1 ? "preview_unit_one" : "preview_unit_other");
-      writeLine(stdout, [
-        cliText(lang, "preview_generated", { title: result.title, count: result.episodeCount, unit }),
-        cliText(lang, "preview_output"),
-        cliText(lang, "preview_csv", { path: result.csvPath }),
-        cliText(lang, "preview_open", { url: pathToFileURL(resolve(result.outputPath)).href }),
-      ].join("\n"));
-      return 0;
-    }
-    if (command === "doctor") {
-      const doctorHelp = cliText(lang, "help_doctor");
-      const { values, positionals } = parseCommandArgs(rest, {
-        domain: { type: "string" },
-        help: { type: "boolean", short: "h" },
-      });
-      if (values.help) {
-        writeLine(stdout, doctorHelp);
-        return 0;
-      }
-      if (positionals.length) {
-        writeLine(stderr, `${cliText(lang, "cli_unexpected_positional")}\n\n${doctorHelp}`);
-        return 1;
-      }
-      return await runDoctor({ cwd, env, domain: values.domain, lang, stdin, stdout, stderr, cfRunner });
-    }
-    if (command === "deploy") {
-      const deployHelp = cliText(lang, "help_deploy");
-      const { values, positionals } = parseCommandArgs(rest, {
-        domain: { type: "string" },
-        yes: { type: "boolean" },
-        "dry-run": { type: "boolean" },
-        "rotate-publish-token": { type: "boolean" },
-        help: { type: "boolean", short: "h" },
-      });
-      if (values.help) {
-        writeLine(stdout, deployHelp);
-        return 0;
-      }
-      if (positionals.length) {
-        writeLine(stderr, `${cliText(lang, "cli_unexpected_positional")}\n\n${deployHelp}`);
-        return 1;
-      }
-      const version = await readPackageVersion();
-      return await runDeploy({
+    if (Object.hasOwn(commandHandlers, command)) {
+      return await commandHandlers[command](rest, {
         cwd,
         env,
-        domain: values.domain,
-        yes: Boolean(values.yes),
-        dryRun: Boolean(values["dry-run"]),
-        rotatePublishToken: Boolean(values["rotate-publish-token"]),
-        version,
-        lang,
         stdin,
         stdout,
         stderr,
+        lang,
         cfRunner,
         fetchImpl,
-        ...(readinessTimeoutMs !== undefined ? { readinessTimeoutMs } : {}),
-        ...(readinessIntervalMs !== undefined ? { readinessIntervalMs } : {}),
-        ...(sleepImpl !== undefined ? { sleepImpl } : {}),
-        ...(nowImpl !== undefined ? { nowImpl } : {}),
+        readinessTimeoutMs,
+        readinessIntervalMs,
+        sleepImpl,
+        nowImpl,
       });
-    }
-    if (command === "sync") {
-      const syncHelp = cliText(lang, "help_sync");
-      const { values, positionals } = parseCommandArgs(rest, {
-        domain: { type: "string" },
-        help: { type: "boolean", short: "h" },
-      });
-      if (values.help) {
-        writeLine(stdout, syncHelp);
-        return 0;
-      }
-      if (positionals.length) {
-        writeLine(stderr, `${cliText(lang, "cli_unexpected_positional")}\n\n${syncHelp}`);
-        return 1;
-      }
-      return await runSync({ cwd, env, domain: values.domain, lang, stdout, stderr, fetchImpl });
     }
     const kind = command.startsWith("-") ? "option" : "command";
     writeLine(stderr, `${formatUnknown(kind, command, lang)}\n\n${mainHelp}`);
