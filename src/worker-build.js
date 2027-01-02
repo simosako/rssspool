@@ -192,7 +192,7 @@ export async function buildWorkerBundle({
 
     return { buildDir, outputRoot, bundleDir, workerConfig, buildId, cleanup };
   } catch (error) {
-    await cleanup();
+    await cleanup().catch(() => {});
     throw error;
   }
 }

@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
-import { access, constants, lstat, readFile, realpath } from "node:fs/promises";
-import { join, relative, resolve } from "node:path";
+import { access, constants, lstat, open, readFile, realpath } from "node:fs/promises";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { AppError, defaultLanguage, formatCfDetail } from "./i18n.js";
 
@@ -34,12 +34,13 @@ export class CfCommandError extends AppError {
 
 export function redactText(text, extraSecrets = []) {
   let output = String(text ?? "");
-  for (const secret of extraSecrets) {
-    if (typeof secret === "string" && secret.length >= 6) {
-      output = output.split(secret).join("[REDACTED]");
-    }
+  const orderedSecrets = [...extraSecrets]
+    .filter((secret) => typeof secret === "string" && secret.length >= 6)
+    .sort((a, b) => b.length - a.length);
+  for (const secret of orderedSecrets) {
+    output = output.split(secret).join("[REDACTED]");
   }
-  output = output.replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s@]*@)/gi, "$1[REDACTED]@");
+  output = output.replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s]*@)/gi, "$1[REDACTED]@");
   output = output.replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1[REDACTED]");
   output = output.replace(/(CLOUDFLARE_API_TOKEN\s*=\s*)(\S+)/gi, "$1[REDACTED]");
   output = output.replace(/(RSSSPOOL_PUBLISH_TOKEN\s*=\s*)(\S+)/gi, "$1[REDACTED]");
@@ -49,17 +50,22 @@ export function redactText(text, extraSecrets = []) {
 
 function isPathInside(parent, candidate) {
   const rel = relative(resolve(parent), resolve(candidate));
-  return rel !== "" && !rel.startsWith("..") && !rel.startsWith("/");
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
 async function isNodeScript(filePath) {
   if (/\.(?:mjs|cjs|js)$/i.test(filePath)) return true;
+  let handle;
   try {
-    const content = await readFile(filePath, "utf8");
-    const firstLine = content.split(/\r?\n/, 1)[0] ?? "";
+    handle = await open(filePath, "r");
+    const buffer = Buffer.alloc(256);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    const firstLine = buffer.subarray(0, bytesRead).toString("utf8").split(/\r?\n/, 1)[0] ?? "";
     return firstLine.startsWith("#!") && /\bnode\b/.test(firstLine);
   } catch {
     return false;
+  } finally {
+    await handle?.close().catch(() => {});
   }
 }
 
@@ -275,23 +281,31 @@ export function createCfClient({ cwd = process.cwd(), env = process.env, runner 
         });
         let stdout = "";
         let stderr = "";
+        const pending = { out: "", err: "" };
+        const emitLine = (rawLine) => {
+          if (!onOutputLine) return;
+          const cleaned = redactText(rawLine.trim(), extraSecrets);
+          if (cleaned && !cleaned.startsWith("🍊") && !/^─+$/.test(cleaned)) {
+            onOutputLine(cleaned);
+          }
+        };
         const forward = (chunk, isErr) => {
           const text = chunk.toString();
           if (isErr) stderr += text;
           else stdout += text;
           if (onOutputLine) {
-            for (const line of text.split(/\r?\n/)) {
-              const cleaned = redactText(line.trim(), extraSecrets);
-              if (cleaned && !cleaned.startsWith("🍊") && !/^─+$/.test(cleaned)) {
-                onOutputLine(cleaned);
-              }
-            }
+            const key = isErr ? "err" : "out";
+            const parts = (pending[key] + text).split(/\r?\n/);
+            pending[key] = parts.pop() ?? "";
+            for (const line of parts) emitLine(line);
           }
         };
         child.stdout.on("data", (chunk) => forward(chunk, false));
         child.stderr.on("data", (chunk) => forward(chunk, true));
         child.on("error", rejectPromise);
         child.on("close", (code) => {
+          if (pending.out) emitLine(pending.out);
+          if (pending.err) emitLine(pending.err);
           if (code !== 0) {
             const parsed = parseStructuredError(stderr, stdout, extraSecrets);
             rejectPromise(new CfCommandError({

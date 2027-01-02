@@ -14,10 +14,18 @@ function text(value) {
   return typeof content === "string" ? content.trim() : "";
 }
 
+function hasAuthorityAt(value) {
+  const start = value.indexOf("://") + 3;
+  const rest = value.slice(start);
+  const end = rest.search(/[/?#]/);
+  return (end === -1 ? rest : rest.slice(0, end)).includes("@");
+}
+
 function mediaUrl(value) {
-  if (typeof value !== "string" || !URL.canParse(value)) return;
+  if (typeof value !== "string" || !/^https?:\/\/[^/?#]/i.test(value) ||
+      /[\p{Cc}\\]/u.test(value) || hasAuthorityAt(value) || !URL.canParse(value)) return;
   const url = new URL(value);
-  if (["http:", "https:"].includes(url.protocol) && !url.username && !url.password) {
+  if ((url.protocol === "http:" || url.protocol === "https:") && !url.username && !url.password && url.hostname) {
     return url.href;
   }
 }
@@ -37,7 +45,7 @@ function showDescription(entry) {
 }
 
 export async function parseFeedDocument(xml, now = Date.now()) {
-  if (/<!DOCTYPE/i.test(xml) || XMLValidator.validate(xml) !== true) {
+  if (typeof xml !== "string" || /<!DOCTYPE/i.test(xml) || XMLValidator.validate(xml) !== true) {
     throw new AppError("feed_invalid_xml");
   }
   const channel = parser.parse(xml)?.rss?.channel;
@@ -90,7 +98,7 @@ export function mergeEpisodes(latest, saved) {
 }
 
 export async function requestFeed(url, validators = {}) {
-  if (!mediaUrl(url)) throw new AppError("feed_invalid_url");
+  if (typeof url !== "string" || /[\s\\\p{Cc}]/u.test(url) || !mediaUrl(url)) throw new AppError("feed_invalid_url");
   const headers = new Headers();
   if (validators.etag) headers.set("If-None-Match", validators.etag);
   else if (validators.modified) headers.set("If-Modified-Since", validators.modified);
@@ -104,8 +112,14 @@ export async function requestFeed(url, validators = {}) {
     const code = safeErrorCode(error);
     throw new AppError(code ? "feed_network_error_code" : "feed_network_error", code ? { code } : {}, { cause: error });
   }
-  if (response.status === 304 && (validators.etag || validators.modified)) return null;
-  if (!response.ok) throw new AppError("feed_http_error", { status: response.status });
+  if (response.status === 304 && (validators.etag || validators.modified)) {
+    await response.body?.cancel?.().catch(() => {});
+    return null;
+  }
+  if (!response.ok) {
+    await response.body?.cancel?.().catch(() => {});
+    throw new AppError("feed_http_error", { status: response.status });
+  }
   let xml;
   try {
     xml = await response.text();

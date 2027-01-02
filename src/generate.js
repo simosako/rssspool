@@ -180,7 +180,7 @@ export async function generateSite(url, { cwd = process.cwd() } = {}) {
         completed.push([to, from]);
       }
     } catch (error) {
-      for (const [from, to] of completed.reverse()) await rename(from, to);
+      for (const [from, to] of completed.reverse()) await rename(from, to).catch(() => {});
       throw error;
     }
     await rm(previous, { recursive: true, force: true });

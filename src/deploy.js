@@ -32,6 +32,7 @@ const stateDirectoryName = ".rssspool-state";
 const stateFileName = "deploy.json";
 const defaultReadinessTimeoutMs = 75_000;
 const defaultReadinessIntervalMs = 2_000;
+const defaultPublishTimeoutMs = 90_000;
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ipv4Pattern = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 const hostnameLabelPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -1237,8 +1238,8 @@ async function inspectPreflight({
     } else {
       checks.push({ name: "zone-match", ok: true, detail: cliText(lang, "zone_match_ok", { hostname, zone: matchedZone.name, id: matchedZone.id }) });
     }
-    if (projectInputs?.rawConfig?.siteUrl && projectInputs.rawConfig.siteUrl !== `https://${hostname}`) {
-      warnings.push(cliText(lang, "warn_site_url_mismatch", { siteUrl: projectInputs.rawConfig.siteUrl, hostname }));
+    if (projectInputs?.theme?.siteUrl && projectInputs.theme.siteUrl !== `https://${hostname}`) {
+      warnings.push(cliText(lang, "warn_site_url_mismatch", { siteUrl: projectInputs.theme.siteUrl, hostname }));
     }
   } else if (allowLogin) {
     const message = cliText(lang, "domain_required_noninteractive");
@@ -1507,12 +1508,14 @@ export async function waitForBuildPropagation({
     }
 
     if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
+      await response.body?.cancel?.().catch(() => {});
       writeLine(stderr, cliText(lang, "ready_redirect", { endpoint, status: response.status || "3xx" }));
       writeLine(stderr, cliText(lang, "ready_redirect_rem"));
       return { ok: false, code: 1, reason: "redirect_refused" };
     }
 
     if (response.status === 403) {
+      await response.body?.cancel?.().catch(() => {});
       writeLine(stderr, cliText(lang, "ready_forbidden"));
       writeLine(stderr, cliText(lang, "ready_forbidden_rem", { hostname: normalizedHost }));
       return { ok: false, code: 1, reason: "auth_rejected" };
@@ -1539,12 +1542,15 @@ export async function waitForBuildPropagation({
         lastDetail = cliText(lang, "ready_stale_publisher");
       }
     } else if (response.status === 401 || response.status === 503) {
+      await response.body?.cancel?.().catch(() => {});
       lastReason = "auth_propagating";
       lastDetail = cliText(lang, "ready_auth_propagating", { endpoint, status: response.status });
     } else if (response.status === 404) {
+      await response.body?.cancel?.().catch(() => {});
       lastReason = "old_worker";
       lastDetail = cliText(lang, "ready_old_worker");
     } else {
+      await response.body?.cancel?.().catch(() => {});
       lastReason = "transient_http";
       lastDetail = cliText(lang, "ready_transient_http", { status: response.status });
     }
@@ -1572,6 +1578,7 @@ export async function executePublishRequest({
   expectedBuildId = null,
   lang = defaultLanguage,
   fetchImpl = globalThis.fetch,
+  timeoutMs = defaultPublishTimeoutMs,
   stdout = process.stdout,
   stderr = process.stderr,
 } = {}) {
@@ -1598,6 +1605,7 @@ export async function executePublishRequest({
     response = await fetchImpl(endpoint, {
       method: "POST",
       headers,
+      signal: AbortSignal.timeout(Math.max(1, timeoutMs)),
       redirect: "manual",
     });
   } catch (error) {
@@ -1609,6 +1617,7 @@ export async function executePublishRequest({
   }
 
   if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
+    await response.body?.cancel?.().catch(() => {});
     writeLine(stderr, cliText(lang, "publish_redirect", { endpoint, status: response.status || "3xx" }));
     writeLine(stderr, cliText(lang, "publish_redirect_rem"));
     return { ok: false, code: 1, reason: "redirect_refused" };
@@ -1697,14 +1706,17 @@ function formatDeployPlan({ account, zone, hostname, workerName, bucketName, r2A
 
 async function createTempSecretsFile(cwd, publishToken) {
   const dir = await mkdtemp(join(cwd, ".rssspool-secrets-"));
-  await chmod(dir, 0o700).catch(() => {});
-  const filePath = join(dir, "secrets.json");
-  await writeFile(filePath, `${JSON.stringify({ PUBLISH_TOKEN: publishToken })}\n`, { encoding: "utf8", mode: 0o600 });
-  await chmod(filePath, 0o600).catch(() => {});
-  return {
-    filePath,
-    cleanup: () => rm(dir, { recursive: true, force: true }),
-  };
+  const cleanup = () => rm(dir, { recursive: true, force: true });
+  try {
+    await chmod(dir, 0o700).catch(() => {});
+    const filePath = join(dir, "secrets.json");
+    await writeFile(filePath, `${JSON.stringify({ PUBLISH_TOKEN: publishToken })}\n`, { encoding: "utf8", mode: 0o600 });
+    await chmod(filePath, 0o600).catch(() => {});
+    return { filePath, cleanup };
+  } catch (error) {
+    await cleanup().catch(() => {});
+    throw error;
+  }
 }
 
 export async function runDeploy({
@@ -1900,6 +1912,7 @@ export async function runDeploy({
     workerId: preWriteCheck.remote.worker?.id ?? existingState?.workerId ?? null,
     workerCreatedOn: preWriteCheck.remote.worker?.created_on ?? existingState?.workerCreatedOn ?? null,
     customDomainId: preWriteCheck.remote.customDomain?.id ?? existingState?.customDomainId ?? null,
+    buildId: existingState?.buildId ?? null,
     secretRegistered: Boolean(existingState?.secretRegistered),
     stage: "planned",
     rssspoolVersion: version,
@@ -2015,8 +2028,8 @@ export async function runDeploy({
     writeLine(stderr, cliText(lang, "deploy_failed_rem"));
     return 1;
   } finally {
-    if (tempSecrets) await tempSecrets.cleanup();
-    if (bundle) await bundle.cleanup();
+    if (tempSecrets) await tempSecrets.cleanup().catch(() => {});
+    if (bundle) await bundle.cleanup().catch(() => {});
   }
 
   writeLine(stdout, cliText(lang, "deploy_verifying_propagation", { hostname: state.hostname }));

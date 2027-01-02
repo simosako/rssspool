@@ -293,15 +293,15 @@ export async function runCli(
     writeLine(stderr, `${formatUnknown("command", rest[0], lang)}\n\n${mainHelp}`);
     return 1;
   }
-  if (command === "-v" || command === "-V" || command === "--version") {
-    if (rest.length) {
-      writeLine(stderr, `${cliText(lang, "cli_unexpected_argument")}\n\n${mainHelp}`);
-      return 1;
-    }
-    writeLine(stdout, await readPackageVersion());
-    return 0;
-  }
   try {
+    if (command === "-v" || command === "-V" || command === "--version") {
+      if (rest.length) {
+        writeLine(stderr, `${cliText(lang, "cli_unexpected_argument")}\n\n${mainHelp}`);
+        return 1;
+      }
+      writeLine(stdout, await readPackageVersion());
+      return 0;
+    }
     if (command === "init") {
       const initHelp = cliText(lang, "help_init");
       const { values, positionals } = parseCommandArgs(rest, {

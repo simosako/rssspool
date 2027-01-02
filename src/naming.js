@@ -19,6 +19,7 @@ const maxSlugLength = 80;
 const maxEpisodeNumberLength = 15;
 const maxSegmentBytes = 255;
 const maxPathBytes = 1024;
+const maxRedirects = 10000;
 const pathPlaceholder = "\uE000";
 const reservedEpisodePaths = new Set([
   ".rssspool",
@@ -134,11 +135,10 @@ export function normalizeEpisodeNumber(value) {
 
 export function slugifyTitle(title) {
   if (typeof title !== "string") return null;
-  const slug = title.normalize("NFKC").toLowerCase()
+  const cleaned = title.normalize("NFKC").toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, maxSlugLength)
-    .replace(/-+$/g, "");
+    .replace(/^-+|-+$/g, "");
+  const slug = Array.from(cleaned).slice(0, maxSlugLength).join("").replace(/-+$/g, "");
   return slug || null;
 }
 
@@ -195,7 +195,7 @@ function validatePatternShape(pattern) {
   if (typeof pattern !== "string" || pattern.length < 8 || !pattern.startsWith("/") || !pattern.endsWith(".html")) {
     throw new AppError("config_invalid_episode_url_pattern", { field: "episodeUrlPattern" });
   }
-  if (/[\p{Cc}\\%?#\s]/u.test(pattern)) {
+  if (/[\p{Cc}\\%?#\s]/u.test(pattern) || pattern.includes(pathPlaceholder)) {
     throw new AppError("config_invalid_episode_url_pattern", { field: "episodeUrlPattern" });
   }
   const names = [...patternVariables(pattern)];
@@ -415,6 +415,9 @@ function isManagedRedirectPath(relative) {
 }
 
 export function validateRedirects(rules, generatedPaths) {
+  if (rules.length > maxRedirects) {
+    throw new AppError("config_redirects_limit", { max: maxRedirects });
+  }
   const generated = generatedPaths instanceof Set ? generatedPaths : new Set(generatedPaths);
   const sources = new Set();
   for (const { from, to } of rules) {

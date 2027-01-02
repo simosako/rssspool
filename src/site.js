@@ -49,6 +49,8 @@ function page({ lang, title, css, type, siteName, description, image, url }, ...
 function date(episode) {
   const value = new Date(episode.date);
   if (Number.isNaN(value.getTime())) return null;
+  const year = value.getUTCFullYear();
+  if (year < 0 || year > 9999) return null;
   const day = value.toISOString().slice(0, 10);
   return h("time", { datetime: day }, day.replaceAll("-", "."));
 }

@@ -244,7 +244,7 @@ export function createPublisher({ config, custom, css, redirects = "", buildId =
       const result = await requestFeed(url, !force && !migrating && sameUrl ? validators : undefined);
       const stale = Boolean(result && baselineDate !== null && result.lastBuildDate !== null && result.lastBuildDate < baselineDate);
       const accepted = stale ? null : result;
-      if (!accepted && !force && !previous.pending && !styleChanged) return null;
+      if (!accepted && !force && !previous?.pending && !styleChanged) return null;
 
       const saved = new Map(sql.exec("SELECT id, data FROM episodes").toArray().map(row => [row.id, row.data]));
       const archive = previous ? JSON.parse(previous.data) : { order: [] };
@@ -263,9 +263,10 @@ export function createPublisher({ config, custom, css, redirects = "", buildId =
         if (planned.noop) {
           storage.transactionSync(() => {
             persistPlanning();
+            sql.exec("DELETE FROM versions WHERE role = 'staging'");
             sql.exec("DELETE FROM publication");
             if (styleChanged) sql.exec("INSERT OR REPLACE INTO published_style VALUES (1, ?)", styleHash);
-            if (previous.pending) sql.exec("UPDATE feed SET pending = 0 WHERE id = 1");
+            if (previous?.pending) sql.exec("UPDATE feed SET pending = 0 WHERE id = 1");
           });
           return null;
         }
@@ -307,6 +308,8 @@ export function createPublisher({ config, custom, css, redirects = "", buildId =
         }
         if (allocation.changed) this.#applyAssignments(allocation);
         if (planned.noop) {
+          sql.exec("DELETE FROM versions WHERE role = 'staging'");
+          sql.exec("DELETE FROM publication");
           sql.exec("INSERT OR REPLACE INTO feed VALUES (1, ?, ?, 0)", data, checks);
           sql.exec("INSERT OR REPLACE INTO published_style VALUES (1, ?)", styleHash);
           return null;
@@ -518,9 +521,9 @@ export function createPublisher({ config, custom, css, redirects = "", buildId =
         let show;
         stage = "sync";
         const previous = job;
-        const jobOutdated = job && (job.format !== this.format || !crypto.subtle.timingSafeEqual(job.hash, hash));
-        const needsReparse = jobOutdated &&
-          JSON.parse(sql.exec("SELECT validators FROM feed WHERE id = 1").one().validators).parserVersion !== parserVersion;
+        const jobOutdated = job && (job.format !== this.format || !hashesEqual(job.hash, hash));
+        const feedRow = jobOutdated ? sql.exec("SELECT validators FROM feed WHERE id = 1").toArray()[0] : null;
+        const needsReparse = Boolean(jobOutdated && (!feedRow || JSON.parse(feedRow.validators).parserVersion !== parserVersion));
         const planOutdated = job && !Array.isArray(JSON.parse(job.plan).dirtyLists);
         if (!job || planOutdated || needsReparse || job.url !== this.url || job.phase === "obsolete") {
           if (job) {
@@ -532,7 +535,7 @@ export function createPublisher({ config, custom, css, redirects = "", buildId =
           const synced = await this.#sync(trigger === "manual" || !!job, hash, theme, redirectRules);
           if (!synced) return 204;
           ({ show, job } = synced);
-        } else if (job.format !== this.format || !crypto.subtle.timingSafeEqual(job.hash, hash)) {
+        } else if (job.format !== this.format || !hashesEqual(job.hash, hash)) {
           show = this.#loadArchive();
           const savedData = new Map(sql.exec("SELECT id, data FROM episodes").toArray().map(row => [row.id, row.data]));
           const allocation = await assignEpisodePaths(show.episodes, theme.episodeUrlPattern, this.#loadPreviousAssignments());
@@ -598,6 +601,10 @@ function digest(value) {
   return crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
 }
 
+function hashesEqual(a, b) {
+  return Boolean(a && b && a.byteLength === b.byteLength && crypto.subtle.timingSafeEqual(a, b));
+}
+
 function reply(status, body, extraHeaders = {}) {
   return new Response(body, { status, headers: { "cache-control": "no-store", ...extraHeaders } });
 }
@@ -619,7 +626,8 @@ async function resolveFromCurrent(bucket, current, path) {
     const file = await bucket.get(key);
     return { file, retryable: !file };
   }
-  const target = manifest.redirects?.[`/${path}`];
+  const redirectKey = `/${path}`;
+  const target = manifest.redirects && Object.hasOwn(manifest.redirects, redirectKey) ? manifest.redirects[redirectKey] : null;
   if (!target) return { file: null, retryable: false };
   const targetPath = target === "/" ? "index.html" : target.slice(1);
   if (!resolveManifestKey(manifest, targetPath)) return { file: null, retryable: false };
@@ -644,6 +652,9 @@ async function serve(request, bucket, pathname) {
     return new Response(null, { status: 301, headers: { location, "cache-control": "no-store" } });
   }
   if (!file) return reply(404, "Not Found");
+  if (request.method === "HEAD") {
+    await file.body?.cancel?.().catch(() => {});
+  }
   return new Response(request.method === "HEAD" ? null : file.body, {
     headers: {
       "content-type": path === "style.css" ? "text/css; charset=utf-8" : "text/html; charset=utf-8",
