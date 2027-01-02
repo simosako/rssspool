@@ -1,6 +1,6 @@
 # Step 21 検証記録
 
-2027-01-02（日本時間）。[ADR 0009](decisions/0009-upgrade-and-schema-migration.md) および [add-upgrade-workflow](../openspec/changes/add-upgrade-workflow/proposal.md) のアップグレード基盤について、npm 公開済みの `rssspool@1.0.0` から Step 21 tarball（コミット `a4c760a`）へのアップグレード疎通を Cloudflare 実機で検証した。
+2027-01-02（日本時間）。[ADR 0009](decisions/0009-upgrade-and-schema-migration.md) および [add-upgrade-workflow](../openspec/changes/archive/2027-01-02-add-upgrade-workflow/proposal.md) のアップグレード基盤について、npm 公開済みの `rssspool@1.0.0` から Step 21 tarball（コミット `a4c760a`）へのアップグレード疎通を Cloudflare 実機で検証した。
 
 ## ローカル事前確認
 

@@ -1,10 +1,10 @@
 # RssSpool ロードマップ
 
-現在地：RssSpool v1.0.0 を npm（`rssspool@1.0.0`）、Git タグ（`v1.0.0`）、GitHub Release として正式公開し、v1.0.0 後のコード・テスト全体リファクタリング（[PR #17](https://github.com/simosako/rssspool/pull/17)）を完了した。**Step 21（アップグレード基盤とスキーマ移行）**（[add-upgrade-workflow](../openspec/changes/add-upgrade-workflow/proposal.md)）の実装、ローカル・`workerd`・クリーン環境 tarball 検証、および Cloudflare 実機での公開済み `rssspool@1.0.0` → Step 21 tarball アップグレード疎通検証を完了した。
+現在地：RssSpool v1.0.0 を npm（`rssspool@1.0.0`）、Git タグ（`v1.0.0`）、GitHub Release として正式公開し、v1.0.0 後のコード・テスト全体リファクタリング（[PR #17](https://github.com/simosako/rssspool/pull/17)）および **Step 21（アップグレード基盤とスキーマ移行）**（[add-upgrade-workflow](../openspec/changes/archive/2027-01-02-add-upgrade-workflow/proposal.md)）の実装・ローカル／`workerd`／クリーン環境 tarball 検証・Cloudflare 実機での公開済み `rssspool@1.0.0` → Step 21 tarball アップグレード疎通検証を完了した。
 
-## Step 21 — アップグレード基盤とスキーマ移行（実装・実機疎通検証完了）
+## Step 21 — アップグレード基盤とスキーマ移行（完了）
 
-[add-upgrade-workflow](../openspec/changes/add-upgrade-workflow/proposal.md) および [ADR 0009](decisions/0009-upgrade-and-schema-migration.md) に基づき、将来の Node.js・`cf`・Cloudflare Workers ランタイム更新や SQLite スキーマ変更に対して、利用者が既存の Cloudflare 環境を安全にアップグレードできる基盤を実装・ローカル検証した。
+[add-upgrade-workflow](../openspec/changes/archive/2027-01-02-add-upgrade-workflow/proposal.md) および [ADR 0009](decisions/0009-upgrade-and-schema-migration.md) に基づき、将来の Node.js・`cf`・Cloudflare Workers ランタイム更新や SQLite スキーマ変更に対して、利用者が既存の Cloudflare 環境を安全にアップグレードできる基盤を実装・実機疎通検証した。
 
 - `rssspool upgrade` コマンド（`npm run upgrade`、`--domain` / `--yes` / `--dry-run` / `--allow-schema-upgrade` / `--rotate-publish-token` / `--skip-deploy`）を追加し、Node.js 要件検査、`package.json`（`cf: "~1.4.0"`・不足標準 `scripts`）と `.gitignore` の非破壊同期、`--dry-run` 完全無変更、未デプロイ時の安全停止と `npm run deploy` 案内、英日 CLI メッセージと公開ガイド（`README` / `quick-start` / `operations`）を整備した。
 - `cf` 依存を単一固定（`1.4.0`）からパッチ追従レンジ（`~1.4.0`）へ移行し、外部依存なしの軽量 semver 比較で `1.4.x` を許容・レンジ外を事前拒否するようにした。
