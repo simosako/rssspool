@@ -1,6 +1,15 @@
 # RssSpool ロードマップ
 
-現在地：RssSpool v1.0.0 を npm（`rssspool@1.0.0`）、Git タグ（`v1.0.0`）、GitHub Release として正式公開し、live の npm レジストリからのクリーン環境導入検証を完了した。
+現在地：RssSpool v1.0.0 を npm（`rssspool@1.0.0`）、Git タグ（`v1.0.0`）、GitHub Release として正式公開し、v1.0.0 後のコード・テスト全体リファクタリング（[PR #17](https://github.com/simosako/rssspool/pull/17)）を完了した。現在は **Step 21（アップグレード基盤とスキーマ移行）** を [add-upgrade-workflow](../openspec/changes/add-upgrade-workflow/proposal.md) で提案中。
+
+## Step 21 — アップグレード基盤とスキーマ移行（提案中）
+
+[add-upgrade-workflow](../openspec/changes/add-upgrade-workflow/proposal.md) および [ADR 0009](decisions/0009-upgrade-and-schema-migration.md) に基づき、将来の Node.js・`cf`・Cloudflare Workers ランタイム更新や SQLite スキーマ変更に対して、利用者が既存の Cloudflare 環境を安全にアップグレードできる基盤を整備する。
+
+- `rssspool upgrade` コマンド（`npm run upgrade`）の追加と、番組プロジェクトの `package.json`（`cf` レンジ指定・`scripts`）・`.gitignore`・Node.js 要件の同期・検証
+- `cf` 依存の単一固定からレンジ管理（`~1.4.0` 相当）への移行と、`doctor` / `deploy` / `upgrade` での互換チェック
+- 認証付き `GET /publish` をクラウド実行状態の正本とし、Worker の版・互換日・目標スキーマ版・R2 形式版および DO SQLite の実 `PRAGMA user_version` を都度取得（ローカル `.rssspool-state/deploy.json` にはキャッシュしない）
+- DO SQLite の `PRAGMA user_version` による順方向ステップマイグレーション（`v1 → v2 → ...`）、不可逆なスキーマ変更時のアップロード前確認ゲート、および逆マイグレーション非提供・ダウングレード時のフェイルクローズ保護（R2 静的配信は維持）
 
 ## Step 20 — v1.0.0 正式公開（完了）
 
@@ -166,5 +175,7 @@ Cron 設定を空にし、Worker 2 個、DO 名前空間、DNS レコード 2 �
 以下は検討候補。採否、優先順位、対応バージョンは決めていない。利用者の要望と運用・保守の負担を踏まえて判断する。
 
 - **音源アーカイブ** — v1.0 は配信元の音源を参照する。保存やミラー配信を検討する際は[明示的な選択](decisions/0006-media-storage.md)、権利、保存料と削除手順を確認する。一括取り込みの参考は [PodAerie](https://github.com/simosako/podaerie)。
+- **CI / GitHub Actions 運用オプション** — 番組プロジェクトのプライベートリポジトリと GitHub Actions（＋ Dependabot / Renovate 連携）により、利用者のローカル PC の Node.js 更新負担を減らしつつ自動デプロイ・安全な自動アップグレードを行う公式ワークフロー雛形。アップグレード基盤（Step 21）の非対話安全停止契約の上に載せる。
+- **更新・非推奨の気づき導線とサポート方針** — `doctor` 等での最新版・`compatibilityDate`・Node.js サポート状況の確認と案内、およびマイナー／メジャー更新の互換性・サポートポリシーの明文化。
 - **運用支援** — CLI からの公開状況の確認、対象を確認してから行う撤去の自動化、ブラウザでの設定管理。
 - **利用者向け情報** — 常設デモサイト、専用ドキュメントサイト、英語・日本語以外への対応。
