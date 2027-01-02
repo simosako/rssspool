@@ -1,8 +1,12 @@
 # RssSpool ロードマップ
 
-現在地：RssSpool `v1.1.0`（npm: `rssspool@1.1.0`、Git タグ `v1.1.0`、GitHub Release）を公開し、**Step 22（GitHub Actions 運用オプション）**（[add-github-actions-ci](../openspec/changes/archive/2027-01-02-add-github-actions-ci/proposal.md)）の実装・コードおよび公開ドキュメント全体レビュー・ローカル／クリーン環境検証を完了した。
+現在地：RssSpool `v1.2.0`（npm: `rssspool@1.2.0`、Git タグ `v1.2.0`、GitHub Release）を公開し、**Step 23（更新・非推奨の気づき導線とサポート方針）**（[add-update-awareness-and-support-policy](../openspec/changes/add-update-awareness-and-support-policy/proposal.md)）を設計・提案中。
 
-## Step 22 — GitHub Actions 運用オプション（完了）
+## Step 23 — 更新・非推奨の気づき導線とサポート方針（提案中）
+
+[add-update-awareness-and-support-policy](../openspec/changes/add-update-awareness-and-support-policy/proposal.md) および [ADR 0011](decisions/0011-update-awareness-and-support-policy.md) に基づき、`doctor` でのローカル／クラウド差分・足場ズレ・非致命な npm 最新版チェック・最小 Node.js ライン使用時警告の導線と、英日のサポート対象バージョン・互換性ポリシーの明文化を計画している。
+
+## Step 22 — GitHub Actions 運用オプション（完了・v1.2.0 公開済み）
 
 [add-github-actions-ci](../openspec/changes/archive/2027-01-02-add-github-actions-ci/proposal.md) および [ADR 0010](decisions/0010-github-actions-ci.md) に基づき、初回ローカル構築後の設定・CSS 更新と RssSpool／Node.js アップグレードを GitHub のプライベートリポジトリと GitHub Actions で省力運用できる任意オプションを実装した（既存のローカル単独運用は維持）。
 
@@ -186,6 +190,5 @@ Cron 設定を空にし、Worker 2 個、DO 名前空間、DNS レコード 2 �
 以下は検討候補。採否、優先順位、対応バージョンは決めていない。利用者の要望と運用・保守の負担を踏まえて判断する。
 
 - **音源アーカイブ** — v1.0 は配信元の音源を参照する。保存やミラー配信を検討する際は[明示的な選択](decisions/0006-media-storage.md)、権利、保存料と削除手順を確認する。一括取り込みの参考は [PodAerie](https://github.com/simosako/podaerie)。
-- **更新・非推奨の気づき導線とサポート方針** — `doctor` 等での最新版・`compatibilityDate`・Node.js サポート状況の確認と案内、およびマイナー／メジャー更新の互換性・サポートポリシーの明文化。
 - **運用支援** — CLI からの公開状況の確認、対象を確認してから行う撤去の自動化、ブラウザでの設定管理。
 - **利用者向け情報** — 常設デモサイト、専用ドキュメントサイト、英語・日本語以外への対応。
