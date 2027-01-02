@@ -213,7 +213,9 @@ async function inspectScaffoldDrift({ cwd, standardScripts, gitignoreLines, warn
   if (scaffold.addedGitignore.length > 0) {
     parts.push(`.gitignore: ${scaffold.addedGitignore.join(", ")}`);
   }
-  warnings.push(cliText(lang, "warn_scaffold_drift", { details: parts.join("; ") }));
+  if (parts.length > 0) {
+    warnings.push(cliText(lang, "warn_scaffold_drift", { details: parts.join("; ") }));
+  }
 }
 
 function formatRemoteStatusFailure(result, lang) {
@@ -1613,6 +1615,7 @@ async function inspectPreflight({
   version,
   standardScripts,
   gitignoreLines,
+  includeDriftWarnings = false,
 }) {
   const resolvedNodeRange = requiredNodeRange ?? await readRequiredNodeRange();
   const checks = [];
@@ -1761,35 +1764,37 @@ async function inspectPreflight({
               target: targetSchemaVersion,
             }));
           }
-          if (version) {
-            if (st.legacyStatus) {
-              warnings.push(cliText(lang, "warn_cloud_version_legacy", { local: version }));
-            } else if (st.rssspoolVersion) {
-              const versionCmp = compareSemver(version, st.rssspoolVersion);
-              if (versionCmp !== null && versionCmp > 0) {
-                warnings.push(cliText(lang, "warn_cloud_version_older", {
-                  remote: st.rssspoolVersion,
-                  local: version,
-                }));
-              } else if (versionCmp !== null && versionCmp < 0) {
-                warnings.push(cliText(lang, "warn_cloud_version_newer", {
-                  remote: st.rssspoolVersion,
-                  local: version,
-                }));
+          if (includeDriftWarnings) {
+            if (version) {
+              if (st.legacyStatus) {
+                warnings.push(cliText(lang, "warn_cloud_version_legacy", { local: version }));
+              } else if (st.rssspoolVersion) {
+                const versionCmp = compareSemver(version, st.rssspoolVersion);
+                if (versionCmp !== null && versionCmp > 0) {
+                  warnings.push(cliText(lang, "warn_cloud_version_older", {
+                    remote: st.rssspoolVersion,
+                    local: version,
+                  }));
+                } else if (versionCmp !== null && versionCmp < 0) {
+                  warnings.push(cliText(lang, "warn_cloud_version_newer", {
+                    remote: st.rssspoolVersion,
+                    local: version,
+                  }));
+                }
               }
             }
-          }
-          if (!st.legacyStatus && st.compatibilityDate && st.compatibilityDate !== workerCompatibilityDate) {
-            warnings.push(cliText(lang, "warn_cloud_compat_date_diff", {
-              remote: st.compatibilityDate,
-              local: workerCompatibilityDate,
-            }));
-          }
-          if (st.doSchemaVersion < targetSchemaVersion) {
-            warnings.push(cliText(lang, "warn_cloud_schema_upgrade_pending", {
-              remote: st.doSchemaVersion,
-              target: targetSchemaVersion,
-            }));
+            if (!st.legacyStatus && st.compatibilityDate && st.compatibilityDate !== workerCompatibilityDate) {
+              warnings.push(cliText(lang, "warn_cloud_compat_date_diff", {
+                remote: st.compatibilityDate,
+                local: workerCompatibilityDate,
+              }));
+            }
+            if (st.doSchemaVersion < targetSchemaVersion) {
+              warnings.push(cliText(lang, "warn_cloud_schema_upgrade_pending", {
+                remote: st.doSchemaVersion,
+                target: targetSchemaVersion,
+              }));
+            }
           }
         }
       } else {
@@ -1974,6 +1979,7 @@ export async function runDoctor({
       version: resolvedVersion,
       standardScripts,
       gitignoreLines,
+      includeDriftWarnings: true,
     }),
     updateCheckPromise,
   ]);

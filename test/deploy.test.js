@@ -3395,6 +3395,32 @@ test("doctor はファイルやクラウドを変更せず足場ズレ・クラ�
     assert.equal(code, 0, err.text());
     assert.match(out.text(), /legacy v1\.0\.0/);
   }
+
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      targetSchemaVersion: 2,
+      fetchImpl: async () => new Response(JSON.stringify({
+        workerBuildId: mock.state.lastBuildId,
+        publisherBuildId: mock.state.lastBuildId,
+        rssspoolVersion: "1.1.0",
+        compatibilityDate: "2026-01-01",
+        doSchemaVersion: 1,
+        targetSchemaVersion: 1,
+        r2Format: 2,
+        schemaCompatible: true,
+      }), { status: 200 }),
+    });
+    assert.equal(code, 1);
+    assert.doesNotMatch(out.text(), /Redeploy with "npm run upgrade" to apply/);
+    assert.doesNotMatch(out.text(), /Next upgrade includes an irreversible/);
+  }
 });
 
 test("checkLatestRssSpoolVersion と doctor は非致命・抑止可能な更新通知を行い、他コマンドからは通信しない", async (t) => {

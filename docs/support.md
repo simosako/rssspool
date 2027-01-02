@@ -19,7 +19,7 @@ RssSpool follows [Semantic Versioning](https://semver.org/):
 | Release type | What to expect |
 | --- | --- |
 | **Patch** (`1.2.x`) | Bug fixes, security fixes, documentation updates, and safe internal improvements. No breaking changes to config files, CLI flags, or episode URLs. |
-| **Minor** (`1.x.0`) | Backwards-compatible features, optional config keys, new CLI options, or non-breaking diagnostic warnings. Existing settings and published episode URLs remain compatible. |
+| **Minor** (`1.x.0`) | Backwards-compatible features, optional config keys, new CLI options, non-breaking diagnostic warnings, or forward-only Durable Object SQLite schema migrations (guarded by explicit confirmation). Existing settings and published episode URLs remain compatible. |
 | **Major** (`x.0.0`) | Breaking changes to configuration schemas, CLI contracts, generated URLs, minimum Node.js version, or supported migration paths. Always review [CHANGELOG.md](../CHANGELOG.md) and migration notes before upgrading. |
 
 ## Durable Object SQLite migrations and downgrades
@@ -48,5 +48,5 @@ Before removing a documented configuration option, CLI command, CLI flag, or URL
 ## Platform boundaries and unverified scope
 
 - **Cloudflare platform:** RssSpool targets the Cloudflare Free plan, but pricing, quotas, R2 availability, and Workers/Durable Objects runtime behavior are controlled by Cloudflare and can change outside RssSpool's releases. Review [Costs guide](costs.md) and [Disclaimer](../DISCLAIMER.md).
-- **External media hosts:** In v1.0, audio and artwork are linked from your original podcast host; availability depends on that host.
+- **External media hosts:** In v1.x, audio and artwork are linked from your original podcast host; availability depends on that host.
 - **Unverified environments:** End-to-end verification currently covers Linux x86_64 with Node.js 24 and API-token/Cloudflare Free workflows as documented in [Operations guide](operations.md). macOS, Windows, desktop browser OAuth login flows, strict minimum API token permission sets, and large-scale Cloudflare Free pagination timings remain unverified.
