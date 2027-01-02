@@ -35,7 +35,7 @@ RssSpool は番組トップ（エピソード一覧と任意のページ分割�
 - **共有時のプレビュー:** Open Graph と X の `summary` カード情報を出力します（各回の有効な `itunes:image` を番組カバーより優先し、`siteUrl` 設定時は `og:url` を出力）。
 - **カスタマイズ:** `title`、`podcastLabel`（変更・非表示）、`accentColor`、`siteUrl`、`episodesPerPage`、`episodeUrlPattern`、`hiddenEpisodes`、`language`、`custom.css`、`redirects.txt` を設定できます。
 - **英語・日本語の独立対応:** サイト表示言語（`en` / `ja`、省略時は RSS の `channel/language`、欠落・未対応時は `en`）と CLI 操作言語（`--lang`、`RSSSPOOL_LANG`、OS ロケール、既定 `en`）を別々に選べます。番組の原文自体は翻訳されません。
-- **Cloudflare での自動更新:** 番組プロジェクトのローカル依存として `cf@1.4.0` を利用し、グローバルの `cf` や Wrangler は不要です。15 分間隔の Cron で確認し、SQLite 付き Durable Object に過去回を保持し、古い `channel/lastBuildDate` の応答を除外し、差分公開と R2 エラー `10001` の自動再試行、旧版自動削除（1 Cron 最大 500 キー）を行います。
+- **Cloudflare での自動更新:** 番組プロジェクトのローカル依存として対応レンジの `cf`（`~1.4.0`）を利用し、グローバルの `cf` や Wrangler は不要です。15 分間隔の Cron で確認し、順方向スキーマ移行とダウングレード保護を備えた SQLite 付き Durable Object に過去回を保持し、古い `channel/lastBuildDate` の応答を除外し、差分公開と R2 エラー `10001` の自動再試行、旧版自動削除（1 Cron 最大 500 キー）、および安全な更新を行う `rssspool upgrade`（`npm run upgrade`）を提供します。
 
 ### v1.0 の制約と非対象
 
@@ -53,7 +53,7 @@ RssSpool は番組トップ（エピソード一覧と任意のページ分割�
 - **手元での試用（Cloudflare 不要）:** Node.js 24 以降、npm、公開 HTTP(S) の Podcast RSS 2.0 URL。
 - **Cloudflare での公開:** Cloudflare アカウント、有効な独自ドメインのゾーン、未使用サブドメイン（例: `podcast.example.com`）、Cloudflare ダッシュボードで手動有効化した R2 Object Storage。
 
-グローバルな `cf` や Wrangler のインストールは**不要**です。RssSpool は番組プロジェクトの `node_modules` にある固定版の `cf` だけを使用します。
+グローバルな `cf` や Wrangler のインストールは**不要**です。RssSpool は番組プロジェクトの `node_modules` にある対応レンジ（`~1.4.0`）の `cf` だけを使用します。
 
 ## 最短の試用手順
 

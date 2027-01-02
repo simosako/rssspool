@@ -128,8 +128,10 @@ export async function buildWorkerBundle({
       'import redirects from "./site-redirects.txt";',
       `import { createPublisher, createWorker } from ${JSON.stringify(workerCorePath)};`,
       `const buildId = ${JSON.stringify(buildId)};`,
-      "export const Publisher = createPublisher({ config, custom, css, redirects, buildId });",
-      "export default createWorker({ buildId });",
+      `const rssspoolVersion = ${JSON.stringify(version ?? null)};`,
+      `const compatibilityDate = ${JSON.stringify(workerCompatibilityDate)};`,
+      "export const Publisher = createPublisher({ config, custom, css, redirects, buildId, rssspoolVersion, compatibilityDate });",
+      "export default createWorker({ buildId, rssspoolVersion, compatibilityDate });",
       "",
     ].join("\n");
 

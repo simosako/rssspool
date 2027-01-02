@@ -35,7 +35,7 @@ All screenshots above were generated locally from synthetic podcast RSS feeds an
 - **Social sharing previews:** Outputs Open Graph and X `summary` card tags (prefers each item's `itunes:image` when valid, falls back to the show cover, and sets `og:url` when `siteUrl` is configured).
 - **Customization:** Configure `title`, `podcastLabel` (customize or hide), `accentColor`, `siteUrl`, `episodesPerPage`, `episodeUrlPattern`, `hiddenEpisodes`, `language`, `custom.css`, and `redirects.txt`.
 - **Independent English and Japanese support:** Choose site UI language (`en` / `ja`, or follow RSS `channel/language`, defaulting to `en`) independently from CLI language (`--lang`, `RSSSPOOL_LANG`, OS locale, defaulting to `en`). Show content itself is never translated.
-- **Automated Cloudflare updates:** Uses a project-local `cf` CLI dependency (`cf@1.4.0`) — no global `cf` or Wrangler install required. Runs a 15-minute Cron check, preserves episode metadata in SQLite-backed Durable Objects, protects against older `channel/lastBuildDate` responses, publishes incrementally via versioned manifests, retries transient R2 error `10001`, and garbage-collects obsolete versions up to 500 keys per Cron run.
+- **Automated Cloudflare updates:** Uses a project-local `cf` CLI dependency (`cf@~1.4.0`) — no global `cf` or Wrangler install required. Runs a 15-minute Cron check, preserves episode metadata in SQLite-backed Durable Objects with forward-only schema migrations and downgrade protection, protects against older `channel/lastBuildDate` responses, publishes incrementally via versioned manifests, retries transient R2 error `10001`, garbage-collects obsolete versions up to 500 keys per Cron run, and provides `rssspool upgrade` (`npm run upgrade`) for safe project and cloud upgrades.
 
 ### Limitations and non-goals in v1.0
 
@@ -53,7 +53,7 @@ Future ideas (optional media archiving, browser-based configuration, automated c
 - **Local preview (no Cloudflare needed):** Node.js 24 or later, npm, and a public HTTP(S) podcast RSS 2.0 feed URL.
 - **Cloudflare deployment:** A Cloudflare account with an active domain zone, an unused subdomain (for example, `podcast.example.com`), and R2 Object Storage enabled manually in the Cloudflare Dashboard.
 
-Global installation of `cf` or Wrangler is **not** required. RssSpool installs and uses the pinned `cf` CLI inside your podcast project's `node_modules`.
+Global installation of `cf` or Wrangler is **not** required. RssSpool installs and uses a compatible project-local `cf` CLI (`~1.4.0`) inside your podcast project's `node_modules`.
 
 ## Try it locally
 

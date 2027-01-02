@@ -1,14 +1,18 @@
+import { execFile } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
+import { promisify } from "node:util";
 import {
   CfCommandError,
+  CfIncompatibleError,
   CfMissingError,
+  checkNodeVersionCompatibility,
   classifyCfError,
   createCfClient,
-  pinnedCfVersion,
+  recommendedCfRange,
   redactText,
 } from "./cloudflare.js";
 import {
@@ -20,19 +24,23 @@ import {
   isTimeoutError,
   safeErrorCode,
 } from "./i18n.js";
+import { currentDoSchemaVersion } from "./publication.js";
 import {
   buildWorkerBundle,
   durableObjectClassName,
   durableObjectInstanceName,
   loadValidatedProjectInputs,
+  workerCompatibilityDate,
   workerCronSchedule,
 } from "./worker-build.js";
 
+const execFileAsync = promisify(execFile);
 const stateDirectoryName = ".rssspool-state";
 const stateFileName = "deploy.json";
 const defaultReadinessTimeoutMs = 75_000;
 const defaultReadinessIntervalMs = 2_000;
 const defaultPublishTimeoutMs = 90_000;
+const defaultRemoteStatusTimeoutMs = 15_000;
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ipv4Pattern = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 const hostnameLabelPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -77,6 +85,123 @@ function errorDetail(error, lang, extraSecrets = []) {
     return formatCfDetail(error, lang);
   }
   return formatCliError(error, lang, extraSecrets, redactText);
+}
+
+export async function readRequiredNodeRange() {
+  try {
+    const raw = await readFile(new URL("../package.json", import.meta.url), "utf8");
+    const parsed = JSON.parse(raw);
+    if (typeof parsed?.engines?.node === "string" && parsed.engines.node.trim()) {
+      return parsed.engines.node.trim();
+    }
+  } catch {}
+  return ">=24";
+}
+
+function formatRemoteStatusFailure(result, lang) {
+  if (!result) return cliText(lang, "error_unexpected");
+  if (result.reason === "redirect_refused") {
+    return cliText(lang, "remote_status_reason_redirect", { status: result.status ?? "3xx" });
+  }
+  if (result.reason === "auth_rejected" || result.reason === "http_error") {
+    return cliText(lang, "remote_status_reason_http", { status: result.status ?? "unknown" });
+  }
+  if (result.reason === "invalid_json" || result.reason === "invalid_status") {
+    return cliText(lang, "remote_status_reason_invalid");
+  }
+  if (result.reason === "missing_token") {
+    return cliText(lang, "remote_status_reason_missing_token");
+  }
+  if (result.reason === "network_error" && result.detail) {
+    return result.detail;
+  }
+  return cliText(lang, "error_unexpected");
+}
+
+export async function fetchRemotePublishStatus({
+  hostname,
+  token,
+  apiToken,
+  lang = defaultLanguage,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = defaultRemoteStatusTimeoutMs,
+} = {}) {
+  const normalizedHost = validateHostname(hostname);
+  if (!isNonEmptyString(token)) {
+    return { ok: false, reason: "missing_token" };
+  }
+  if (apiToken && token === apiToken) {
+    return { ok: false, reason: "token_confusion" };
+  }
+
+  const endpoint = `https://${normalizedHost}/publish`;
+  let response;
+  try {
+    response = await fetchImpl(endpoint, {
+      method: "GET",
+      headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(Math.max(1, timeoutMs)),
+      redirect: "manual",
+    });
+  } catch (error) {
+    return { ok: false, reason: "network_error", detail: networkErrorDetail(error, lang) };
+  }
+
+  if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
+    await response.body?.cancel?.().catch(() => {});
+    return { ok: false, reason: "redirect_refused", status: response.status || "3xx" };
+  }
+
+  if (response.status !== 200) {
+    await response.body?.cancel?.().catch(() => {});
+    return {
+      ok: false,
+      reason: response.status === 401 || response.status === 403 || response.status === 503 ? "auth_rejected" : "http_error",
+      status: response.status,
+    };
+  }
+
+  let payload;
+  try {
+    payload = await response.json();
+  } catch {
+    return { ok: false, reason: "invalid_json", status: 200 };
+  }
+
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return { ok: false, reason: "invalid_status", status: 200 };
+  }
+
+  const hasSchemaVersion = payload.doSchemaVersion !== undefined;
+  if (hasSchemaVersion && (!Number.isSafeInteger(payload.doSchemaVersion) || payload.doSchemaVersion < 1)) {
+    return { ok: false, reason: "invalid_status", status: 200 };
+  }
+
+  const legacyStatus = !hasSchemaVersion;
+  const doSchemaVersion = legacyStatus ? 1 : payload.doSchemaVersion;
+  const targetSchemaVersion = !legacyStatus && Number.isSafeInteger(payload.targetSchemaVersion) && payload.targetSchemaVersion >= 1
+    ? payload.targetSchemaVersion
+    : doSchemaVersion;
+  const schemaCompatible = legacyStatus
+    ? true
+    : typeof payload.schemaCompatible === "boolean"
+      ? payload.schemaCompatible
+      : doSchemaVersion <= targetSchemaVersion;
+
+  return {
+    ok: true,
+    status: {
+      workerBuildId: typeof payload.workerBuildId === "string" ? payload.workerBuildId : null,
+      publisherBuildId: typeof payload.publisherBuildId === "string" ? payload.publisherBuildId : null,
+      rssspoolVersion: typeof payload.rssspoolVersion === "string" ? payload.rssspoolVersion : null,
+      compatibilityDate: typeof payload.compatibilityDate === "string" ? payload.compatibilityDate : null,
+      doSchemaVersion,
+      targetSchemaVersion,
+      r2Format: Number.isSafeInteger(payload.r2Format) ? payload.r2Format : 2,
+      schemaCompatible,
+      legacyStatus,
+    },
+  };
 }
 
 export function validateHostname(value) {
@@ -854,7 +979,30 @@ async function verifyTargetResources({
   return remote;
 }
 
-async function inspectLocalPrerequisites({ cwd, env, domainOption, cf, checks, issues, lang }) {
+async function inspectLocalPrerequisites({
+  cwd,
+  env,
+  domainOption,
+  cf,
+  checks,
+  issues,
+  lang,
+  nodeVersion,
+  requiredNodeRange,
+}) {
+  const nodeCompat = checkNodeVersionCompatibility(nodeVersion, requiredNodeRange);
+  if (nodeCompat.ok) {
+    checks.push({ name: "node-version", ok: true, detail: cliText(lang, "check_node_ok", nodeCompat) });
+  } else {
+    const message = cliText(lang, "check_node_incompatible", nodeCompat);
+    checks.push({ name: "node-version", ok: false, detail: message });
+    issues.push({
+      code: "incompatible_node",
+      message,
+      remediation: cliText(lang, "check_node_rem", { required: nodeCompat.required }),
+    });
+  }
+
   let projectInputs = null;
   try {
     projectInputs = await loadValidatedProjectInputs(cwd);
@@ -872,16 +1020,18 @@ async function inspectLocalPrerequisites({ cwd, env, domainOption, cf, checks, i
   let cfInfo = null;
   try {
     cfInfo = await cf.checkInstalled();
-    checks.push({ name: "local-cf", ok: true, detail: cliText(lang, "check_cf_ok", { version: cfInfo.version }) });
+    checks.push({ name: "local-cf", ok: true, detail: cliText(lang, "check_cf_ok", { version: cfInfo.version, range: recommendedCfRange }) });
   } catch (error) {
-    const message = error instanceof CfMissingError
+    const message = error instanceof CfMissingError || error instanceof CfIncompatibleError
       ? formatCliError(error, lang, [], redactText)
       : errorDetail(error, lang);
     checks.push({ name: "local-cf", ok: false, detail: message });
     issues.push({
-      code: "missing_cf",
+      code: error instanceof CfIncompatibleError ? "incompatible_cf" : "missing_cf",
       message,
-      remediation: cliText(lang, "check_cf_rem", { version: pinnedCfVersion }),
+      remediation: error instanceof CfIncompatibleError
+        ? cliText(lang, "check_cf_incompatible_rem", { range: recommendedCfRange })
+        : cliText(lang, "check_cf_rem", { range: recommendedCfRange }),
     });
   }
 
@@ -1326,7 +1476,12 @@ async function inspectPreflight({
   prompter,
   stdout,
   lang = defaultLanguage,
+  fetchImpl = globalThis.fetch,
+  nodeVersion = process.versions.node,
+  requiredNodeRange,
+  targetSchemaVersion = currentDoSchemaVersion,
 }) {
+  const resolvedNodeRange = requiredNodeRange ?? await readRequiredNodeRange();
   const checks = [];
   const issues = [];
   const warnings = [];
@@ -1336,7 +1491,17 @@ async function inspectPreflight({
     cliText(lang, "doctor_unverified_tls"),
   ];
 
-  const prereq = await inspectLocalPrerequisites({ cwd, env, domainOption, cf, checks, issues, lang });
+  const prereq = await inspectLocalPrerequisites({
+    cwd,
+    env,
+    domainOption,
+    cf,
+    checks,
+    issues,
+    lang,
+    nodeVersion,
+    requiredNodeRange: resolvedNodeRange,
+  });
   const base = { checks, issues, warnings, unverified, ...prereq };
   if (!prereq.cfInfo) {
     return failedPreflight(base);
@@ -1410,6 +1575,66 @@ async function inspectPreflight({
     lang,
   });
 
+  let remotePublishStatus = null;
+  const hasTrustedConflict = issues.some((issue) => issue.code === "target_conflict");
+  if (
+    prereq.stateRecord.status === "valid" &&
+    !hasTrustedConflict &&
+    hostname &&
+    remote.worker &&
+    remote.customDomain
+  ) {
+    const tokenForStatus = prereq.envPublishToken ?? localPublishToken;
+    if (tokenForStatus && (!env.CLOUDFLARE_API_TOKEN || tokenForStatus !== env.CLOUDFLARE_API_TOKEN)) {
+      remotePublishStatus = await fetchRemotePublishStatus({
+        hostname,
+        token: tokenForStatus,
+        apiToken: env.CLOUDFLARE_API_TOKEN,
+        lang,
+        fetchImpl,
+      });
+      if (remotePublishStatus.ok) {
+        const st = remotePublishStatus.status;
+        if (st.doSchemaVersion > targetSchemaVersion) {
+          const message = cliText(lang, "schema_downgrade_blocked", {
+            remote: st.doSchemaVersion,
+            target: targetSchemaVersion,
+          });
+          checks.push({ name: "remote-status", ok: false, detail: message });
+          issues.push({
+            code: "schema_downgrade",
+            message,
+            remediation: cliText(lang, "schema_downgrade_blocked_rem", { remote: st.doSchemaVersion }),
+          });
+        } else {
+          const detail = st.legacyStatus
+            ? cliText(lang, "remote_status_legacy_ok", { doSchemaVersion: st.doSchemaVersion })
+            : cliText(lang, "remote_status_ok", {
+                version: st.rssspoolVersion ?? "unknown",
+                compatibilityDate: st.compatibilityDate ?? "unknown",
+                doSchemaVersion: st.doSchemaVersion,
+                targetSchemaVersion: st.targetSchemaVersion,
+                r2Format: st.r2Format,
+              });
+          checks.push({ name: "remote-status", ok: true, detail });
+          if (!st.schemaCompatible) {
+            warnings.push(cliText(lang, "remote_status_cloud_incompatible", {
+              remote: st.doSchemaVersion,
+              cloudTarget: st.targetSchemaVersion,
+              target: targetSchemaVersion,
+            }));
+          }
+        }
+      } else {
+        warnings.push(cliText(lang, "remote_status_unverified", {
+          detail: formatRemoteStatusFailure(remotePublishStatus, lang),
+        }));
+      }
+    } else {
+      remotePublishStatus = { ok: false, reason: "missing_token" };
+    }
+  }
+
   return {
     ok: issues.length === 0,
     checks,
@@ -1426,6 +1651,7 @@ async function inspectPreflight({
     workerName,
     bucketName,
     remote,
+    remotePublishStatus,
     envPublishToken: prereq.envPublishToken,
     localPublishToken,
   };
@@ -1528,6 +1754,10 @@ export async function runDoctor({
   stdout = process.stdout,
   stderr = process.stderr,
   cfRunner,
+  fetchImpl = globalThis.fetch,
+  nodeVersion = process.versions.node,
+  requiredNodeRange,
+  targetSchemaVersion = currentDoSchemaVersion,
 } = {}) {
   const cf = createCfClient({ cwd, env, runner: cfRunner });
   const report = await inspectPreflight({
@@ -1540,6 +1770,10 @@ export async function runDoctor({
     prompter: null,
     stdout,
     lang,
+    fetchImpl,
+    nodeVersion,
+    requiredNodeRange,
+    targetSchemaVersion,
   });
   printPreflightReport(report, stdout, stderr, lang);
   return report.ok ? 0 : 1;
@@ -1633,6 +1867,13 @@ export async function waitForBuildPropagation({
       }
       const workerReady = payload?.workerBuildId === expectedBuildId;
       const publisherReady = payload?.publisherBuildId === expectedBuildId;
+      if (workerReady && publisherReady && payload?.schemaCompatible === false) {
+        const remoteVer = Number.isSafeInteger(payload?.doSchemaVersion) ? payload.doSchemaVersion : "unknown";
+        const targetVer = Number.isSafeInteger(payload?.targetSchemaVersion) ? payload.targetSchemaVersion : currentDoSchemaVersion;
+        writeLine(stderr, cliText(lang, "ready_schema_incompatible", { remote: remoteVer, target: targetVer }));
+        writeLine(stderr, cliText(lang, "ready_schema_incompatible_rem", { remote: remoteVer }));
+        return { ok: false, code: 1, reason: "schema_incompatible" };
+      }
       if (workerReady && publisherReady && nowImpl() <= deadline) {
         return { ok: true, code: 0 };
       }
@@ -1785,13 +2026,33 @@ export async function executePublishRequest({
     return { ok: false, code: 1, status: 422, reason: "invalid_settings" };
   }
 
+  if (response.status === 426) {
+    writeLine(stderr, cliText(lang, "publish_schema_incompatible"));
+    writeLine(stderr, cliText(lang, "publish_schema_incompatible_rem"));
+    return { ok: false, code: 1, status: 426, reason: "schema_incompatible" };
+  }
+
   writeLine(stderr, cliText(lang, "publish_http_error", { status: response.status }));
   writeLine(stderr, cliText(lang, "publish_http_error_rem"));
   return { ok: false, code: 1, status: response.status, reason: "http_error" };
 }
 
-function formatDeployPlan({ account, zone, hostname, workerName, bucketName, r2Action, workerAction, secretAction, lang }) {
-  return [
+function formatDeployPlan({
+  account,
+  zone,
+  hostname,
+  workerName,
+  bucketName,
+  r2Action,
+  workerAction,
+  secretAction,
+  isExistingWorker,
+  remotePublishStatus,
+  version,
+  targetSchemaVersion,
+  lang,
+}) {
+  const lines = [
     cliText(lang, "deploy_plan_heading"),
     cliText(lang, "deploy_plan_account", { name: account.name, id: account.id }),
     cliText(lang, "deploy_plan_domain", { hostname, zone: zone.name }),
@@ -1800,11 +2061,35 @@ function formatDeployPlan({ account, zone, hostname, workerName, bucketName, r2A
     cliText(lang, "deploy_plan_do", { className: durableObjectClassName, instanceName: durableObjectInstanceName }),
     cliText(lang, "deploy_plan_cron", { schedule: workerCronSchedule }),
     cliText(lang, "deploy_plan_secret", { action: secretAction }),
+  ];
+  if (isExistingWorker) {
+    const cloudSummary = remotePublishStatus?.ok
+      ? remotePublishStatus.status.legacyStatus
+        ? cliText(lang, "deploy_plan_cloud_legacy")
+        : cliText(lang, "deploy_plan_cloud_detail", {
+            version: remotePublishStatus.status.rssspoolVersion ?? "unknown",
+            compatibilityDate: remotePublishStatus.status.compatibilityDate ?? "unknown",
+            doSchemaVersion: remotePublishStatus.status.doSchemaVersion,
+          })
+      : cliText(lang, "deploy_plan_cloud_unverified", {
+          detail: formatRemoteStatusFailure(remotePublishStatus, lang),
+        });
+    lines.push(
+      cliText(lang, "deploy_plan_cloud_current", { summary: cloudSummary }),
+      cliText(lang, "deploy_plan_cloud_target", {
+        version,
+        compatibilityDate: workerCompatibilityDate,
+        targetSchemaVersion,
+      })
+    );
+  }
+  lines.push(
     "",
     cliText(lang, "deploy_cost_heading"),
     cliText(lang, "deploy_cost_body"),
-    cliText(lang, "deploy_cost_refs", { urls: pricingUrls.join(" , ") }),
-  ].join("\n");
+    cliText(lang, "deploy_cost_refs", { urls: pricingUrls.join(" , ") })
+  );
+  return lines.join("\n");
 }
 
 async function createTempSecretsFile(cwd, publishToken) {
@@ -1822,7 +2107,27 @@ async function createTempSecretsFile(cwd, publishToken) {
   }
 }
 
-async function runDeployDryRun({ cwd, env, domain, version, lang, cf, stdout, stderr }) {
+async function runDeployDryRun({
+  cwd,
+  env,
+  domain,
+  version,
+  lang,
+  cf,
+  stdout,
+  stderr,
+  nodeVersion = process.versions.node,
+  requiredNodeRange,
+}) {
+  const resolvedNodeRange = requiredNodeRange ?? await readRequiredNodeRange();
+  const nodeCompat = checkNodeVersionCompatibility(nodeVersion, resolvedNodeRange);
+  if (!nodeCompat.ok) {
+    writeLine(stderr, cliText(lang, "check_node_incompatible", nodeCompat));
+    writeLine(stderr, cliText(lang, "doctor_next_step", {
+      remediation: cliText(lang, "check_node_rem", { required: nodeCompat.required }),
+    }));
+    return 1;
+  }
   let projectInputs;
   try {
     projectInputs = await loadValidatedProjectInputs(cwd);
@@ -1882,6 +2187,7 @@ export async function runDeploy({
   domain,
   yes = false,
   dryRun = false,
+  allowSchemaUpgrade = false,
   rotatePublishToken = false,
   version = "1.0.0",
   lang = defaultLanguage,
@@ -1894,12 +2200,15 @@ export async function runDeploy({
   readinessIntervalMs = defaultReadinessIntervalMs,
   sleepImpl = defaultSleep,
   nowImpl = Date.now,
+  nodeVersion = process.versions.node,
+  requiredNodeRange,
+  targetSchemaVersion = currentDoSchemaVersion,
 } = {}) {
   const cf = createCfClient({ cwd, env, runner: cfRunner });
   const interactive = Boolean(stdin?.isTTY && stdout?.isTTY && !env.CI);
 
   if (dryRun) {
-    return runDeployDryRun({ cwd, env, domain, version, lang, cf, stdout, stderr });
+    return runDeployDryRun({ cwd, env, domain, version, lang, cf, stdout, stderr, nodeVersion, requiredNodeRange });
   }
 
   const prompter = interactive ? createPrompter(stdin, stdout, lang) : null;
@@ -1915,6 +2224,10 @@ export async function runDeploy({
       prompter,
       stdout,
       lang,
+      fetchImpl,
+      nodeVersion,
+      requiredNodeRange,
+      targetSchemaVersion,
     });
   } catch (error) {
     prompter?.close();
@@ -1957,9 +2270,70 @@ export async function runDeploy({
     r2Action,
     workerAction,
     secretAction,
+    isExistingWorker: Boolean(report.remote.worker),
+    remotePublishStatus: report.remotePublishStatus,
+    version,
+    targetSchemaVersion,
     lang,
   }));
   writeLine(stdout, "");
+
+  if (report.remote.worker) {
+    const remoteStatus = report.remotePublishStatus;
+    if (remoteStatus?.ok && remoteStatus.status.doSchemaVersion > targetSchemaVersion) {
+      prompter?.close();
+      writeLine(stderr, cliText(lang, "schema_downgrade_blocked", {
+        remote: remoteStatus.status.doSchemaVersion,
+        target: targetSchemaVersion,
+      }));
+      writeLine(stderr, cliText(lang, "doctor_next_step", {
+        remediation: cliText(lang, "schema_downgrade_blocked_rem", { remote: remoteStatus.status.doSchemaVersion }),
+      }));
+      return 1;
+    }
+
+    const requiresSchemaGate =
+      (remoteStatus?.ok && remoteStatus.status.doSchemaVersion < targetSchemaVersion) ||
+      ((!remoteStatus || !remoteStatus.ok) && targetSchemaVersion > 1);
+
+    if (requiresSchemaGate) {
+      if (remoteStatus?.ok) {
+        writeLine(stderr, cliText(lang, "schema_upgrade_notice", {
+          remote: remoteStatus.status.doSchemaVersion,
+          target: targetSchemaVersion,
+        }));
+      } else {
+        writeLine(stderr, cliText(lang, "schema_upgrade_unverified_notice", {
+          detail: formatRemoteStatusFailure(remoteStatus, lang),
+          target: targetSchemaVersion,
+        }));
+      }
+      if (!allowSchemaUpgrade) {
+        if (!interactive) {
+          prompter?.close();
+          writeLine(stderr, cliText(lang, "schema_upgrade_requires_flag"));
+          return 1;
+        }
+        let schemaApproved = false;
+        try {
+          schemaApproved = await prompter.confirm(cliText(lang, "schema_upgrade_confirm_prompt"));
+        } catch (error) {
+          prompter?.close();
+          writeLine(stderr, formatCliError(error, lang, [], redactText));
+          return 1;
+        }
+        if (!schemaApproved) {
+          prompter?.close();
+          writeLine(stderr, cliText(lang, "schema_upgrade_cancelled"));
+          return 1;
+        }
+      }
+    } else if (remoteStatus && !remoteStatus.ok) {
+      writeLine(stdout, cliText(lang, "remote_status_unverified", {
+        detail: formatRemoteStatusFailure(remoteStatus, lang),
+      }));
+    }
+  }
 
   if (!yes) {
     if (!interactive) {
@@ -2261,4 +2635,423 @@ export async function runSync({
     stderr,
   });
   return result.code;
+}
+
+export async function planProjectScaffoldSync({
+  cwd = process.cwd(),
+  standardScripts,
+  gitignoreLines,
+} = {}) {
+  const pkgPath = join(cwd, "package.json");
+  let rawPkg;
+  try {
+    rawPkg = await readFile(pkgPath, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      throw new AppError("upgrade_package_missing");
+    }
+    throw error;
+  }
+
+  let pkg;
+  try {
+    pkg = JSON.parse(rawPkg);
+  } catch {
+    throw new AppError("upgrade_package_invalid");
+  }
+  if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) {
+    throw new AppError("upgrade_package_invalid");
+  }
+
+  const nextPkg = { ...pkg };
+  const existingDeps = pkg.dependencies && typeof pkg.dependencies === "object" && !Array.isArray(pkg.dependencies)
+    ? { ...pkg.dependencies }
+    : {};
+  const existingScripts = pkg.scripts && typeof pkg.scripts === "object" && !Array.isArray(pkg.scripts)
+    ? { ...pkg.scripts }
+    : {};
+
+  let cfChange = null;
+  if (existingDeps.cf !== recommendedCfRange) {
+    cfChange = { from: typeof existingDeps.cf === "string" ? existingDeps.cf : null, to: recommendedCfRange };
+    existingDeps.cf = recommendedCfRange;
+    nextPkg.dependencies = existingDeps;
+  }
+
+  const addedScripts = [];
+  for (const [name, command] of Object.entries(standardScripts)) {
+    if (!Object.hasOwn(existingScripts, name)) {
+      existingScripts[name] = command;
+      addedScripts.push(name);
+    }
+  }
+  if (addedScripts.length > 0) {
+    nextPkg.scripts = existingScripts;
+  }
+
+  const packageChanged = cfChange !== null || addedScripts.length > 0;
+  const nextPkgContent = packageChanged ? `${JSON.stringify(nextPkg, null, 2)}\n` : null;
+
+  const gitignorePath = join(cwd, ".gitignore");
+  let existingGitignore = "";
+  let gitignoreExists = true;
+  try {
+    existingGitignore = await readFile(gitignorePath, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      gitignoreExists = false;
+    } else {
+      throw error;
+    }
+  }
+  const existingLines = new Set(existingGitignore.split(/\r?\n/).map((line) => line.trim()).filter(Boolean));
+  const addedGitignore = gitignoreLines.filter((line) => !existingLines.has(line));
+  const gitignoreChanged = addedGitignore.length > 0 || !gitignoreExists;
+  let nextGitignoreContent = null;
+  if (gitignoreChanged) {
+    if (!existingGitignore) {
+      nextGitignoreContent = `${addedGitignore.join("\n")}\n`;
+    } else {
+      const prefix = existingGitignore.endsWith("\n") ? existingGitignore : `${existingGitignore}\n`;
+      nextGitignoreContent = `${prefix}${addedGitignore.join("\n")}\n`;
+    }
+  }
+
+  return {
+    pkgPath,
+    packageChanged,
+    cfChange,
+    addedScripts,
+    nextPkgContent,
+    gitignorePath,
+    gitignoreChanged,
+    addedGitignore,
+    nextGitignoreContent,
+    hasChanges: packageChanged || gitignoreChanged,
+  };
+}
+
+async function writeTextFileAtomic(filePath, content) {
+  const dir = dirname(filePath);
+  const tempPath = join(dir, `.rssspool-tmp-${randomUUID()}`);
+  try {
+    await writeFile(tempPath, content, "utf8");
+    await rename(tempPath, filePath);
+  } catch (error) {
+    await rm(tempPath, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+async function runDefaultNpmInstall({ cwd, env }) {
+  const npmExecPath = env?.npm_execpath ?? process.env.npm_execpath;
+  if (typeof npmExecPath === "string" && /\.(?:mjs|cjs|js)$/i.test(npmExecPath)) {
+    await execFileAsync(process.execPath, [npmExecPath, "install"], { cwd, env, shell: false });
+    return;
+  }
+  if (process.platform === "win32") {
+    const comspec = env?.ComSpec ?? process.env.ComSpec ?? "cmd.exe";
+    await execFileAsync(comspec, ["/d", "/s", "/c", "npm.cmd install"], { cwd, env, windowsHide: true });
+    return;
+  }
+  await execFileAsync("npm", ["install"], { cwd, env, shell: false });
+}
+
+export async function runUpgrade({
+  cwd = process.cwd(),
+  env = process.env,
+  domain,
+  yes = false,
+  dryRun = false,
+  allowSchemaUpgrade = false,
+  rotatePublishToken = false,
+  skipDeploy = false,
+  version = "1.0.0",
+  lang = defaultLanguage,
+  stdin = process.stdin,
+  stdout = process.stdout,
+  stderr = process.stderr,
+  cfRunner,
+  npmRunner,
+  fetchImpl = globalThis.fetch,
+  readinessTimeoutMs = defaultReadinessTimeoutMs,
+  readinessIntervalMs = defaultReadinessIntervalMs,
+  sleepImpl = defaultSleep,
+  nowImpl = Date.now,
+  nodeVersion = process.versions.node,
+  requiredNodeRange,
+  targetSchemaVersion = currentDoSchemaVersion,
+  standardScripts,
+  gitignoreLines,
+} = {}) {
+  const resolvedNodeRange = requiredNodeRange ?? await readRequiredNodeRange();
+  const nodeCompat = checkNodeVersionCompatibility(nodeVersion, resolvedNodeRange);
+  if (!nodeCompat.ok) {
+    writeLine(stderr, cliText(lang, "check_node_incompatible", nodeCompat));
+    writeLine(stderr, cliText(lang, "doctor_next_step", {
+      remediation: cliText(lang, "check_node_rem", { required: nodeCompat.required }),
+    }));
+    return 1;
+  }
+
+  let scaffold;
+  try {
+    scaffold = await planProjectScaffoldSync({ cwd, standardScripts, gitignoreLines });
+  } catch (error) {
+    writeLine(stderr, errorDetail(error, lang, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN]));
+    return 1;
+  }
+
+  writeLine(stdout, cliText(lang, "upgrade_heading"));
+  writeLine(stdout, `  [OK  ] ${cliText(lang, "check_node_ok", nodeCompat)}`);
+  if (scaffold.hasChanges) {
+    writeLine(stdout, "");
+    writeLine(stdout, cliText(lang, "upgrade_scaffold_plan"));
+    if (scaffold.cfChange) {
+      writeLine(stdout, cliText(lang, "upgrade_scaffold_cf_change", {
+        from: scaffold.cfChange.from ?? cliText(lang, "upgrade_scaffold_cf_missing"),
+        to: scaffold.cfChange.to,
+      }));
+    }
+    if (scaffold.addedScripts.length > 0) {
+      writeLine(stdout, cliText(lang, "upgrade_scaffold_scripts_add", {
+        scripts: scaffold.addedScripts.join(", "),
+      }));
+    }
+    if (scaffold.addedGitignore.length > 0) {
+      writeLine(stdout, cliText(lang, "upgrade_scaffold_gitignore_add", {
+        entries: scaffold.addedGitignore.join(", "),
+      }));
+    }
+  } else {
+    writeLine(stdout, cliText(lang, "upgrade_scaffold_up_to_date"));
+  }
+
+  const stateRecord = await readDeployState(cwd);
+  if (stateRecord.status === "incomplete") {
+    const reason = cliText(lang, stateRecord.reasonCode);
+    writeLine(stderr, cliText(lang, "check_state_incomplete", {
+      path: `${stateDirectoryName}/${stateFileName}`,
+      reason,
+    }));
+    writeLine(stderr, cliText(lang, "doctor_next_step", {
+      remediation: cliText(lang, "check_state_incomplete_rem"),
+    }));
+    return 1;
+  }
+
+  const isDeployed = stateRecord.status === "valid" && stateRecord.state.workerDeployed === true;
+  const cf = createCfClient({ cwd, env, runner: cfRunner });
+
+  if (dryRun) {
+    if (!isDeployed || skipDeploy) {
+      writeLine(stdout, "");
+      if (skipDeploy) {
+        writeLine(stdout, cliText(lang, "upgrade_skip_deploy_done"));
+      } else {
+        writeLine(stdout, cliText(lang, "upgrade_not_deployed"));
+        writeLine(stdout, cliText(lang, "upgrade_not_deployed_rem"));
+      }
+      writeLine(stdout, cliText(lang, "upgrade_dry_run_complete"));
+      writeLine(stdout, cliText(lang, "upgrade_dry_run_noop"));
+      return 0;
+    }
+
+    const state = stateRecord.state;
+    if (domain !== undefined) {
+      let requestedHost;
+      try {
+        requestedHost = validateHostname(domain);
+      } catch (error) {
+        writeLine(stderr, formatCliError(error, lang, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN], redactText));
+        return 1;
+      }
+      if (requestedHost !== state.hostname) {
+        writeLine(stderr, cliText(lang, "check_domain_mismatch", { recorded: state.hostname, requested: requestedHost }));
+        writeLine(stderr, cliText(lang, "doctor_next_step", {
+          remediation: cliText(lang, "check_domain_mismatch_rem", { recorded: state.hostname, requested: requestedHost }),
+        }));
+        return 1;
+      }
+    }
+    const trusted = await readTrustedTarget(state.projectId, env);
+    if (trusted && !trustedTargetMatchesState(trusted, state)) {
+      writeLine(stderr, cliText(lang, "check_trusted_mismatch"));
+      writeLine(stderr, cliText(lang, "doctor_next_step", {
+        remediation: cliText(lang, "check_trusted_mismatch_rem"),
+      }));
+      return 1;
+    }
+
+    let envPublishToken = null;
+    try {
+      envPublishToken = validateEnvPublishToken(env);
+    } catch (error) {
+      writeLine(stderr, formatCliError(error, lang, [env.CLOUDFLARE_API_TOKEN, env.RSSSPOOL_PUBLISH_TOKEN], redactText));
+      return 1;
+    }
+    const localToken = await readLocalPublishSecret(state, env);
+    const tokenForStatus = envPublishToken ?? localToken;
+    if (tokenForStatus && (!env.CLOUDFLARE_API_TOKEN || tokenForStatus !== env.CLOUDFLARE_API_TOKEN)) {
+      const remoteStatus = await fetchRemotePublishStatus({
+        hostname: state.hostname,
+        token: tokenForStatus,
+        apiToken: env.CLOUDFLARE_API_TOKEN,
+        lang,
+        fetchImpl,
+      });
+      if (remoteStatus.ok) {
+        const st = remoteStatus.status;
+        if (st.doSchemaVersion > targetSchemaVersion) {
+          writeLine(stderr, cliText(lang, "schema_downgrade_blocked", {
+            remote: st.doSchemaVersion,
+            target: targetSchemaVersion,
+          }));
+          writeLine(stderr, cliText(lang, "doctor_next_step", {
+            remediation: cliText(lang, "schema_downgrade_blocked_rem", { remote: st.doSchemaVersion }),
+          }));
+          return 1;
+        }
+        const summary = st.legacyStatus
+          ? cliText(lang, "deploy_plan_cloud_legacy")
+          : cliText(lang, "deploy_plan_cloud_detail", {
+              version: st.rssspoolVersion ?? "unknown",
+              compatibilityDate: st.compatibilityDate ?? "unknown",
+              doSchemaVersion: st.doSchemaVersion,
+            });
+        writeLine(stdout, "");
+        writeLine(stdout, cliText(lang, "deploy_plan_cloud_current", { summary }));
+        writeLine(stdout, cliText(lang, "deploy_plan_cloud_target", {
+          version,
+          compatibilityDate: workerCompatibilityDate,
+          targetSchemaVersion,
+        }));
+        if (st.doSchemaVersion < targetSchemaVersion) {
+          writeLine(stderr, cliText(lang, "schema_upgrade_notice", {
+            remote: st.doSchemaVersion,
+            target: targetSchemaVersion,
+          }));
+        }
+      } else {
+        writeLine(stdout, cliText(lang, "remote_status_unverified", {
+          detail: formatRemoteStatusFailure(remoteStatus, lang),
+        }));
+      }
+    }
+
+    const dryCode = await runDeployDryRun({
+      cwd,
+      env,
+      domain: domain ?? state.hostname,
+      version,
+      lang,
+      cf,
+      stdout,
+      stderr,
+      nodeVersion,
+      requiredNodeRange: resolvedNodeRange,
+    });
+    if (dryCode !== 0) return dryCode;
+    writeLine(stdout, cliText(lang, "upgrade_dry_run_complete"));
+    writeLine(stdout, cliText(lang, "upgrade_dry_run_noop"));
+    return 0;
+  }
+
+  if (scaffold.packageChanged) {
+    await writeTextFileAtomic(scaffold.pkgPath, scaffold.nextPkgContent);
+  }
+  if (scaffold.gitignoreChanged) {
+    await writeTextFileAtomic(scaffold.gitignorePath, scaffold.nextGitignoreContent);
+  }
+  if (scaffold.hasChanges) {
+    writeLine(stdout, cliText(lang, "upgrade_scaffold_applied"));
+  }
+
+  const interactive = Boolean(stdin?.isTTY && stdout?.isTTY && !env.CI);
+  let cfReady = false;
+  try {
+    await cf.checkInstalled();
+    cfReady = true;
+  } catch (error) {
+    if (!(error instanceof CfMissingError || error instanceof CfIncompatibleError)) {
+      writeLine(stderr, errorDetail(error, lang));
+      return 1;
+    }
+    writeLine(stderr, formatCliError(error, lang, [], redactText));
+  }
+
+  if (!cfReady) {
+    let runInstall = false;
+    if (interactive) {
+      if (yes) {
+        runInstall = true;
+      } else {
+        const prompter = createPrompter(stdin, stdout, lang);
+        try {
+          runInstall = await prompter.confirm(cliText(lang, "upgrade_npm_install_prompt", { range: recommendedCfRange }));
+        } catch (error) {
+          writeLine(stderr, formatCliError(error, lang, [], redactText));
+          return 1;
+        } finally {
+          prompter.close();
+        }
+      }
+    }
+
+    if (!runInstall) {
+      writeLine(stderr, cliText(lang, "upgrade_npm_install_required", { range: recommendedCfRange }));
+      return 1;
+    }
+
+    writeLine(stdout, cliText(lang, "upgrade_npm_install_running"));
+    try {
+      const executeInstall = npmRunner ?? runDefaultNpmInstall;
+      await executeInstall({ cwd, env });
+    } catch {
+      writeLine(stderr, cliText(lang, "upgrade_npm_install_failed"));
+      return 1;
+    }
+
+    try {
+      await cf.checkInstalled();
+    } catch (error) {
+      writeLine(stderr, errorDetail(error, lang));
+      return 1;
+    }
+  }
+
+  if (skipDeploy) {
+    writeLine(stdout, cliText(lang, "upgrade_skip_deploy_done"));
+    return 0;
+  }
+
+  if (!isDeployed) {
+    writeLine(stdout, cliText(lang, "upgrade_not_deployed"));
+    writeLine(stdout, cliText(lang, "upgrade_not_deployed_rem"));
+    return 0;
+  }
+
+  return runDeploy({
+    cwd,
+    env,
+    domain,
+    yes,
+    dryRun: false,
+    allowSchemaUpgrade,
+    rotatePublishToken,
+    version,
+    lang,
+    stdin,
+    stdout,
+    stderr,
+    cfRunner,
+    fetchImpl,
+    readinessTimeoutMs,
+    readinessIntervalMs,
+    sleepImpl,
+    nowImpl,
+    nodeVersion,
+    requiredNodeRange: resolvedNodeRange,
+    targetSchemaVersion,
+  });
 }

@@ -4,7 +4,14 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Miniflare } from "miniflare";
-import { redactText, resolveLocalCf } from "../src/cloudflare.js";
+import {
+  checkCfVersionCompatibility,
+  checkNodeVersionCompatibility,
+  parseSemver,
+  recommendedCfRange,
+  redactText,
+  resolveLocalCf,
+} from "../src/cloudflare.js";
 import { runCli } from "../src/commands.js";
 import {
   deriveResourceNames,
@@ -15,7 +22,7 @@ import {
   validateHostname,
   waitForBuildPropagation,
 } from "../src/deploy.js";
-import { buildWorkerBundle, loadValidatedProjectInputs } from "../src/worker-build.js";
+import { buildWorkerBundle, loadValidatedProjectInputs, workerCompatibilityDate } from "../src/worker-build.js";
 import { createCapture, createTtyPair, startTestServer } from "./helpers.js";
 
 async function setupProject(t, { rss = "https://example.com/feed.xml", config = {}, css = "" } = {}) {
@@ -418,14 +425,20 @@ test("buildWorkerBundle は node_modules を書き換えずに設定と CSS を�
     try {
       const unauthStatus = await mf.dispatchFetch("https://podcast.example.com/publish", { method: "GET" });
       assert.equal(unauthStatus.status, 404);
-      assert.ok(!(await unauthStatus.text()).includes(bundle.buildId));
+      const unauthBody = await unauthStatus.text();
+      assert.ok(!unauthBody.includes(bundle.buildId));
+      assert.ok(!unauthBody.includes("doSchemaVersion"));
+      assert.ok(!unauthBody.includes(workerCompatibilityDate));
 
       const wrongAuthStatus = await mf.dispatchFetch("https://podcast.example.com/publish", {
         method: "GET",
         headers: { authorization: "Bearer wrong-token" },
       });
       assert.equal(wrongAuthStatus.status, 401);
-      assert.ok(!(await wrongAuthStatus.text()).includes(bundle.buildId));
+      const wrongAuthBody = await wrongAuthStatus.text();
+      assert.ok(!wrongAuthBody.includes(bundle.buildId));
+      assert.ok(!wrongAuthBody.includes("doSchemaVersion"));
+      assert.ok(!wrongAuthBody.includes(workerCompatibilityDate));
 
       const authStatus = await mf.dispatchFetch("https://podcast.example.com/publish", {
         method: "GET",
@@ -435,6 +448,12 @@ test("buildWorkerBundle は node_modules を書き換えずに設定と CSS を�
       assert.deepEqual(await authStatus.json(), {
         workerBuildId: bundle.buildId,
         publisherBuildId: bundle.buildId,
+        rssspoolVersion: "1.0.0",
+        compatibilityDate: workerCompatibilityDate,
+        doSchemaVersion: 1,
+        targetSchemaVersion: 1,
+        r2Format: 2,
+        schemaCompatible: true,
       });
 
       const homeBeforePublish = await mf.dispatchFetch("https://podcast.example.com/");
@@ -2099,7 +2118,7 @@ test("deploy は伝播中の旧 Worker・旧 DO・旧シークレットに対し
       },
     });
     assert.notEqual(code, 0);
-    assert.equal(getCalls, 1);
+    assert.equal(getCalls, 2);
     assert.equal(postCalls, 0);
     assert.match(err.text(), /redirect/i);
   }
@@ -2419,4 +2438,762 @@ test("redactText・resolveLocalCf・正規化済み siteUrl 比較・publish タ
   assert.equal(pollRes.ok, false);
   assert.equal(pollRes.reason, "auth_rejected");
   assert.deepEqual(cancelled, [404, 401, 500, 403]);
+});
+
+test("cf バージョン比較は 1.4.x のパッチ更新を許容し、対応レンジ外は実行せず拒否する", async (t) => {
+  assert.deepEqual(parseSemver("1.4.0"), { major: 1, minor: 4, patch: 0, prerelease: null });
+  assert.deepEqual(parseSemver("v1.4.7"), { major: 1, minor: 4, patch: 7, prerelease: null });
+  assert.deepEqual(parseSemver("1.4.0-rc.1"), { major: 1, minor: 4, patch: 0, prerelease: "rc.1" });
+  assert.equal(parseSemver("01.4.0"), null);
+  assert.equal(parseSemver("1.4"), null);
+  assert.equal(parseSemver(""), null);
+
+  assert.equal(recommendedCfRange, "~1.4.0");
+  assert.equal(checkCfVersionCompatibility("1.4.0").ok, true);
+  assert.equal(checkCfVersionCompatibility("1.4.9").ok, true);
+  assert.equal(checkCfVersionCompatibility("1.4.25").ok, true);
+  for (const bad of ["1.3.9", "1.5.0", "2.0.0", "1.4.0-beta.1", "invalid", ""]) {
+    assert.equal(checkCfVersionCompatibility(bad).ok, false, bad);
+  }
+
+  assert.equal(checkNodeVersionCompatibility("24.0.0", ">=24").ok, true);
+  assert.equal(checkNodeVersionCompatibility("25.1.0", ">=24").ok, true);
+  assert.equal(checkNodeVersionCompatibility("23.9.9", ">=24").ok, false);
+  assert.equal(checkNodeVersionCompatibility("24.1.0", ">=24.2.0").ok, false);
+  assert.equal(checkNodeVersionCompatibility("24.2.0", ">=24.2.0").ok, true);
+
+  const { root, projectDir, secretDir } = await setupProject(t);
+  const env = {
+    CLOUDFLARE_API_TOKEN: "cf-secret-api-token-range-test",
+    CLOUDFLARE_ACCOUNT_ID: "acc-1",
+    RSSSPOOL_SECRET_DIR: secretDir,
+    CI: "1",
+  };
+
+  {
+    const mock = createMockCloudflare({
+      rawOverrides: {
+        "--version": { code: 0, stdout: "1.4.12\n", stderr: "" },
+      },
+    });
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["doctor", "--domain", "podcast.example.com"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.equal(code, 0, err.text());
+    assert.match(out.text(), /v1\.4\.12/);
+    assert.match(out.text(), /~1\.4\.0/);
+  }
+
+  {
+    const mock = createMockCloudflare({
+      rawOverrides: {
+        "--version": { code: 0, stdout: "1.5.0\n", stderr: "" },
+      },
+    });
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["doctor", "--domain", "podcast.example.com"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.notEqual(code, 0);
+    assert.match(err.text(), /1\.5\.0/);
+    assert.match(err.text(), /~1\.4\.0/);
+    assert.match(err.text(), /npm install cf@~1\.4\.0/);
+    assert.ok(!mock.state.calls.some((c) => c.args[0] === "auth"));
+  }
+
+  {
+    const cfPkgDir = join(projectDir, "node_modules", "cf");
+    const cfBinDir = join(cfPkgDir, "bin");
+    const ranMarker = join(root, "incompatible-cf-ran");
+    await mkdir(cfBinDir, { recursive: true });
+    await writeFile(join(cfPkgDir, "package.json"), JSON.stringify({ name: "cf", version: "2.0.0", bin: { cf: "./bin/cf" } }));
+    await writeFile(join(cfBinDir, "cf"), `#!/bin/sh\ntouch "${ranMarker}"\necho "2.0.0"\n`, { mode: 0o755 });
+    await chmod(join(cfBinDir, "cf"), 0o755);
+
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--dry-run", "--domain", "podcast.example.com"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+    });
+    assert.notEqual(code, 0);
+    assert.match(err.text(), /2\.0\.0/);
+    assert.match(err.text(), /~1\.4\.0/);
+    assert.ok(!(await readdir(root)).includes("incompatible-cf-ran"));
+  }
+});
+
+test("doctor は毎回 GET /publish からクラウド実状態を取得して表示し、deploy.json に版をキャッシュしない", async (t) => {
+  const { projectDir, secretDir } = await setupProject(t);
+  const apiToken = "cf-secret-api-token-doctor-status";
+  const env = {
+    CLOUDFLARE_API_TOKEN: apiToken,
+    CLOUDFLARE_ACCOUNT_ID: "acc-1",
+    RSSSPOOL_SECRET_DIR: secretDir,
+    CI: "1",
+  };
+
+  {
+    let fetchCalled = false;
+    const mock = createMockCloudflare();
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["doctor", "--domain", "podcast.example.com"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      fetchImpl: async () => {
+        fetchCalled = true;
+        return new Response("{}", { status: 200 });
+      },
+    });
+    assert.equal(code, 0, err.text());
+    assert.equal(fetchCalled, false);
+    assert.match(out.text(), /Node\.js v/);
+  }
+
+  {
+    const mock = createMockCloudflare();
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["doctor", "--domain", "podcast.example.com"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      nodeVersion: "22.14.0",
+    });
+    assert.notEqual(code, 0);
+    assert.match(err.text(), /Node\.js v22\.14\.0/);
+    assert.match(err.text(), />=24/);
+  }
+
+  const mock = createMockCloudflare();
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      fetchImpl: createReadyPublishFetch(mock),
+    });
+    assert.equal(code, 0, err.text());
+  }
+
+  const rawDeployJson = JSON.parse(await readFile(join(projectDir, ".rssspool-state", "deploy.json"), "utf8"));
+  assert.equal("compatibilityDate" in rawDeployJson, false);
+  assert.equal("doSchemaVersion" in rawDeployJson, false);
+
+  {
+    let getCalls = 0;
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["doctor"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      fetchImpl: async (url, init) => {
+        getCalls++;
+        assert.equal(url, "https://podcast.example.com/publish");
+        assert.equal(init.method, "GET");
+        return new Response(JSON.stringify({
+          workerBuildId: mock.state.lastBuildId,
+          publisherBuildId: mock.state.lastBuildId,
+          rssspoolVersion: "1.1.0",
+          compatibilityDate: "2026-12-28",
+          doSchemaVersion: 1,
+          targetSchemaVersion: 1,
+          r2Format: 2,
+          schemaCompatible: true,
+        }), { status: 200 });
+      },
+    });
+    assert.equal(code, 0, err.text());
+    assert.equal(getCalls, 1);
+    assert.match(out.text(), /RssSpool 1\.1\.0/);
+    assert.match(out.text(), /2026-12-28/);
+    assert.match(out.text(), /DO schema v1/);
+  }
+
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["doctor"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      fetchImpl: async () => new Response(JSON.stringify({
+        workerBuildId: mock.state.lastBuildId,
+        publisherBuildId: mock.state.lastBuildId,
+      }), { status: 200 }),
+    });
+    assert.equal(code, 0, err.text());
+    assert.match(out.text(), /v1\.0\.0 legacy Worker/);
+    assert.match(out.text(), /DO schema v1/);
+  }
+
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["doctor"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      fetchImpl: async () => new Response(JSON.stringify({
+        workerBuildId: mock.state.lastBuildId,
+        publisherBuildId: mock.state.lastBuildId,
+        rssspoolVersion: "2.0.0",
+        compatibilityDate: "2027-01-01",
+        doSchemaVersion: 2,
+        targetSchemaVersion: 2,
+        r2Format: 2,
+        schemaCompatible: true,
+      }), { status: 200 }),
+    });
+    assert.notEqual(code, 0);
+    assert.match(err.text(), /Downgrade rejected/);
+    assert.match(err.text(), /v2/);
+  }
+
+  {
+    const storedSecret = await readLocalPublishSecret((await readDeployState(projectDir)).state, env);
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["doctor"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      fetchImpl: async () => new Response("unauthorized", { status: 401 }),
+    });
+    assert.equal(code, 0, err.text());
+    assert.match(out.text(), /Could not verify current cloud runtime status/);
+    assert.ok(!(out.text() + err.text()).includes(storedSecret));
+    assert.ok(!(out.text() + err.text()).includes(apiToken));
+  }
+});
+
+test("deploy はアップロード前のダウングレード拒否・不可逆スキーマ移行ゲート・未確認時安全側確認・伝播時非互換検知を行う", async (t) => {
+  const { projectDir, secretDir } = await setupProject(t);
+  const env = {
+    CLOUDFLARE_API_TOKEN: "cf-secret-api-token-schema-gate",
+    CLOUDFLARE_ACCOUNT_ID: "acc-1",
+    RSSSPOOL_SECRET_DIR: secretDir,
+    CI: "1",
+  };
+  const mock = createMockCloudflare();
+
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      fetchImpl: createReadyPublishFetch(mock),
+    });
+    assert.equal(code, 0, err.text());
+  }
+
+  const countDeploys = () => mock.state.calls.filter((c) => c.args[0] === "deploy").length;
+
+  {
+    const before = countDeploys();
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes", "--allow-schema-upgrade"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      targetSchemaVersion: 1,
+      fetchImpl: async () => new Response(JSON.stringify({
+        workerBuildId: mock.state.lastBuildId,
+        publisherBuildId: mock.state.lastBuildId,
+        rssspoolVersion: "2.0.0",
+        compatibilityDate: "2027-01-01",
+        doSchemaVersion: 2,
+        targetSchemaVersion: 2,
+        r2Format: 2,
+        schemaCompatible: true,
+      }), { status: 200 }),
+    });
+    assert.notEqual(code, 0);
+    assert.equal(countDeploys(), before);
+    assert.match(err.text(), /Downgrade rejected/);
+    assert.match(err.text(), /Reverse migrations are not supported/);
+  }
+
+  {
+    const before = countDeploys();
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      targetSchemaVersion: 2,
+      fetchImpl: async () => new Response(JSON.stringify({
+        workerBuildId: mock.state.lastBuildId,
+        publisherBuildId: mock.state.lastBuildId,
+        rssspoolVersion: "1.1.0",
+        compatibilityDate: "2026-12-28",
+        doSchemaVersion: 1,
+        targetSchemaVersion: 1,
+        r2Format: 2,
+        schemaCompatible: true,
+      }), { status: 200 }),
+    });
+    assert.notEqual(code, 0);
+    assert.equal(countDeploys(), before);
+    assert.match(err.text(), /irreversibly upgrade/i);
+    assert.match(err.text(), /--allow-schema-upgrade/);
+  }
+
+  {
+    const before = countDeploys();
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes", "--allow-schema-upgrade"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      targetSchemaVersion: 2,
+      fetchImpl: createReadyPublishFetch(mock),
+    });
+    assert.equal(code, 0, err.text());
+    assert.equal(countDeploys(), before + 1);
+  }
+
+  {
+    const before = countDeploys();
+    const tty = createTtyPair(["no"]);
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com"], {
+      cwd: projectDir,
+      env: { RSSSPOOL_SECRET_DIR: secretDir },
+      stdin: tty.stdin,
+      stdout: tty.stdout,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      targetSchemaVersion: 2,
+      fetchImpl: async () => new Response(JSON.stringify({
+        workerBuildId: mock.state.lastBuildId,
+        publisherBuildId: mock.state.lastBuildId,
+        doSchemaVersion: 1,
+        targetSchemaVersion: 1,
+        schemaCompatible: true,
+      }), { status: 200 }),
+    });
+    assert.notEqual(code, 0);
+    assert.equal(countDeploys(), before);
+    assert.match(err.text(), /cancelled before schema upgrade/i);
+  }
+
+  {
+    const before = countDeploys();
+    const tty = createTtyPair(["yes", "yes"]);
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com"], {
+      cwd: projectDir,
+      env: { RSSSPOOL_SECRET_DIR: secretDir },
+      stdin: tty.stdin,
+      stdout: tty.stdout,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      targetSchemaVersion: 2,
+      fetchImpl: createReadyPublishFetch(mock),
+    });
+    assert.equal(code, 0, err.text());
+    assert.equal(countDeploys(), before + 1);
+  }
+
+  {
+    const before = countDeploys();
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      targetSchemaVersion: 2,
+      fetchImpl: async () => {
+        throw new Error("connection refused");
+      },
+    });
+    assert.notEqual(code, 0);
+    assert.equal(countDeploys(), before);
+    assert.match(err.text(), /Could not verify the cloud Durable Object SQLite schema/i);
+    assert.match(err.text(), /--allow-schema-upgrade/);
+  }
+
+  {
+    const before = countDeploys();
+    const out = createCapture();
+    const err = createCapture();
+    let stage = 0;
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      targetSchemaVersion: 1,
+      fetchImpl: async (url, init = {}) => {
+        stage++;
+        if (stage === 1) throw new Error("temporary offline");
+        return createReadyPublishFetch(mock)(url, init);
+      },
+    });
+    assert.equal(code, 0, err.text());
+    assert.equal(countDeploys(), before + 1);
+    assert.match(out.text(), /Could not verify current cloud runtime status/);
+  }
+
+  {
+    let getCalls = 0;
+    const out = createCapture();
+    const err = createCapture();
+    const readiness = await waitForBuildPropagation({
+      hostname: "podcast.example.com",
+      token: "publish-token-secret-123456",
+      expectedBuildId: "new-build-id",
+      timeoutMs: 10_000,
+      intervalMs: 500,
+      fetchImpl: async () => {
+        getCalls++;
+        return new Response(JSON.stringify({
+          workerBuildId: "new-build-id",
+          publisherBuildId: "new-build-id",
+          doSchemaVersion: 3,
+          targetSchemaVersion: 1,
+          schemaCompatible: false,
+        }), { status: 200 });
+      },
+      stdout: out.stream,
+      stderr: err.stream,
+    });
+    assert.equal(readiness.ok, false);
+    assert.equal(readiness.reason, "schema_incompatible");
+    assert.equal(getCalls, 1);
+    assert.match(err.text(), /incompatible Durable Object schema/);
+  }
+
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const pubRes = await executePublishRequest({
+      hostname: "podcast.example.com",
+      token: "publish-token-secret-123456",
+      fetchImpl: async () => new Response("schema mismatch", { status: 426 }),
+      stdout: out.stream,
+      stderr: err.stream,
+    });
+    assert.equal(pubRes.ok, false);
+    assert.equal(pubRes.status, 426);
+    assert.equal(pubRes.reason, "schema_incompatible");
+    assert.match(err.text(), /HTTP 426/);
+    assert.match(err.text(), /npm run upgrade/);
+  }
+});
+
+test("rssspool upgrade は Node 要件検査・足場非破壊同期・dry-run 無変更・未デプロイ停止・再デプロイ・英日出力と秘密保護を行う", async (t) => {
+  const { projectDir, secretDir } = await setupProject(t, {
+    config: { title: "Upgrade Show", accentColor: "#245abc" },
+    css: "body { line-height: 1.7; }\n",
+  });
+  await writeFile(join(projectDir, "redirects.txt"), "/legacy.html -> /\n", "utf8");
+  const apiToken = "cf-secret-api-token-upgrade-test";
+  const env = {
+    CLOUDFLARE_API_TOKEN: apiToken,
+    CLOUDFLARE_ACCOUNT_ID: "acc-1",
+    RSSSPOOL_SECRET_DIR: secretDir,
+    CI: "1",
+  };
+
+  const legacyPackageJson = `${JSON.stringify({
+    name: "show",
+    private: true,
+    author: "Keep Author",
+    scripts: {
+      preview: "rssspool preview --lang ja",
+      doctor: "rssspool doctor",
+      deploy: "rssspool deploy",
+      sync: "rssspool sync",
+      customCheck: "echo custom",
+    },
+    dependencies: {
+      cf: "1.4.0",
+      rssspool: "1.0.0",
+    },
+    devDependencies: {
+      prettier: "3.0.0",
+    },
+  }, null, 2)}\n`;
+  const legacyGitignore = "# user notes\nmy-scratch/\nnode_modules/\n/dist/\n";
+  await writeFile(join(projectDir, "package.json"), legacyPackageJson, "utf8");
+  await writeFile(join(projectDir, ".gitignore"), legacyGitignore, "utf8");
+
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["upgrade", "--lang", "ja"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      nodeVersion: "22.12.0",
+    });
+    assert.notEqual(code, 0);
+    assert.match(err.text(), /Node\.js v22\.12\.0/);
+    assert.match(err.text(), />=24/);
+    assert.equal(await readFile(join(projectDir, "package.json"), "utf8"), legacyPackageJson);
+    assert.equal(await readFile(join(projectDir, ".gitignore"), "utf8"), legacyGitignore);
+  }
+
+  {
+    const mock = createMockCloudflare();
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["upgrade", "--dry-run"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.equal(code, 0, err.text());
+    assert.match(out.text(), /dependencies\.cf 1\.4\.0 -> ~1\.4\.0/);
+    assert.match(out.text(), /add scripts upgrade/);
+    assert.match(out.text(), /No local files or Cloudflare resources were modified/);
+    assert.equal(await readFile(join(projectDir, "package.json"), "utf8"), legacyPackageJson);
+    assert.equal(await readFile(join(projectDir, ".gitignore"), "utf8"), legacyGitignore);
+    assert.equal(mock.state.calls.length, 0);
+  }
+
+  {
+    const mock = createMockCloudflare();
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["upgrade"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.equal(code, 0, err.text());
+    assert.match(out.text(), /No deployed Cloudflare site is recorded/);
+    assert.match(out.text(), /npm run deploy/);
+    assert.ok(!mock.state.calls.some((c) => c.args[0] === "deploy"));
+
+    const updatedPkg = JSON.parse(await readFile(join(projectDir, "package.json"), "utf8"));
+    assert.equal(updatedPkg.author, "Keep Author");
+    assert.equal(updatedPkg.dependencies.cf, "~1.4.0");
+    assert.equal(updatedPkg.dependencies.rssspool, "1.0.0");
+    assert.deepEqual(updatedPkg.devDependencies, { prettier: "3.0.0" });
+    assert.equal(updatedPkg.scripts.preview, "rssspool preview --lang ja");
+    assert.equal(updatedPkg.scripts.customCheck, "echo custom");
+    assert.equal(updatedPkg.scripts.upgrade, "rssspool upgrade");
+
+    const updatedIgnore = await readFile(join(projectDir, ".gitignore"), "utf8");
+    assert.match(updatedIgnore, /^# user notes\nmy-scratch\/\n/);
+    assert.match(updatedIgnore, /\/\.rssspool\//);
+    assert.match(updatedIgnore, /\/\.rssspool-\*\//);
+    assert.match(updatedIgnore, /\/\.env\*/);
+    assert.equal(await readFile(join(projectDir, "redirects.txt"), "utf8"), "/legacy.html -> /\n");
+    assert.equal(await readFile(join(projectDir, "custom.css"), "utf8"), "body { line-height: 1.7; }\n");
+  }
+
+  const mock = createMockCloudflare();
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["deploy", "--domain", "podcast.example.com", "--yes"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      fetchImpl: createReadyPublishFetch(mock),
+    });
+    assert.equal(code, 0, err.text());
+  }
+
+  await writeFile(join(projectDir, "package.json"), legacyPackageJson, "utf8");
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const deployBefore = mock.state.calls.filter((c) => c.args[0] === "deploy" && !c.args.includes("--dry-run")).length;
+    const code = await runCli(["upgrade", "--dry-run"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      fetchImpl: async () => new Response(JSON.stringify({
+        workerBuildId: mock.state.lastBuildId,
+        publisherBuildId: mock.state.lastBuildId,
+      }), { status: 200 }),
+    });
+    assert.equal(code, 0, err.text());
+    assert.match(out.text(), /v1\.0\.0 legacy Worker/);
+    assert.match(out.text(), /Dry-run upgrade check completed/);
+    assert.equal(await readFile(join(projectDir, "package.json"), "utf8"), legacyPackageJson);
+    assert.equal(
+      mock.state.calls.filter((c) => c.args[0] === "deploy" && !c.args.includes("--dry-run")).length,
+      deployBefore
+    );
+  }
+
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["upgrade", "--dry-run"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      fetchImpl: async () => new Response(JSON.stringify({
+        workerBuildId: mock.state.lastBuildId,
+        publisherBuildId: mock.state.lastBuildId,
+        doSchemaVersion: 2,
+        targetSchemaVersion: 2,
+        schemaCompatible: true,
+      }), { status: 200 }),
+    });
+    assert.notEqual(code, 0);
+    assert.match(err.text(), /Downgrade rejected/);
+  }
+
+  {
+    const out = createCapture();
+    const err = createCapture();
+    const deployBefore = mock.state.calls.filter((c) => c.args[0] === "deploy").length;
+    const code = await runCli(["upgrade", "--skip-deploy", "--lang", "ja"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+    });
+    assert.equal(code, 0, err.text());
+    assert.match(out.text(), /Cloudflare デプロイは省略/);
+    assert.equal(mock.state.calls.filter((c) => c.args[0] === "deploy").length, deployBefore);
+    assert.equal(JSON.parse(await readFile(join(projectDir, "package.json"), "utf8")).dependencies.cf, "~1.4.0");
+  }
+
+  {
+    const storedSecret = await readLocalPublishSecret((await readDeployState(projectDir)).state, env);
+    const out = createCapture();
+    const err = createCapture();
+    const code = await runCli(["upgrade", "--yes", "--lang", "ja"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      fetchImpl: createReadyPublishFetch(mock),
+    });
+    assert.equal(code, 0, err.text());
+    assert.match(out.text(), /RssSpool プロジェクトアップグレード/);
+    assert.match(out.text(), /公開が完了しました/);
+    assert.ok(!(out.text() + err.text()).includes(apiToken));
+    assert.ok(!(out.text() + err.text()).includes(storedSecret));
+  }
+
+  {
+    let installedVersion = "1.5.0";
+    let npmInstallCalls = 0;
+    const compatMock = createMockCloudflare({
+      rawOverrides: {
+        "--version": () => ({ code: 0, stdout: `${installedVersion}\n`, stderr: "" }),
+      },
+    });
+    const out = createCapture();
+    const err = createCapture();
+    const nonInteractiveFail = await runCli(["upgrade", "--skip-deploy"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: compatMock.runner,
+    });
+    assert.notEqual(nonInteractiveFail, 0);
+    assert.match(err.text(), /1\.5\.0/);
+    assert.match(err.text(), /npm install/);
+
+    const tty = createTtyPair(["yes"]);
+    const err2 = createCapture();
+    const interactiveOk = await runCli(["upgrade", "--skip-deploy"], {
+      cwd: projectDir,
+      env: { RSSSPOOL_SECRET_DIR: secretDir },
+      stdin: tty.stdin,
+      stdout: tty.stdout,
+      stderr: err2.stream,
+      cfRunner: compatMock.runner,
+      npmRunner: async () => {
+        npmInstallCalls++;
+        installedVersion = "1.4.3";
+      },
+    });
+    assert.equal(interactiveOk, 0, err2.text());
+    assert.equal(npmInstallCalls, 1);
+  }
+
+  {
+    let fetchCalls = 0;
+    const out = createCapture();
+    const err = createCapture();
+    const mismatchCode = await runCli(["upgrade", "--dry-run", "--domain", "other.example.com"], {
+      cwd: projectDir,
+      env,
+      stdout: out.stream,
+      stderr: err.stream,
+      cfRunner: mock.runner,
+      fetchImpl: async () => {
+        fetchCalls++;
+        return new Response("{}", { status: 200 });
+      },
+    });
+    assert.notEqual(mismatchCode, 0);
+    assert.equal(fetchCalls, 0);
+    assert.match(err.text(), /mismatch/i);
+  }
 });

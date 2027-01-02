@@ -3,8 +3,8 @@ import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { pinnedCfVersion, redactText } from "./cloudflare.js";
-import { runDeploy, runDoctor, runSync } from "./deploy.js";
+import { recommendedCfRange, redactText } from "./cloudflare.js";
+import { runDeploy, runDoctor, runSync, runUpgrade } from "./deploy.js";
 import { generateSite, validateRssUrl } from "./generate.js";
 import {
   AppError,
@@ -22,9 +22,18 @@ const helpKeyMap = {
   doctor: "help_doctor",
   deploy: "help_deploy",
   sync: "help_sync",
+  upgrade: "help_upgrade",
 };
 
-const projectGitignore = [
+export const standardProjectScripts = Object.freeze({
+  preview: "rssspool preview",
+  doctor: "rssspool doctor",
+  deploy: "rssspool deploy",
+  sync: "rssspool sync",
+  upgrade: "rssspool upgrade",
+});
+
+export const projectGitignoreLines = Object.freeze([
   "node_modules/",
   "/dist/",
   "/.rssspool/",
@@ -33,8 +42,9 @@ const projectGitignore = [
   ".cloudflare/",
   "/.dev.vars*",
   "/.env*",
-  "",
-].join("\n");
+]);
+
+const projectGitignore = `${projectGitignoreLines.join("\n")}\n`;
 
 function writeLine(stream, text) {
   stream.write(`${text}\n`);
@@ -193,14 +203,9 @@ export async function initProject(
       `${JSON.stringify({
         name: packageNameFromDirectory(targetDir),
         private: true,
-        scripts: {
-          preview: "rssspool preview",
-          doctor: "rssspool doctor",
-          deploy: "rssspool deploy",
-          sync: "rssspool sync",
-        },
+        scripts: { ...standardProjectScripts },
         dependencies: {
-          cf: pinnedCfVersion,
+          cf: recommendedCfRange,
           rssspool: version,
         },
       }, null, 2)}\n`,
@@ -306,15 +311,47 @@ async function handlePreviewCommand(rest, { cwd, stdout, stderr, lang }) {
   return 0;
 }
 
-async function handleDoctorCommand(rest, { cwd, env, stdin, stdout, stderr, lang, cfRunner }) {
+async function handleDoctorCommand(
+  rest,
+  { cwd, env, stdin, stdout, stderr, lang, cfRunner, fetchImpl, nodeVersion, requiredNodeRange, targetSchemaVersion }
+) {
   const parsed = parseSubcommand(rest, { domain: { type: "string" } }, "help_doctor", { lang, stdout, stderr });
   if (parsed.done) return parsed.code;
-  return runDoctor({ cwd, env, domain: parsed.values.domain, lang, stdin, stdout, stderr, cfRunner });
+  return runDoctor({
+    cwd,
+    env,
+    domain: parsed.values.domain,
+    lang,
+    stdin,
+    stdout,
+    stderr,
+    cfRunner,
+    fetchImpl,
+    ...(nodeVersion !== undefined ? { nodeVersion } : {}),
+    ...(requiredNodeRange !== undefined ? { requiredNodeRange } : {}),
+    ...(targetSchemaVersion !== undefined ? { targetSchemaVersion } : {}),
+  });
 }
 
 async function handleDeployCommand(
   rest,
-  { cwd, env, stdin, stdout, stderr, lang, cfRunner, fetchImpl, readinessTimeoutMs, readinessIntervalMs, sleepImpl, nowImpl }
+  {
+    cwd,
+    env,
+    stdin,
+    stdout,
+    stderr,
+    lang,
+    cfRunner,
+    fetchImpl,
+    readinessTimeoutMs,
+    readinessIntervalMs,
+    sleepImpl,
+    nowImpl,
+    nodeVersion,
+    requiredNodeRange,
+    targetSchemaVersion,
+  }
 ) {
   const parsed = parseSubcommand(
     rest,
@@ -322,6 +359,7 @@ async function handleDeployCommand(
       domain: { type: "string" },
       yes: { type: "boolean" },
       "dry-run": { type: "boolean" },
+      "allow-schema-upgrade": { type: "boolean" },
       "rotate-publish-token": { type: "boolean" },
     },
     "help_deploy",
@@ -335,6 +373,7 @@ async function handleDeployCommand(
     domain: parsed.values.domain,
     yes: Boolean(parsed.values.yes),
     dryRun: Boolean(parsed.values["dry-run"]),
+    allowSchemaUpgrade: Boolean(parsed.values["allow-schema-upgrade"]),
     rotatePublishToken: Boolean(parsed.values["rotate-publish-token"]),
     version,
     lang,
@@ -347,6 +386,9 @@ async function handleDeployCommand(
     ...(readinessIntervalMs !== undefined ? { readinessIntervalMs } : {}),
     ...(sleepImpl !== undefined ? { sleepImpl } : {}),
     ...(nowImpl !== undefined ? { nowImpl } : {}),
+    ...(nodeVersion !== undefined ? { nodeVersion } : {}),
+    ...(requiredNodeRange !== undefined ? { requiredNodeRange } : {}),
+    ...(targetSchemaVersion !== undefined ? { targetSchemaVersion } : {}),
   });
 }
 
@@ -356,12 +398,78 @@ async function handleSyncCommand(rest, { cwd, env, stdout, stderr, lang, fetchIm
   return runSync({ cwd, env, domain: parsed.values.domain, lang, stdout, stderr, fetchImpl });
 }
 
+async function handleUpgradeCommand(
+  rest,
+  {
+    cwd,
+    env,
+    stdin,
+    stdout,
+    stderr,
+    lang,
+    cfRunner,
+    npmRunner,
+    fetchImpl,
+    readinessTimeoutMs,
+    readinessIntervalMs,
+    sleepImpl,
+    nowImpl,
+    nodeVersion,
+    requiredNodeRange,
+    targetSchemaVersion,
+  }
+) {
+  const parsed = parseSubcommand(
+    rest,
+    {
+      domain: { type: "string" },
+      yes: { type: "boolean" },
+      "dry-run": { type: "boolean" },
+      "allow-schema-upgrade": { type: "boolean" },
+      "rotate-publish-token": { type: "boolean" },
+      "skip-deploy": { type: "boolean" },
+    },
+    "help_upgrade",
+    { lang, stdout, stderr }
+  );
+  if (parsed.done) return parsed.code;
+  const version = await readPackageVersion();
+  return runUpgrade({
+    cwd,
+    env,
+    domain: parsed.values.domain,
+    yes: Boolean(parsed.values.yes),
+    dryRun: Boolean(parsed.values["dry-run"]),
+    allowSchemaUpgrade: Boolean(parsed.values["allow-schema-upgrade"]),
+    rotatePublishToken: Boolean(parsed.values["rotate-publish-token"]),
+    skipDeploy: Boolean(parsed.values["skip-deploy"]),
+    version,
+    lang,
+    stdin,
+    stdout,
+    stderr,
+    cfRunner,
+    npmRunner,
+    fetchImpl,
+    standardScripts: standardProjectScripts,
+    gitignoreLines: projectGitignoreLines,
+    ...(readinessTimeoutMs !== undefined ? { readinessTimeoutMs } : {}),
+    ...(readinessIntervalMs !== undefined ? { readinessIntervalMs } : {}),
+    ...(sleepImpl !== undefined ? { sleepImpl } : {}),
+    ...(nowImpl !== undefined ? { nowImpl } : {}),
+    ...(nodeVersion !== undefined ? { nodeVersion } : {}),
+    ...(requiredNodeRange !== undefined ? { requiredNodeRange } : {}),
+    ...(targetSchemaVersion !== undefined ? { targetSchemaVersion } : {}),
+  });
+}
+
 const commandHandlers = {
   init: handleInitCommand,
   preview: handlePreviewCommand,
   doctor: handleDoctorCommand,
   deploy: handleDeployCommand,
   sync: handleSyncCommand,
+  upgrade: handleUpgradeCommand,
 };
 
 export async function runCli(
@@ -378,6 +486,10 @@ export async function runCli(
     readinessIntervalMs,
     sleepImpl,
     nowImpl,
+    nodeVersion,
+    requiredNodeRange,
+    targetSchemaVersion,
+    npmRunner,
   } = {}
 ) {
   const extracted = extractLangOption(argv);
@@ -436,6 +548,10 @@ export async function runCli(
         readinessIntervalMs,
         sleepImpl,
         nowImpl,
+        nodeVersion,
+        requiredNodeRange,
+        targetSchemaVersion,
+        npmRunner,
       });
     }
     const kind = command.startsWith("-") ? "option" : "command";

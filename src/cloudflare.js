@@ -7,11 +7,81 @@ import { AppError, defaultLanguage, formatCfDetail } from "./i18n.js";
 const execFileAsync = promisify(execFile);
 
 export const pinnedCfVersion = "1.4.0";
+export const recommendedCfRange = "~1.4.0";
+export const supportedCfConstraint = Object.freeze({ major: 1, minor: 4, minPatch: 0 });
+
+const semverPattern = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+
+export function parseSemver(value) {
+  if (typeof value !== "string") return null;
+  const match = value.trim().match(semverPattern);
+  if (!match) return null;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) {
+    return null;
+  }
+  return { major, minor, patch, prerelease: match[4] ?? null };
+}
+
+export function checkCfVersionCompatibility(version) {
+  const parsed = parseSemver(version);
+  if (!parsed || parsed.prerelease !== null) {
+    return {
+      ok: false,
+      parsed,
+      version: typeof version === "string" && version.trim() ? version.trim() : "unknown",
+      range: recommendedCfRange,
+    };
+  }
+  const ok =
+    parsed.major === supportedCfConstraint.major &&
+    parsed.minor === supportedCfConstraint.minor &&
+    parsed.patch >= supportedCfConstraint.minPatch;
+  return {
+    ok,
+    parsed,
+    version: `${parsed.major}.${parsed.minor}.${parsed.patch}`,
+    range: recommendedCfRange,
+  };
+}
+
+export function checkNodeVersionCompatibility(nodeVersion = process.versions.node, requiredRange = ">=24") {
+  const parsed = parseSemver(nodeVersion);
+  const rangeMatch = typeof requiredRange === "string"
+    ? requiredRange.trim().match(/^>=\s*v?(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?(?:\.(0|[1-9]\d*))?$/)
+    : null;
+  if (!parsed || !rangeMatch) {
+    return { ok: false, current: String(nodeVersion ?? "unknown"), required: String(requiredRange ?? ">=24") };
+  }
+  const reqMajor = Number(rangeMatch[1]);
+  const reqMinor = rangeMatch[2] !== undefined ? Number(rangeMatch[2]) : 0;
+  const reqPatch = rangeMatch[3] !== undefined ? Number(rangeMatch[3]) : 0;
+  const ok =
+    parsed.major > reqMajor ||
+    (parsed.major === reqMajor && parsed.minor > reqMinor) ||
+    (parsed.major === reqMajor && parsed.minor === reqMinor && parsed.patch >= reqPatch);
+  return {
+    ok,
+    current: `${parsed.major}.${parsed.minor}.${parsed.patch}`,
+    required: requiredRange.trim(),
+  };
+}
 
 export class CfMissingError extends AppError {
-  constructor(code = "cf_missing", params = { version: pinnedCfVersion }) {
+  constructor(code = "cf_missing", params = { range: recommendedCfRange }) {
     super(code, params);
     this.name = "CfMissingError";
+  }
+}
+
+export class CfIncompatibleError extends AppError {
+  constructor({ version = "unknown", range = recommendedCfRange } = {}) {
+    super("cf_incompatible", { version, range });
+    this.name = "CfIncompatibleError";
+    this.installedVersion = version;
+    this.supportedRange = range;
   }
 }
 
@@ -96,7 +166,7 @@ export async function resolveLocalCf(cwd = process.cwd()) {
     }
   } catch (error) {
     if (error.code !== "ENOENT" && error.code !== "ENOTDIR") {
-      throw new CfMissingError("cf_unreadable", { version: pinnedCfVersion });
+      throw new CfMissingError("cf_unreadable", { range: recommendedCfRange });
     }
   }
 
@@ -121,7 +191,7 @@ export async function resolveLocalCf(cwd = process.cwd()) {
     }
   }
 
-  throw new CfMissingError("cf_missing", { version: pinnedCfVersion });
+  throw new CfMissingError("cf_missing", { range: recommendedCfRange });
 }
 
 function classifyRawCfError({ statusCode, apiCode, message }) {
@@ -268,6 +338,12 @@ export function createCfClient({ cwd = process.cwd(), env = process.env, runner 
     }
 
     const resolved = await resolveLocalCf(cwd);
+    if (resolved.version !== null) {
+      const compat = checkCfVersionCompatibility(resolved.version);
+      if (!compat.ok) {
+        throw new CfIncompatibleError({ version: compat.version, range: compat.range });
+      }
+    }
     const command = resolved.useNode ? process.execPath : resolved.binPath;
     const commandArgs = resolved.useNode ? [resolved.binPath, ...args] : args;
 
@@ -348,13 +424,29 @@ export function createCfClient({ cwd = process.cwd(), env = process.env, runner 
     async checkInstalled() {
       if (runner) {
         const res = await execCf(["--version", "-q"]);
-        const match = res.stdout.trim().match(/\d+\.\d+\.\d+/);
-        return { version: match ? match[0] : res.stdout.trim() || pinnedCfVersion, binPath: "mock" };
+        const match = res.stdout.trim().match(/v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/);
+        const version = match ? match[0] : res.stdout.trim() || pinnedCfVersion;
+        const compat = checkCfVersionCompatibility(version);
+        if (!compat.ok) {
+          throw new CfIncompatibleError({ version: compat.version, range: compat.range });
+        }
+        return { version: compat.version, binPath: "mock" };
       }
       const resolved = await resolveLocalCf(cwd);
+      if (resolved.version !== null) {
+        const pkgCompat = checkCfVersionCompatibility(resolved.version);
+        if (!pkgCompat.ok) {
+          throw new CfIncompatibleError({ version: pkgCompat.version, range: pkgCompat.range });
+        }
+      }
       const res = await execCf(["--version", "-q"]);
-      const match = res.stdout.trim().match(/\d+\.\d+\.\d+/);
-      return { version: match ? match[0] : resolved.version ?? "unknown", binPath: resolved.binPath };
+      const match = res.stdout.trim().match(/v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/);
+      const reported = match ? match[0] : resolved.version ?? "unknown";
+      const compat = checkCfVersionCompatibility(reported);
+      if (!compat.ok) {
+        throw new CfIncompatibleError({ version: compat.version, range: compat.range });
+      }
+      return { version: compat.version, binPath: resolved.binPath };
     },
 
     async whoami() {
