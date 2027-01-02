@@ -2,6 +2,19 @@
 
 [English (Original)](CHANGELOG.md)
 
+## [1.3.0] - 2027-01-02
+
+### 追加機能
+
+- **`rssspool doctor` での更新・差分気づき導線（Step 23）:** 新規外部依存なし・配布 19 ファイル構成を維持したまま、`rssspool doctor`（読み取り専用）でプロジェクト足場ズレ（`package.json` の `cf` レンジ・不足標準 `scripts`・`.gitignore` 差分）、クラウド実状態との差分（旧版 `v1.0.0` Worker・版差分・`compatibility_date` 差分・未適用の不可逆 DO SQLite スキーマ移行予告）、および将来の推奨引き上げ時に最小対応 Node.js ライン使用を警告する 2 段判定（`recommendedNodeRange`、現行 `>=24`）を追加しました。
+- **`doctor` 限定・非致命・抑止可能な npm 最新版チェック:** `doctor` 実行時のみ `https://registry.npmjs.org/rssspool/latest` を 3 秒タイムアウト・`redirect: "manual"` で確認します（`preview`・`deploy`・`sync`・`upgrade` では自動問い合わせしません）。パッチ／マイナー更新時は `npm install rssspool@latest && npx rssspool upgrade`、メジャー更新時は `CHANGELOG_ja.md` の確認を案内し、プレリリースは無視します。通信失敗やタイムアウトで診断を失敗させず、`--no-update-check`・`CI`・`RSSSPOOL_NO_UPDATE_CHECK=1`・`NO_UPDATE_NOTIFIER=1` で抑止できます。未認証やローカル `cf` 未導入時でもローカル結果と最新版チェック結果を表示します。
+- **サポート・互換性方針の明文化（英日）:** [SECURITY.md](SECURITY.md) / [SECURITY_ja.md](SECURITY_ja.md) にサポート対象バージョン表（最新マイナー `1.3.x` のみ）を追加し、SemVer 方針、DO SQLite 順方向移行・ダウングレード拒否、Node.js・`cf`・`compatibility_date` の保守方針、非推奨の事前告知ルール、Cloudflare プラットフォーム境界をまとめた [docs/support_ja.md](docs/support_ja.md)（[English](docs/support.md)）を新設し、`README`・`docs/operations` から相互リンクしました。
+
+### 検証済み範囲と未検証範囲
+
+- **検証済み:** 自動テスト（`npm test` 111 件、`npm run test:workers` 83 件、`npm run pagination:verify` 1 件）、公開文書リンク・アンカー整合チェック（24 ファイル・204 リンク・エラー 0 件）、およびリポジトリ外クリーン環境での tarball 導入・英日 `doctor --help`・`doctor --no-update-check` 検証。
+- **未検証:** 公開前時点での実 npm レジストリ通信による更新通知表示（モック検証済み）、将来の `recommendedNodeRange` 引き上げ時の実環境表示、新規 Cloudflare Free アカウント上での厳密な最小権限 API トークン＋生成 GitHub Actions ワークフローの通し実機実行、実際の `v1 → v2` スキーマ移行の実機実行（現行スキーマ版は `1`）、macOS・Windows での動作確認、実デスクトップでの OAuth ブラウザログイン、実番組の DNS 切替、実 X 上のカード表示、大規模ページ分割や 5,000 件規模での Cloudflare Free 実機計測。
+
 ## [1.2.0] - 2027-01-02
 
 ### 追加機能
