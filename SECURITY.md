@@ -8,8 +8,8 @@ Only the latest minor release line receives bug fixes and security updates. Olde
 
 | Version | Supported |
 | --- | --- |
-| `1.2.x` (latest minor) | Yes |
-| `< 1.2` | No (upgrade recommended) |
+| `1.3.x` (latest minor) | Yes |
+| `< 1.3` | No (upgrade recommended) |
 
 For versioning guarantees, compatibility rules, database migration policy, runtime requirements, and deprecation notice rules, see the [Support and Compatibility Policy](docs/support.md).
 

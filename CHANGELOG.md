@@ -2,6 +2,19 @@
 
 [日本語訳](CHANGELOG_ja.md)
 
+## [1.3.0] - 2027-01-02
+
+### Added
+
+- **Update and drift awareness in `rssspool doctor` (Step 23):** Extends `rssspool doctor` (read-only, zero new dependencies, 19 packaged files unchanged) to warn on project scaffolding drift (`package.json` `cf` range / missing standard `scripts` / `.gitignore` entries via `planProjectScaffoldSync`), live cloud-vs-local drift (legacy `v1.0.0` Worker, version mismatch, `compatibility_date` diff, pending irreversible Durable Object SQLite schema upgrade), and running on the minimum supported Node.js line once a higher recommended line is set (`recommendedNodeRange`, currently `>=24`).
+- **Non-fatal, opt-out npm update check in `doctor`:** Queries `https://registry.npmjs.org/rssspool/latest` with a 3-second timeout and `redirect: "manual"` during `doctor` only (never in `preview`, `deploy`, `sync`, or `upgrade`). Suggests `npm install rssspool@latest && npx rssspool upgrade` for patch/minor updates and links to `CHANGELOG.md` for major updates, ignores prereleases, keeps network/timeout/invalid responses non-fatal, and can be suppressed with `--no-update-check`, `CI`, `RSSSPOOL_NO_UPDATE_CHECK=1`, or `NO_UPDATE_NOTIFIER=1`. Local diagnostics and update checks still display even when Cloudflare is unauthenticated or local `cf` is missing.
+- **Support and compatibility policy (EN/JA):** Adds a Supported Versions table (latest minor line `1.3.x`) to [SECURITY.md](SECURITY.md) / [SECURITY_ja.md](SECURITY_ja.md) and introduces [docs/support.md](docs/support.md) / [docs/support_ja.md](docs/support_ja.md) documenting SemVer guarantees, Durable Object SQLite forward-only migration rules, Node.js / `cf` / `compatibility_date` maintenance, deprecation notice rules, and Cloudflare platform boundaries, cross-linked from `README` and `docs/operations`.
+
+### Verified & unverified scope
+
+- **Verified:** Automated tests (`npm test` 111, `npm run test:workers` 83, `npm run pagination:verify` 1), public doc link/anchor audit (24 files, 204 links, 0 errors), and clean-environment tarball verification of `doctor --help` and `doctor --no-update-check`.
+- **Still unverified:** Live npm registry response rendering in `doctor` (verified with mocks prior to publish), future `recommendedNodeRange` bump display in a real environment, end-to-end GitHub Actions execution with a strict minimum-permission API token on a fresh Cloudflare Free account, actual `v1 -> v2` schema migration on live Cloudflare (current schema version is `1`), macOS and Windows verification, real desktop OAuth browser login, real-podcast DNS cutover, live X card rendering, and live Cloudflare Free measurements for heavily paginated or 5,000-episode sites.
+
 ## [1.2.0] - 2027-01-02
 
 ### Added

@@ -6,7 +6,7 @@ This policy explains which versions of RssSpool are supported, what compatibilit
 
 ## Supported versions and security fixes
 
-Only the **latest minor release line** (currently `1.2.x`) receives bug fixes and security fixes. Older minor lines (`< 1.2`) do not receive backports.
+Only the **latest minor release line** (currently `1.3.x`) receives bug fixes and security fixes. Older minor lines (`< 1.3`) do not receive backports.
 
 - See [SECURITY.md](../SECURITY.md) for the current Supported Versions table and private vulnerability reporting instructions.
 - To check for updates and local/cloud drift, run `npm run doctor`. To update, run `npm install rssspool@latest && npx rssspool upgrade`.
@@ -18,7 +18,7 @@ RssSpool follows [Semantic Versioning](https://semver.org/):
 
 | Release type | What to expect |
 | --- | --- |
-| **Patch** (`1.2.x`) | Bug fixes, security fixes, documentation updates, and safe internal improvements. No breaking changes to config files, CLI flags, or episode URLs. |
+| **Patch** (`1.3.x`) | Bug fixes, security fixes, documentation updates, and safe internal improvements. No breaking changes to config files, CLI flags, or episode URLs. |
 | **Minor** (`1.x.0`) | Backwards-compatible features, optional config keys, new CLI options, non-breaking diagnostic warnings, or forward-only Durable Object SQLite schema migrations (guarded by explicit confirmation). Existing settings and published episode URLs remain compatible. |
 | **Major** (`x.0.0`) | Breaking changes to configuration schemas, CLI contracts, generated URLs, minimum Node.js version, or supported migration paths. Always review [CHANGELOG.md](../CHANGELOG.md) and migration notes before upgrading. |
 

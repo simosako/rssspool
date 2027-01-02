@@ -1,8 +1,8 @@
 # RssSpool ロードマップ
 
-現在地：RssSpool `v1.2.0`（npm: `rssspool@1.2.0`、Git タグ `v1.2.0`、GitHub Release）を公開し、**Step 23（更新・非推奨の気づき導線とサポート方針）**（[add-update-awareness-and-support-policy](../openspec/changes/archive/2027-01-02-add-update-awareness-and-support-policy/proposal.md)）の実装・全体レビュー・ローカル検証を完了した。
+現在地：RssSpool `v1.3.0` リリース準備中（Step 23 まで完了・アーカイブ済み）。
 
-## Step 23 — 更新・非推奨の気づき導線とサポート方針（完了）
+## Step 23 — 更新・非推奨の気づき導線とサポート方針（完了・v1.3.0 リリース対象）
 
 [add-update-awareness-and-support-policy](../openspec/changes/archive/2027-01-02-add-update-awareness-and-support-policy/proposal.md) および [ADR 0011](decisions/0011-update-awareness-and-support-policy.md) に基づき、新規外部依存なし・配布物 19 ファイル構成を維持したまま、`doctor` の気づき導線と英日のサポート・互換性方針を実装・検証した。
 
